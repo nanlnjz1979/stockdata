@@ -1782,7 +1782,7 @@ const API_BASE = 'http://127.0.0.1:8000';
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
-    const titleMap = { query: '查询', analysis: '分析', profile: '个人中心', status: '数据状态', update: '数据更新', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据' };
+    const titleMap = { query: '查询', analysis: '分析', profile: '个人中心', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据' };
     const title = titleMap[target] || '模块';
     qs('#pageTitle').textContent = title;
   }
@@ -6998,3 +6998,139 @@ if (document.readyState === 'loading') {
         }
     });
 }
+
+(function initIndexDailyPage() {
+  const refreshBtn = qs('#indexDailyRefresh');
+  const fullBtn = qs('#indexDailyFull');
+  const incrementalBtn = qs('#indexDailyIncremental');
+  const queryBtn = qs('#indexDailyQuery');
+  if (!refreshBtn || !queryBtn) return;
+
+  const countEl = qs('#indexDailyCount');
+  const rowsEl = qs('#indexDailyRows');
+  const latestEl = qs('#indexDailyLatest');
+  const summaryStatusEl = qs('#indexDailySummaryStatus');
+  const actionStatusEl = qs('#indexDailyActionStatus');
+  const queryStatusEl = qs('#indexDailyQueryStatus');
+  const catalogBody = qs('#indexDailyCatalog');
+  const tableBody = qs('#indexDailyTable');
+  const codeEl = qs('#indexDailyCode');
+  const startEl = qs('#indexDailyStart');
+  const endEl = qs('#indexDailyEnd');
+
+  function formatNumber(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '-';
+    return number.toLocaleString('zh-CN', { maximumFractionDigits: 3 });
+  }
+
+  function renderCatalog(indices) {
+    catalogBody.innerHTML = '';
+    if (!indices || !indices.length) {
+      catalogBody.innerHTML = '<tr><td colspan="4" style="text-align:center;">还没有指数日线</td></tr>';
+      return;
+    }
+    indices.forEach((item) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${item.code}</td><td>${item.name || ''}</td><td>${item.last_date || ''}</td><td>${formatNumber(item.close)}</td>`;
+      tr.style.cursor = 'pointer';
+      tr.addEventListener('click', () => {
+        codeEl.value = item.code;
+        queryIndexDaily();
+      });
+      catalogBody.appendChild(tr);
+    });
+  }
+
+  async function refreshSummary() {
+    summaryStatusEl.textContent = '正在读取指数概况...';
+    refreshBtn.disabled = true;
+    try {
+      const response = await fetch(`${API_BASE}/api/stocks/data/index/summary`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      countEl.textContent = formatNumber(data.index_count);
+      rowsEl.textContent = formatNumber(data.row_count);
+      latestEl.textContent = data.latest_date || '-';
+      summaryStatusEl.textContent = `已入库 ${data.index_count || 0} 个指数`;
+      renderCatalog(data.indices || []);
+    } catch (error) {
+      summaryStatusEl.textContent = `概况读取失败：${error.message || error}`;
+      toast(summaryStatusEl.textContent);
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  }
+
+  async function postIndexTask(url, button, pendingText) {
+    const oldText = button.textContent;
+    actionStatusEl.textContent = pendingText;
+    button.disabled = true;
+    try {
+      const response = await fetch(url, { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.success === false) throw new Error(data.message || data.error || `HTTP ${response.status}`);
+      actionStatusEl.textContent = data.message || '任务已生成';
+      toast(actionStatusEl.textContent);
+    } catch (error) {
+      actionStatusEl.textContent = `失败：${error.message || error}`;
+      toast(actionStatusEl.textContent);
+    } finally {
+      button.disabled = false;
+      button.textContent = oldText;
+    }
+  }
+
+  function renderBars(rows) {
+    tableBody.innerHTML = '';
+    if (!rows.length) {
+      tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">这个区间没有指数日线</td></tr>';
+      return;
+    }
+    rows.forEach((row) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${row.date}</td><td>${row.name || ''}</td><td>${formatNumber(row.open)}</td><td>${formatNumber(row.close)}</td><td>${formatNumber(row.high)}</td><td>${formatNumber(row.low)}</td><td>${formatNumber(row.volume)}</td>`;
+      tableBody.appendChild(tr);
+    });
+  }
+
+  async function queryIndexDaily() {
+    const code = (codeEl.value || '').trim();
+    if (!/^\d{6}$/.test(code)) {
+      toast('请输入 6 位指数代码');
+      return;
+    }
+    const start = (startEl.value || '').replace(/-/g, '');
+    const end = (endEl.value || '').replace(/-/g, '');
+    let url = `${API_BASE}/api/stocks/data/index/daily?code=${encodeURIComponent(code)}`;
+    if (start) url += `&start_date=${start}`;
+    if (end) url += `&end_date=${end}`;
+    queryBtn.disabled = true;
+    queryStatusEl.textContent = '查询中...';
+    tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">查询中...</td></tr>';
+    try {
+      const response = await fetch(url);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      const rows = data.rows || [];
+      renderBars(rows);
+      queryStatusEl.textContent = `${code} 共 ${data.count || rows.length} 条`;
+    } catch (error) {
+      tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">查询失败</td></tr>';
+      queryStatusEl.textContent = `查询失败：${error.message || error}`;
+      toast(queryStatusEl.textContent);
+    } finally {
+      queryBtn.disabled = false;
+    }
+  }
+
+  refreshBtn.addEventListener('click', refreshSummary);
+  queryBtn.addEventListener('click', queryIndexDaily);
+  fullBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/full`, fullBtn, '正在生成全量任务...'));
+  incrementalBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/incremental`, incrementalBtn, '正在生成增量任务...'));
+
+  const indexTab = document.querySelector('.sidebar .tab[data-target="index-daily"]');
+  indexTab?.addEventListener('click', () => {
+    if (countEl.textContent === '-') refreshSummary();
+  });
+})();

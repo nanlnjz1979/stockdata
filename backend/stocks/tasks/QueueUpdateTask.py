@@ -227,7 +227,7 @@ def _worker_thread():
     """多线程任务处理函数"""
     import logging
     logger = logging.getLogger(__name__)
-    from stocks.tasks import DTBInstTradingTrackerTask,DownloadDailyTask, IncrementalUpdateTask,QtasksOrm
+    from stocks.tasks import DTBInstTradingTrackerTask, DownloadDailyTask, IncrementalUpdateTask, IndexDownloadTask, IndexUpdateTask, QtasksOrm
     
     # 每个线程独立获取连接
     conn = None
@@ -297,6 +297,10 @@ def _worker_thread():
                 task = DTBInstTradingTrackerTask()
             elif taskType == IncrementalUpdateTask.taskID():
                 task = IncrementalUpdateTask()
+            elif taskType == IndexDownloadTask.taskID():
+                task = IndexDownloadTask()
+            elif taskType == IndexUpdateTask.taskID():
+                task = IndexUpdateTask()
             else:
                 # 更新任务状态为失败
                 orm.update_task_status(tid, "失败")

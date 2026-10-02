@@ -29,6 +29,13 @@ class GlobalConfig:
             "params": '{"market":"CN","adjust":""}',
             "schedule_time": "16:30",
             "enabled": 1
+        },
+        "INDEX_Update": {
+            "name": "更新指数日线",
+            "task_desc": "把指数日线增量写入 index_daily",
+            "params": "{}",
+            "schedule_time": "16:40",
+            "enabled": 1
         }
     }
 

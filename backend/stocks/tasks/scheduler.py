@@ -67,9 +67,11 @@ def _parse_schedule_time(val) -> tuple[datetime, int, int]:
 # 集中存放所有任务对象，便于后续扩展与维护
 from stocks.tasks.incremental_update import IncrementalUpdateTask
 from stocks.tasks.DTBInstTradingTracker import DTBInstTradingTrackerTask
+from stocks.tasks.index_daily import IndexUpdateTask
 tasks = {
     'STOCK_Update': IncrementalUpdateTask,
     'LHB_InstituteTrack': DTBInstTradingTrackerTask,
+    'INDEX_Update': IndexUpdateTask,
 }
 def run_config_job(config_id) -> bool:
     """django-q 执行函数：根据配置ID触发对应任务。"""

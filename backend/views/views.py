@@ -341,6 +341,83 @@ class IncrementalTaskGenerateView(APIView):
                 put_conn(conn)
 
 
+class IndexFullGenerateView(APIView):
+    def post(self, request):
+        """生成指数全量任务：只入队，由队列写入 index_daily。"""
+        from stocks.tasks import IndexDownloadTask, QtasksOrm
+        from stocks.tasks.index_daily import fetch_index_catalog
+
+        try:
+            orm = QtasksOrm.get_instance()
+            pending = orm.count_tasks(status="待处理", task_type=IndexDownloadTask.taskID())
+            processing = orm.count_tasks(status="处理中", task_type=IndexDownloadTask.taskID())
+            existing = pending + processing
+            if existing > 0:
+                return Response({
+                    "success": True,
+                    "started": False,
+                    "already_exists": True,
+                    "message": f"已有 {existing} 个指数全量任务待处理/处理中",
+                    "pending_count": pending,
+                    "processing_count": processing,
+                })
+            catalog = fetch_index_catalog()
+            task = IndexDownloadTask(orm)
+            for item in catalog:
+                task.enqueue(item["code"], item["symbol"], item["name"])
+            return Response({
+                "success": True,
+                "started": True,
+                "generated": len(catalog),
+                "message": f"已生成 {len(catalog)} 个指数日线下载任务",
+            })
+        except Exception as e:
+            logger.exception("[指数全量任务生成] API失败: %s", e)
+            return Response({
+                "success": False,
+                "message": f"生成指数全量任务失败: {str(e)}",
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class IndexIncrementalGenerateView(APIView):
+    def post(self, request):
+        """生成指数增量任务：只入队，由队列把新日期写入 index_daily。"""
+        from db.db_pool import get_conn, put_conn
+        from stocks.tasks import IndexUpdateTask, QtasksOrm
+
+        conn = None
+        try:
+            orm = QtasksOrm.get_instance()
+            conn = get_conn()
+            task = IndexUpdateTask(orm)
+            result = task.generate(
+                IndexUpdateTask.taskID(),
+                "生成指数增量更新任务",
+                params={},
+                priority=1,
+                conn=conn,
+            )
+            generated = int(result.get("generated", 0) or 0)
+            return Response({
+                "success": True,
+                "message": f"已生成 {generated} 个指数增量任务",
+                "generated": generated,
+                "skipped_no_range": result.get("skipped_no_range", 0),
+                "skipped_non_trading": result.get("skipped_non_trading", 0),
+                "skipped_duplicate": result.get("skipped_duplicate", 0),
+                "total": result.get("total", 0),
+            })
+        except Exception as e:
+            logger.exception("[指数增量任务生成] API失败: %s", e)
+            return Response({
+                "success": False,
+                "message": f"生成指数增量任务失败: {str(e)}",
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        finally:
+            if conn:
+                put_conn(conn)
+
+
 class QueueUpdatePauseView(APIView):
     def post(self, request):
         queue_ctrl = get_queue_ctrl()

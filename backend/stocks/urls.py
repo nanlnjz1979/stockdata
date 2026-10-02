@@ -1,11 +1,12 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from views.views import StockBasicViewSet, StockFinanceViewSet, DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView, QueueUpdateStartView
+from views.views import StockBasicViewSet, StockFinanceViewSet, DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView, QueueUpdateStartView
 from views.task_list_view import TaskListView
 from views.sw_industry_api import SWIndustryDataAPI, SWIndustryClassificationAPI, SWThirdLevelIndustryCodesAPI, SWIndustryStocksSyncAPI
 from views.integrity_views import DataIntegrityCheckView, FullIntegrityCheckView, CSVStdCheck, StockFormatStandardizationView
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from .data.daily import DailyDataView
+from .data.index_daily import IndexDailyDataView, IndexDailySummaryView
 from .data.basic import StocksSHView, StocksSZView, StocksBJView
 from .data.dragon_tiger import DragonTigerView
 from views.heatmap import HeatmapDataView
@@ -26,6 +27,8 @@ urlpatterns = [
     # UpdateRunView已移除
     path('stocks/update/full', UpdateFullView.as_view()),
     path('stocks/update/incremental/generate', IncrementalTaskGenerateView.as_view()),
+    path('stocks/update/index/full', IndexFullGenerateView.as_view()),
+    path('stocks/update/index/incremental', IndexIncrementalGenerateView.as_view()),
 
     path('stocks/update/queue/pause', QueueUpdatePauseView.as_view()),
     path('stocks/update/queue/resume', QueueUpdateResumeView.as_view()),
@@ -51,6 +54,8 @@ urlpatterns = [
     
     #股票数据相关API，用来给qweshare的接口调用
     path('stocks/data/daily', DailyDataView.as_view()),# 日线数据
+    path('stocks/data/index/daily', IndexDailyDataView.as_view()),
+    path('stocks/data/index/summary', IndexDailySummaryView.as_view()),
     path('stocks/data/basic/sh', StocksSHView.as_view()),# 上证基础数据
     path('stocks/data/basic/sz', StocksSZView.as_view()),# 深证基础数据
     path('stocks/data/basic/bj', StocksBJView.as_view()),# 北京基础数据

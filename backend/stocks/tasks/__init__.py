@@ -5,6 +5,7 @@ from .download_daily import DownloadDailyTask
 from .tasksOrm import QtasksOrm
 from .DTBInstTradingTracker import DTBInstTradingTrackerTask
 from .incremental_update import IncrementalUpdateTask
+from .index_daily import IndexDownloadTask, IndexUpdateTask
 from .scheduler import run_config_job
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ try:
         "QtasksOrm", 
         "DTBInstTradingTrackerTask", 
         "IncrementalUpdateTask",
+        "IndexDownloadTask",
+        "IndexUpdateTask",
         'get_all_tasks',
         'get_all_schedules',
         'get_task_statistics',
