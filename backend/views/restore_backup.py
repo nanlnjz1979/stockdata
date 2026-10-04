@@ -1524,6 +1524,197 @@ class MergeStockMergeStatus(APIView):
             return JsonResponse({'success': True, 'job': dict(job)})
 
 
+def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
+    """后台执行「合并追加目录 -> 生成 all.csv -> 导入 ClickHouse」全链路。
+
+    现状是三步各自的手工接口：先 mergeItem 合并 daily_append 到 daily，
+    再 process_all 生成 all.csv，最后才导入。增量数据会一直堆在 append 目录，
+    且大文件导入只有手工触发才会发生。这里把它们串成一个可轮询的后台任务。
+    """
+    def _update(**fields):
+        with _merge_jobs_lock:
+            job = _merge_jobs.get(job_id)
+            if job:
+                job.update(fields)
+
+    def _stage(name, **fields):
+        logger.info("[日线装载] job=%s stage=%s", job_id, name)
+        _update(stage=name, **fields)
+
+    try:
+        merged_rows = 0
+
+        # 阶段1：把 daily_append 的新增行合并进 data/daily
+        # 复权因子等按 code 整体覆盖写出的数据集没有 append 目录，调用方会把
+        # main_path 和 append_path 指向同一目录；此时合并是自比自、恒为 0 新增行，
+        # 直接跳过，避免对几千个文件做无意义的读-比对-回写。
+        same_dir = os.path.realpath(_resolve_merge_directory(main_path)) == \
+            os.path.realpath(_resolve_merge_directory(append_path))
+        if same_dir:
+            logger.info("[日线装载] job=%s 主目录与追加目录相同，跳过合并阶段", job_id)
+            _stage('merging', percent=60, skipped_merge=True)
+        else:
+            _stage('merging', percent=5)
+            stock_codes = _get_merge_stock_codes(append_path)
+            total = len(stock_codes)
+            failed = []
+            for index, stock_code in enumerate(stock_codes):
+                try:
+                    request = type('MergeRequest', (), {
+                        'body': json.dumps({
+                            'main_path': main_path,
+                            'append_path': append_path,
+                            'stock_code': stock_code
+                        }).encode('utf-8')
+                    })()
+                    response = MergeStockItem().post(request)
+                    result = json.loads(response.content.decode('utf-8'))
+                    if response.status_code < 400 and result.get('success') is True:
+                        merged_rows += int(result.get('new_lines_added') or 0)
+                    else:
+                        failed.append({'stock_code': stock_code, 'message': result.get('message', '未知错误')})
+                except Exception as exc:
+                    logger.exception("[日线装载] 合并股票%s失败", stock_code)
+                    failed.append({'stock_code': stock_code, 'message': str(exc)})
+
+                with _merge_jobs_lock:
+                    job = _merge_jobs.get(job_id)
+                    if not job:
+                        return
+                    job['completed'] = index + 1
+                    job['current_code'] = stock_code
+                    # 合并阶段占前 60%
+                    job['percent'] = round((index + 1) * 60 / total, 2) if total else 60
+
+            _update(
+                success_count=total - len(failed),
+                failed_count=len(failed),
+                failed_codes=failed,
+                total_new_lines=merged_rows,
+                current_code=None,
+            )
+
+        # 阶段2：把 data/daily 全量合并成 all.csv
+        _stage('packing', percent=65)
+        main_full_path = _resolve_merge_directory(main_path)
+        merged_csv_path, file_count, row_count, _ = _merge_stock_csvs_to_all(
+            main_full_path, table_name=table_name
+        )
+        _update(merged_file=os.path.basename(merged_csv_path), merged_file_count=file_count,
+                merged_row_count=row_count)
+
+        # 阶段3：一次性导入 ClickHouse（单文件批量写入，避免大量小 part）
+        _stage('importing', percent=80)
+        stock_schema, timestamp_col = _get_restore_schema(table_name)
+        if table_name == 'fq_factor':
+            success, message, _import_data = import_csv_to_database_partitioned(
+                csv_file_path=merged_csv_path,
+                table_name=table_name,
+                schema=stock_schema,
+                timestamp_col=timestamp_col,
+                partition_column='code',
+                batch_partition_limit=500,
+            )
+        else:
+            success, message, _import_data = import_csv_to_database(
+                csv_file_path=merged_csv_path,
+                table_name=table_name,
+                schema=stock_schema,
+                timestamp_col=timestamp_col,
+                partition_by="DAY",
+                delimiter=",",
+                force_header=True,
+                atomic=True,
+            )
+
+        if not success:
+            logger.error("[日线装载] 导入失败 job=%s: %s", job_id, message)
+            _update(status='failed', error=message, percent=100,
+                    ended_at=datetime.now().isoformat(timespec='seconds'))
+            return
+
+        _update(status='completed', percent=100, import_message=message,
+                ended_at=datetime.now().isoformat(timespec='seconds'))
+        logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s", job_id, merged_rows, table_name)
+    except Exception as exc:
+        logger.exception("[日线装载] 执行异常 job=%s", job_id)
+        _update(status='failed', error=str(exc), percent=100,
+                ended_at=datetime.now().isoformat(timespec='seconds'))
+
+
+class RunDailyLoadPipeline(APIView):
+    """启动「合并 -> 打包 -> 导入」全链路后台任务。
+
+    URL: /api/restore/run_pipeline/
+    方法: POST
+    请求体: {"main_path": "data/daily", "append_path": "data/daily_append",
+             "table_name": "stock_daily"}
+    """
+    def post(self, request):
+        global _active_merge_job_id
+        try:
+            data = json.loads(request.body)
+            main_path = data.get('main_path') or 'data/daily'
+            append_path = data.get('append_path') or 'data/daily_append'
+            table_name = data.get('table_name') or 'stock_daily'
+
+            if table_name not in ('stock_daily', 'stock_daily_all', 'fq_factor', 'sw_index'):
+                return JsonResponse({'success': False, 'message': f'不支持的表名: {table_name}'}, status=400)
+
+            _resolve_merge_directory(main_path)
+            _resolve_merge_directory(append_path)
+
+            with _merge_jobs_lock:
+                if _active_merge_job_id:
+                    active_job = _merge_jobs.get(_active_merge_job_id)
+                    if active_job and active_job['status'] in ('queued', 'running'):
+                        return JsonResponse({'success': True, 'message': '已有装载任务正在执行', 'job': active_job})
+                    _active_merge_job_id = None
+
+                job_id = uuid.uuid4().hex
+                job = {
+                    'job_id': job_id,
+                    'status': 'queued',
+                    'stage': 'queued',
+                    'total': 0,
+                    'completed': 0,
+                    'success_count': 0,
+                    'failed_count': 0,
+                    'percent': 0,
+                    'current_code': None,
+                    'total_new_lines': 0,
+                    'total_duplicate_lines': 0,
+                    'failed_codes': [],
+                    'started_at': datetime.now().isoformat(timespec='seconds'),
+                    'ended_at': None,
+                    'main_path': main_path,
+                    'append_path': append_path,
+                    'table_name': table_name,
+                }
+                _merge_jobs[job_id] = job
+                _active_merge_job_id = job_id
+
+            threading.Thread(
+                target=_run_daily_load_pipeline,
+                args=(job_id, main_path, append_path, table_name),
+                daemon=True,
+                name=f'daily-load-{job_id[:8]}'
+            ).start()
+
+            return JsonResponse({
+                'success': True,
+                'message': f'已启动日线装载链路（{table_name}）',
+                'job': job
+            }, status=202)
+        except json.JSONDecodeError:
+            return JsonResponse({'success': False, 'message': '无效的JSON请求体'}, status=400)
+        except ValueError as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+        except Exception as exc:
+            logger.exception("启动日线装载任务时发生异常")
+            return JsonResponse({'success': False, 'message': f'处理失败: {str(exc)}'}, status=500)
+
+
 class MergeSWIndexData(APIView):
     """
     合并单个申万指数代码的CSV文件，从追加目录合并到主目录

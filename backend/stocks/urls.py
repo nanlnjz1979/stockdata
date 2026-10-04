@@ -11,7 +11,7 @@ from .data.basic import StocksSHView, StocksSZView, StocksBJView
 from .data.dragon_tiger import DragonTigerView
 from views.heatmap import HeatmapDataView
 from views.config_views import ScheduleConfigView, ScheduleApplyView
-from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockData, MergeStockItem, MergeStockMergeStart, MergeStockMergeStatus, SwMergeData, MergeSWIndexData
+from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockData, MergeStockItem, MergeStockMergeStart, MergeStockMergeStatus, SwMergeData, MergeSWIndexData, RunDailyLoadPipeline
 from views.adjust_factor_views import AdjustFactorUpdateView, AdjustFactorStatusView, AdjustFactorPauseView, AdjustFactorResumeView
 from views.financial_data_views import FinancialDataUpdateView, FinancialDataStatusView, FinancialDataPauseView, FinancialDataResumeView
 from views.index_components_views import IndexComponentsUpdateView, IndexComponentsStatusView, IndexComponentsPauseView, IndexComponentsResumeView, GetAllIndicesView
@@ -80,6 +80,10 @@ urlpatterns = [
     path('restore/mergeItem/', MergeStockItem.as_view()),
     path('restore/merge/start', MergeStockMergeStart.as_view()),
     path('restore/merge/status', MergeStockMergeStatus.as_view()),
+
+    # 日线装载全链路：合并 daily_append -> 生成 all.csv -> 导入 ClickHouse
+    path('restore/run_pipeline/', RunDailyLoadPipeline.as_view()),
+    path('restore/pipeline/status', MergeStockMergeStatus.as_view()),
 
     path('restore/sw_merge/', SwMergeData.as_view()),
     path('restore/sw_mergeItem/', MergeSWIndexData.as_view()),
