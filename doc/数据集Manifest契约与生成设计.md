@@ -102,6 +102,25 @@ stockdata 采集 -> ClickHouse 基表 -> 稳定视图 -> dataset manifest
 }
 ```
 
+### 3.3 qualityStatus 的取值
+
+Helix 的 `JdbcAdminDatasetRepository.normalizeQualityStatus()` 接受四种输入并映射为
+数据库的三种存储值（`dataset_versions.quality_status` 的 CHECK 只允许后三者）：
+
+| 传入值 | 存储值 |
+|---|---|
+| `passed` | `ready` |
+| `passed_with_warnings` | `warning` |
+| `blocked` | `blocked` |
+| `ready` / `warning` | 同义，等价于前两者 |
+
+**`failed` 不在接受列表**，传入会抛 `AdminDatasetValidationException`。
+因此质量模块内部可以用 `failed` 判定，但交付给 Helix 时必须映射为 `blocked`。
+
+注意区分两套同名概念：数据集登记的 `qualityStatus`（上表）与回测结果 API 的
+`qualityStatus`（`passed` / `passed_with_warnings` / `blocked` / `unavailable`，
+见前端 typed client）。契约文档第 82 行描述的是**回测**那套，不要套用到数据集登记上。
+
 ## 4. manifestHash 计算规则
 
 必须与 `ManifestHashing.java` 逐字节一致，否则 Helix 登记会被拒绝
