@@ -1,0 +1,233 @@
+"""Manifest 落盘与发布测试。
+
+重点是**版本不可变**：同 (dataset_id, version) 不得覆盖，无论磁盘还是版本表
+已有记录都要拒绝。其次是路径安全（dataset/version 不得穿越目录）。
+"""
+
+import json
+import os
+import shutil
+import tempfile
+from datetime import date, datetime
+
+from django.test import SimpleTestCase
+
+from stocks.dataset_manifest import DatasetSpec, build_manifest
+from stocks.dataset_publish import (
+    MANIFEST_FILENAME,
+    PublishedVersion,
+    PublishError,
+    VersionAlreadyPublished,
+    find_published,
+    list_published,
+    manifest_dir,
+    publish_manifest,
+    read_published_manifest,
+)
+from stocks.dataset_quality import PASSED, QualityReport
+
+TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
+START, END = date(2024, 1, 1), date(2024, 12, 31)
+FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
+
+
+class FakeConn:
+    """记录 INSERT 并支持版本表查询的内存实现。"""
+
+    def __init__(self):
+        self.rows = []
+        self.ddl = []
+
+    def execute(self, sql, params=None, *args, **kwargs):
+        stripped = " ".join(sql.split())
+        if stripped.startswith("CREATE TABLE"):
+            self.ddl.append(stripped)
+            return []
+        if stripped.startswith("INSERT INTO"):
+            # 单行插入，字段顺序与 dataset_publish 中的 INSERT 一致
+            self.rows.append(tuple(params[0]))
+            return []
+        if stripped.startswith("SELECT") and "dataset_manifest_versions" in stripped:
+            dataset_id = (params or {}).get("dataset_id")
+            version = (params or {}).get("version")
+            matched = [r for r in self.rows
+                       if (dataset_id is None or r[0] == dataset_id)
+                       and (version is None or r[1] == version)]
+            return list(reversed(matched))
+        raise RuntimeError(f"unexpected SQL: {sql}")
+
+
+def make_manifest(dataset_id="cn-stock-daily", version="2026-08-11"):
+    class Conn:
+        def execute(self, sql, *a, **k):
+            table = (sql.split("FROM")[-1].strip() if "FROM" in sql
+                     else sql.split()[-1]).split(".")[-1]
+            if sql.startswith("SELECT count()"):
+                return [(100,)]
+            if sql.startswith("SELECT min(date)"):
+                return [(START, END)]
+            if sql.startswith("DESCRIBE"):
+                return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
+            if sql.startswith("SHOW CREATE"):
+                return [(f"CREATE TABLE {table}(a Int)",)]
+            raise RuntimeError(sql)
+
+    report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
+                           date_ranges={})
+    return build_manifest(
+        Conn(),
+        DatasetSpec(dataset_id=dataset_id, release_version=version, tables=TABLES,
+                    coverage_start=START, coverage_end=END),
+        quality_report=report, generated_at=FIXED_TIME,
+    )
+
+
+class PublishTestCase(SimpleTestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="manifest-publish-")
+        self.conn = FakeConn()
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+
+class PathSafetyTests(PublishTestCase):
+    def test_valid_path_under_datasets_root(self):
+        path = manifest_dir(self.base, "cn-stock-daily", "2026-08-11")
+        self.assertTrue(path.startswith(os.path.join(self.base, "datasets")))
+
+    def test_traversal_in_dataset_id_rejected(self):
+        for bad in ("../../etc", "..", "a/b", "", "Bad", "UPPER"):
+            with self.assertRaises(PublishError):
+                manifest_dir(self.base, bad, "v1")
+
+    def test_traversal_in_version_rejected(self):
+        for bad in ("../../etc/passwd", "..", "a/b", "", "-lead"):
+            with self.assertRaises(PublishError):
+                manifest_dir(self.base, "ok", bad)
+
+
+class PublishTests(PublishTestCase):
+    def test_publish_writes_file_and_registers(self):
+        manifest = make_manifest()
+        record = publish_manifest(self.conn, manifest, base_dir=self.base)
+
+        self.assertEqual(record.dataset_id, "cn-stock-daily")
+        self.assertEqual(record.version, "2026-08-11")
+        self.assertEqual(record.manifest_hash, manifest["manifestHash"])
+        self.assertTrue(os.path.exists(record.manifest_path))
+        self.assertTrue(record.manifest_path.endswith(MANIFEST_FILENAME))
+
+        with open(record.manifest_path, encoding="utf-8") as handle:
+            on_disk = json.load(handle)
+        self.assertEqual(on_disk["manifestHash"], manifest["manifestHash"])
+
+    def test_published_record_has_expected_fields(self):
+        record = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        payload = record.as_dict()
+        for key in ("datasetId", "version", "manifestHash", "coverageStart",
+                    "coverageEnd", "qualityStatus", "storageMode", "manifestPath"):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["coverageStart"], "2024-01-01")
+
+    def test_version_table_is_created(self):
+        publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        self.assertTrue(any("CREATE TABLE" in ddl for ddl in self.conn.ddl))
+
+
+class ImmutabilityTests(PublishTestCase):
+    def test_republish_same_version_is_rejected(self):
+        manifest = make_manifest()
+        publish_manifest(self.conn, manifest, base_dir=self.base)
+        with self.assertRaises(VersionAlreadyPublished):
+            publish_manifest(self.conn, manifest, base_dir=self.base)
+
+    def test_republish_with_changed_data_is_rejected(self):
+        publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        # 同名版本但内容不同（模拟改了数据想覆盖）
+        changed = make_manifest(version="2026-08-11")
+        changed["coverage"]["end"] = "2024-11-30"
+        from stocks.manifest_hash import manifest_sha256
+        changed["manifestHash"] = manifest_sha256(changed)
+        with self.assertRaises(VersionAlreadyPublished):
+            publish_manifest(self.conn, changed, base_dir=self.base)
+
+    def test_orphan_file_on_disk_is_rejected(self):
+        # 磁盘有产物但版本表没有 -> 不一致状态，不擅自覆盖
+        target = manifest_dir(self.base, "cn-stock-daily", "2026-08-11")
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, MANIFEST_FILENAME), "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        with self.assertRaises(VersionAlreadyPublished):
+            publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+
+    def test_new_version_is_allowed(self):
+        first = publish_manifest(self.conn, make_manifest(version="2026-08-11"),
+                                 base_dir=self.base)
+        second = publish_manifest(self.conn, make_manifest(version="2026-08-12"),
+                                  base_dir=self.base)
+        self.assertNotEqual(first.manifest_path, second.manifest_path)
+        self.assertNotEqual(first.version, second.version)
+
+    def test_existing_file_is_not_overwritten(self):
+        first = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        with open(first.manifest_path, encoding="utf-8") as handle:
+            before = handle.read()
+        try:
+            publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        except VersionAlreadyPublished:
+            pass
+        with open(first.manifest_path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), before)
+
+
+class QueryTests(PublishTestCase):
+    def test_find_published_returns_record(self):
+        publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        found = find_published(self.conn, "cn-stock-daily", "2026-08-11")
+        self.assertIsNotNone(found)
+        self.assertEqual(found.version, "2026-08-11")
+
+    def test_find_published_missing_returns_none(self):
+        self.assertIsNone(find_published(self.conn, "cn-stock-daily", "nope"))
+
+    def test_list_published_filters_by_dataset(self):
+        publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        publish_manifest(self.conn, make_manifest(dataset_id="other-set"), base_dir=self.base)
+        self.assertEqual(len(list_published(self.conn)), 2)
+        self.assertEqual(len(list_published(self.conn, "cn-stock-daily")), 1)
+
+    def test_read_back_matches_published_hash(self):
+        record = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        manifest = read_published_manifest(record)
+        self.assertEqual(manifest["manifestHash"], record.manifest_hash)
+
+    def test_read_back_detects_tampering(self):
+        record = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        with open(record.manifest_path, "w", encoding="utf-8") as handle:
+            json.dump({"manifestHash": "sha256:tampered"}, handle)
+        with self.assertRaises(Exception):
+            read_published_manifest(record)
+
+
+class RejectsInvalidManifestTests(PublishTestCase):
+    def test_manifest_without_hash_rejected(self):
+        manifest = make_manifest()
+        del manifest["manifestHash"]
+        with self.assertRaises(Exception):
+            publish_manifest(self.conn, manifest, base_dir=self.base)
+
+    def test_tampered_manifest_rejected(self):
+        manifest = make_manifest()
+        manifest["coverage"]["end"] = "2025-12-31"
+        with self.assertRaises(Exception):
+            publish_manifest(self.conn, manifest, base_dir=self.base)
+
+    def test_nothing_written_when_manifest_invalid(self):
+        manifest = make_manifest()
+        manifest["sourceType"] = "csv"
+        try:
+            publish_manifest(self.conn, manifest, base_dir=self.base)
+        except Exception:
+            pass
+        self.assertFalse(os.path.exists(os.path.join(self.base, "datasets")))
