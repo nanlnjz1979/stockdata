@@ -1,0 +1,189 @@
+"""Helix 登记请求体导出测试。
+
+字段须与 Helix 的 DatasetAdminRequest（Java record）组件名一致，
+否则登记接口反序列化后取不到值。
+"""
+
+import json
+from datetime import date, datetime
+
+from django.test import SimpleTestCase
+
+from stocks.dataset_manifest import DatasetSpec, build_manifest
+from stocks.dataset_publish import PublishedVersion
+from stocks.dataset_quality import PASSED, QualityReport
+from stocks.dataset_registration import (
+    RegistrationExportError,
+    build_registration_request,
+    export_registration_from_published,
+)
+
+TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
+START, END = date(2024, 1, 1), date(2024, 12, 31)
+FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
+
+# Helix DatasetAdminRequest 的组件名（Java record 字段）
+HELIX_FIELDS = {
+    "id", "version", "manifestHash", "adjustmentMode", "coverageStart",
+    "coverageEnd", "qualityStatus", "sourceProvider", "licenseType", "market",
+    "frequency", "timeZone", "serviceStatus", "generatedAt", "qualityReportRef",
+    "pointInTimeSupport", "schemaVersion", "manifestJson", "componentCoverage",
+    "latestCompleteTradingDate", "commonBacktestEnd", "pointInTime", "storageMode",
+}
+
+
+class FakeConn:
+    def execute(self, sql, *args, **kwargs):
+        table = (sql.split("FROM")[-1].strip() if "FROM" in sql
+                 else sql.split()[-1]).split(".")[-1]
+        if sql.startswith("SELECT count()"):
+            return [(100,)]
+        if sql.startswith("SELECT min(date)"):
+            return [(START, END)]
+        if sql.startswith("DESCRIBE"):
+            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
+        if sql.startswith("SHOW CREATE"):
+            return [(f"CREATE TABLE {table}(a Int)",)]
+        raise RuntimeError(sql)
+
+
+def make_manifest(**spec_overrides):
+    base = dict(dataset_id="cn-stock-daily", release_version="2026-08-11",
+                tables=TABLES, coverage_start=START, coverage_end=END)
+    base.update(spec_overrides)
+    report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
+                           date_ranges={})
+    return build_manifest(FakeConn(), DatasetSpec(**base), quality_report=report,
+                          generated_at=FIXED_TIME)
+
+
+class RequiredFieldTests(SimpleTestCase):
+    def test_required_fields_present(self):
+        payload = build_registration_request(make_manifest())
+        for key in ("id", "version", "manifestHash", "adjustmentMode",
+                    "coverageStart", "coverageEnd", "qualityStatus", "manifestJson"):
+            self.assertIn(key, payload)
+            self.assertTrue(payload[key] not in (None, ""))
+
+    def test_identity_matches_manifest(self):
+        manifest = make_manifest()
+        payload = build_registration_request(manifest)
+        self.assertEqual(payload["id"], manifest["datasetId"])
+        self.assertEqual(payload["version"], manifest["releaseVersion"])
+        self.assertEqual(payload["manifestHash"], manifest["manifestHash"])
+
+    def test_coverage_is_iso_strings(self):
+        payload = build_registration_request(make_manifest())
+        self.assertEqual(payload["coverageStart"], "2024-01-01")
+        self.assertEqual(payload["coverageEnd"], "2024-12-31")
+
+    def test_manifest_json_is_embedded_whole(self):
+        manifest = make_manifest()
+        payload = build_registration_request(manifest)
+        self.assertEqual(payload["manifestJson"]["manifestHash"],
+                         manifest["manifestHash"])
+        self.assertEqual(payload["manifestJson"]["sourceType"], "clickhouse")
+
+    def test_only_helix_known_fields_emitted(self):
+        payload = build_registration_request(make_manifest())
+        unknown = set(payload.keys()) - HELIX_FIELDS
+        self.assertEqual(unknown, set(), f"出现 Helix 不认识的字段: {unknown}")
+
+
+class OptionalFieldTests(SimpleTestCase):
+    def test_metadata_is_carried_over(self):
+        payload = build_registration_request(make_manifest())
+        self.assertEqual(payload["market"], "CN_A_SHARE")
+        self.assertEqual(payload["frequency"], "1d")
+        self.assertEqual(payload["timeZone"], "Asia/Shanghai")
+        self.assertEqual(payload["storageMode"], "current_view")
+        self.assertEqual(payload["schemaVersion"], "v1")
+
+    def test_quality_report_ref_omitted_when_not_provided(self):
+        payload = build_registration_request(make_manifest())
+        self.assertNotIn("qualityReportRef", payload)
+
+    def test_quality_report_ref_included_when_provided(self):
+        payload = build_registration_request(
+            make_manifest(), quality_report_ref="artifact://dataset/1")
+        self.assertEqual(payload["qualityReportRef"], "artifact://dataset/1")
+
+    def test_service_status_omitted_when_not_provided(self):
+        payload = build_registration_request(make_manifest())
+        self.assertNotIn("serviceStatus", payload)
+
+    def test_point_in_time_support_derived_from_financials(self):
+        payload = build_registration_request(
+            make_manifest(point_in_time={"financials": True, "indexConstituents": False}))
+        self.assertTrue(payload["pointInTimeSupport"])
+        self.assertEqual(payload["pointInTime"],
+                         {"financials": True, "indexConstituents": False})
+
+    def test_point_in_time_support_false_by_default(self):
+        payload = build_registration_request(make_manifest())
+        self.assertFalse(payload["pointInTimeSupport"])
+
+
+class AdjustmentModeTests(SimpleTestCase):
+    def test_each_mode_accepted(self):
+        for mode in ("none", "qfq", "hfq"):
+            payload = build_registration_request(make_manifest(), adjustment_mode=mode)
+            self.assertEqual(payload["adjustmentMode"], mode)
+
+    def test_invalid_mode_rejected(self):
+        for bad in ("qfq_v", "", "NONE", "前复权"):
+            with self.assertRaises(RegistrationExportError):
+                build_registration_request(make_manifest(), adjustment_mode=bad)
+
+
+class ValidationTests(SimpleTestCase):
+    def test_missing_coverage_rejected(self):
+        manifest = make_manifest()
+        del manifest["coverage"]
+        with self.assertRaises(RegistrationExportError):
+            build_registration_request(manifest)
+
+    def test_missing_manifest_hash_rejected(self):
+        manifest = make_manifest()
+        del manifest["manifestHash"]
+        with self.assertRaises(RegistrationExportError):
+            build_registration_request(manifest)
+
+    def test_bad_coverage_date_rejected(self):
+        manifest = make_manifest()
+        manifest["coverage"]["start"] = "not-a-date"
+        with self.assertRaises(RegistrationExportError):
+            build_registration_request(manifest)
+
+    def test_payload_is_json_serialisable(self):
+        json.dumps(build_registration_request(make_manifest()))
+
+
+class ExportFromPublishedTests(SimpleTestCase):
+    def _record(self, manifest, **overrides):
+        base = dict(
+            dataset_id=manifest["datasetId"], version=manifest["releaseVersion"],
+            manifest_hash=manifest["manifestHash"],
+            coverage_start=START, coverage_end=END,
+            quality_status=manifest["qualityStatus"], storage_mode="current_view",
+            manifest_path="/tmp/x/manifest.json", published_at=FIXED_TIME,
+        )
+        base.update(overrides)
+        return PublishedVersion(**base)
+
+    def test_export_matches_published_record(self):
+        manifest = make_manifest()
+        payload = export_registration_from_published(self._record(manifest), manifest)
+        self.assertEqual(payload["manifestHash"], manifest["manifestHash"])
+
+    def test_hash_mismatch_rejected(self):
+        manifest = make_manifest()
+        record = self._record(manifest, manifest_hash="sha256:" + "0" * 64)
+        with self.assertRaises(Exception):
+            export_registration_from_published(record, manifest)
+
+    def test_coverage_mismatch_rejected(self):
+        manifest = make_manifest()
+        record = self._record(manifest, coverage_end=date(2024, 11, 30))
+        with self.assertRaises(RegistrationExportError):
+            export_registration_from_published(record, manifest)

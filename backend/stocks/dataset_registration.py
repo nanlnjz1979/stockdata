@@ -1,0 +1,143 @@
+"""产出 Helix 数据集登记请求体。
+
+stockdata 发布 Manifest 后，需由 Helix 管理员在 ``POST /api/v1/admin/datasets``
+登记 ``datasetId + version + manifestHash`` 及元数据。登记字段多且与 Manifest
+有重叠，手工抄录容易出错，故由本模块从已发布的 Manifest 直接导出请求体。
+
+字段与 Helix 的 ``DatasetAdminRequest``（Java record）逐一对齐；JSON 键名即
+record 的组件名，可直接作为请求体提交。
+
+注意：登记（register）不等于发布（publish）。登记后 Helix 侧生命周期为
+``registered``，还需管理员调用 publish 接口置为 ``ready`` 才能用于新回测。
+"""
+
+import logging
+from datetime import date
+from typing import Any, Dict, Mapping, Optional
+
+from stocks.dataset_publish import PublishedVersion
+from stocks.manifest_hash import ManifestError
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SOURCE_PROVIDER = "stockdata"
+DEFAULT_LICENSE_TYPE = "internal-authorized"
+
+# Helix 的 adjustmentMode 归一化只认这三个（含中文别名，此处用英文）
+ADJUSTMENT_MODES = ("none", "qfq", "hfq")
+
+
+class RegistrationExportError(RuntimeError):
+    """无法产出登记请求体。"""
+
+
+def _text(value: Any, field_name: str) -> str:
+    if value is None or not str(value).strip():
+        raise RegistrationExportError(f"Manifest 缺少 {field_name}，无法导出登记请求")
+    return str(value).strip()
+
+
+def _date_text(value: Any, field_name: str) -> str:
+    text = _text(value, field_name)
+    try:
+        date.fromisoformat(text)
+    except ValueError as exc:
+        raise RegistrationExportError(f"{field_name} 不是合法日期: {text!r}") from exc
+    return text
+
+
+def build_registration_request(
+    manifest: Mapping[str, Any],
+    *,
+    adjustment_mode: str = "none",
+    source_provider: str = DEFAULT_SOURCE_PROVIDER,
+    license_type: str = DEFAULT_LICENSE_TYPE,
+    service_status: Optional[str] = None,
+    quality_report_ref: Optional[str] = None,
+) -> Dict[str, Any]:
+    """从已发布的 Manifest 产出 Helix 登记请求体。
+
+    Args:
+        manifest: 已发布 Manifest（含 manifestHash）
+        adjustment_mode: 该登记记录对应的复权方式，none/qfq/hfq
+        source_provider / license_type: 来源与授权，Helix 仅存储不校验
+        service_status: 服务状态，缺省不传
+        quality_report_ref: 质量报告引用；当前 stockdata 无对象存储，缺省不传
+
+    Returns:
+        可直接作为 ``POST /api/v1/admin/datasets`` 请求体的字典
+    """
+    if adjustment_mode not in ADJUSTMENT_MODES:
+        raise RegistrationExportError(
+            f"adjustmentMode 必须是 {ADJUSTMENT_MODES} 之一，收到 {adjustment_mode!r}"
+        )
+
+    coverage = manifest.get("coverage")
+    if not isinstance(coverage, Mapping):
+        raise RegistrationExportError("Manifest 缺少 coverage")
+
+    point_in_time = manifest.get("pointInTime")
+    if point_in_time is not None and not isinstance(point_in_time, Mapping):
+        raise RegistrationExportError("Manifest 的 pointInTime 必须是对象")
+
+    payload: Dict[str, Any] = {
+        "id": _text(manifest.get("datasetId"), "datasetId"),
+        "version": _text(manifest.get("releaseVersion"), "releaseVersion"),
+        "manifestHash": _text(manifest.get("manifestHash"), "manifestHash"),
+        "adjustmentMode": adjustment_mode,
+        "coverageStart": _date_text(coverage.get("start"), "coverage.start"),
+        "coverageEnd": _date_text(coverage.get("end"), "coverage.end"),
+        "qualityStatus": _text(manifest.get("qualityStatus"), "qualityStatus"),
+        "sourceProvider": source_provider,
+        "licenseType": license_type,
+        # 整份 Manifest 原样带上，Helix 会做 sourceType/coverage/components 校验
+        "manifestJson": dict(manifest),
+    }
+
+    optional = {
+        "market": manifest.get("market"),
+        "frequency": manifest.get("frequency"),
+        "timeZone": manifest.get("timeZone"),
+        "schemaVersion": manifest.get("schemaVersion"),
+        "generatedAt": manifest.get("generatedAt"),
+        "storageMode": manifest.get("storageMode"),
+        "latestCompleteTradingDate": manifest.get("latestCompleteTradingDate"),
+        "commonBacktestEnd": manifest.get("commonBacktestEnd"),
+        "serviceStatus": service_status,
+        "qualityReportRef": quality_report_ref,
+    }
+    for key, value in optional.items():
+        if value is not None and str(value).strip():
+            payload[key] = str(value).strip()
+
+    if point_in_time is not None:
+        payload["pointInTime"] = dict(point_in_time)
+        # 由 pointInTime 推导的布尔位，Helix 用于展示是否支持时点数据
+        payload["pointInTimeSupport"] = bool(point_in_time.get("financials", False))
+
+    return payload
+
+
+def export_registration_from_published(
+    record: PublishedVersion,
+    manifest: Mapping[str, Any],
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """从发布记录 + Manifest 原文导出登记请求体，并校验两者一致。"""
+    if record.manifest_hash != manifest.get("manifestHash"):
+        raise ManifestError(
+            f"发布记录与 Manifest 不一致: 记录={record.manifest_hash} "
+            f"Manifest={manifest.get('manifestHash')}"
+        )
+    payload = build_registration_request(manifest, **kwargs)
+
+    # 版本表与 Manifest 的覆盖范围必须一致，避免登记到错误区间
+    if payload["coverageStart"] != record.coverage_start.isoformat():
+        raise RegistrationExportError(
+            f"coverage.start 与发布记录不一致: {payload['coverageStart']} vs {record.coverage_start}"
+        )
+    if payload["coverageEnd"] != record.coverage_end.isoformat():
+        raise RegistrationExportError(
+            f"coverage.end 与发布记录不一致: {payload['coverageEnd']} vs {record.coverage_end}"
+        )
+    return payload
