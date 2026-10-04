@@ -27,29 +27,39 @@ class FinancialDataUpdateView(APIView):
     """
     金融数据更新API视图
     调用方式: POST /api/stocks/update/financial_data/start
+    请求体（可选）: {"mode": "incremental" | "refresh"}
+      - incremental（默认）：只下载本地还没有的股票，用于断点续传
+      - refresh：重新下载全部股票，用于财务数据定期刷新
     功能: 更新股票的金融数据到CSV文件
     """
-    
+
     def post(self, request):
         global financial_update_status
         try:
             # 记录开始时间
             start_time = datetime.now()
             logger.info(f"开始更新金融数据，开始时间: {start_time}")
-            
+
+            # 解析刷新模式。财务数据每季度都会出新一期，若只按「文件已存在就跳过」，
+            # 首次下载完成后再也不会更新，回测会一直用陈旧报表。
+            mode = str((request.data or {}).get('mode') or 'incremental').strip().lower()
+            if mode not in ('incremental', 'refresh'):
+                mode = 'incremental'
+            logger.info(f"金融数据更新模式: {mode}")
+
             from global_config.stock_info import StockInfo
             import concurrent.futures
 
             basics = StockInfo.get_all_stocks()    #基础股票代码库
-            
+
             # 从股票基础信息中提取股票代码列表
             stock_codes = [stock.get('code', '') for stock in basics if stock.get('code')]
-            
+
             # 创建保存金融数据的目录
             financial_data_dir = os.path.join(settings.BASE_DIR, 'data', 'financial_data')
             os.makedirs(financial_data_dir, exist_ok=True)
-            
-            # 检查已下载的文件，只保留未下载的股票代码
+
+            # 检查已下载的文件
             existing_files = os.listdir(financial_data_dir)
             downloaded_codes = set()
             for file_name in existing_files:
@@ -57,16 +67,20 @@ class FinancialDataUpdateView(APIView):
                     # 提取股票代码（去掉.csv扩展名）
                     code = os.path.splitext(file_name)[0]
                     downloaded_codes.add(code)
-            
-            # 过滤掉已下载的股票代码
-            stock_codes = [code for code in stock_codes if code not in downloaded_codes]
-            logger.info(f"已下载{len(downloaded_codes)}只股票的金融数据，本次需要下载{len(stock_codes)}只股票")
+
+            # 只有增量模式才过滤掉已下载的股票；refresh 模式强制全量重下。
+            if mode == 'incremental':
+                stock_codes = [code for code in stock_codes if code not in downloaded_codes]
+                logger.info(f"已下载{len(downloaded_codes)}只股票的金融数据，本次需要下载{len(stock_codes)}只股票")
+            else:
+                logger.info(f"refresh 模式：全量重下 {len(stock_codes)} 只股票的金融数据")
             
             # 如果没有需要下载的股票，直接返回
             if not stock_codes:
                 return Response({
                     "success": True,
-                    "message": "所有股票的金融数据已下载完成，无需更新",
+                    "message": "所有股票的金融数据已下载完成，无需增量更新；如需强制刷新请使用 mode=refresh",
+                    "mode": mode,
                     "total_stocks": 0,
                     "successful_stocks": 0,
                     "total_records": 0,

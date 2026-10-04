@@ -29,7 +29,13 @@ class AdjustFactorUpdateView(APIView):
     """
     复权因子更新API视图
     调用方式: POST /api/stocks/update/adjust_factor/start
-    功能: 更新股票的复权因子数据到ClickHouse数据库
+    功能: 抓取复权因子并写入 backend/data/adjust_factors/{code}.csv
+
+    注意：本接口只负责下载到暂存 CSV，不会写入 ClickHouse。复权因子过期会让
+    所有前复权/后复权回测价格失真，因此抓取完成后必须执行装载：
+      POST /api/restore/run_pipeline/  {"main_path": "data/adjust_factors",
+                                        "append_path": "data/adjust_factors",
+                                        "table_name": "fq_factor"}
     """
     
     def post(self, request):

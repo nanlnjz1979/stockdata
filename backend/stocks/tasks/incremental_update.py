@@ -217,18 +217,32 @@ def _get_all_stocks_last_date(conn=None) -> Dict[str, datetime]:
     return result
 
 
+def _is_stock_daily_csv(filename: str) -> bool:
+    """判断文件名是否为单只股票的日线 CSV。
+
+    data/daily 下同时存放着合并产物 all.csv（可达 GB 级）和手工备份文件
+    （如 300039_backup_20260803_180613.csv）。它们不是股票代码，若不排除会
+    被当成股票参与增量任务生成，并且每次生成都要整文件解析 all.csv。
+    只有 6 位数字代码的 CSV 才是有效输入。
+    """
+    if not filename.lower().endswith('.csv'):
+        return False
+    code = filename[:-4]
+    return code.isdigit() and len(code) == 6
+
+
 def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
     """
     从CSV文件中获取所有股票的最后交易日日期。
     同时扫描data/daily和data/daily_append目录，取每个股票的最新交易日期。
-    
+
     Returns:
         Dict[str, datetime]: 股票代码到最后交易日日期的映射字典
     """
     import time
     # 记录函数开始执行时间
     start_time = time.time()
-    
+
     result = {}
     import pandas as pd
     import glob
@@ -262,14 +276,17 @@ def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
                 logger.warning("CSV文件目录不存在: %s", csv_dir)
                 continue
 
-            csv_files = glob.glob(os.path.join(csv_dir, '*.csv'))
+            csv_files = [
+                f for f in glob.glob(os.path.join(csv_dir, '*.csv'))
+                if _is_stock_daily_csv(os.path.basename(f))
+            ]
             total_files += len(csv_files)
             logger.debug("[增量任务生成] 扫描CSV目录 dir=%s file_count=%d", csv_dir, len(csv_files))
 
             for csv_file in csv_files:
                 try:
                     filename = os.path.basename(csv_file)
-                    code = filename.replace('.csv', '')
+                    code = filename[:-4]
 
                     df = pd.read_csv(csv_file, usecols=['date'])
 

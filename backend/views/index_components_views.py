@@ -26,9 +26,12 @@ class IndexComponentsUpdateView(APIView):
     """
     指数成份更新API视图
     调用方式: POST /api/stocks/update/index_components/start
+    请求体（可选）: {"mode": "incremental" | "refresh"}
+      - incremental（默认）：跳过本地已有 CSV 的指数，用于断点续传
+      - refresh：重新抓取全部指数成份，用于指数定期调样后的刷新
     功能: 更新指数的成份股数据
     """
-    
+
     def post(self, request):
         global index_components_update_status
         import concurrent.futures
@@ -37,7 +40,14 @@ class IndexComponentsUpdateView(APIView):
             # 记录开始时间
             start_time = datetime.now()
             logger.info(f"开始更新指数成份，开始时间: {start_time}")
-            
+
+            # 指数成份会随定期调样变化，若永远「文件已存在就跳过」，
+            # 首次抓取后再不更新，成分股会长期停留在旧快照。
+            mode = str((request.data or {}).get('mode') or 'incremental').strip().lower()
+            if mode not in ('incremental', 'refresh'):
+                mode = 'incremental'
+            logger.info(f"指数成份更新模式: {mode}")
+
             # 获取所有指数列表
             fetcher = AkshareFetcher()
             all_indices = fetcher.get_all_indices()
@@ -79,9 +89,9 @@ class IndexComponentsUpdateView(APIView):
                     while index_components_update_status.get("paused") and index_components_update_status.get("running"):
                         time.sleep(0.5)
                     
-                    # 检查是否已经存在对应的CSV文件
+                    # 增量模式跳过已存在的 CSV（断点续传）；refresh 模式重新抓取。
                     csv_file_path = os.path.join(index_components_dir, f"{index_code}.csv")
-                    if os.path.exists(csv_file_path):
+                    if mode == 'incremental' and os.path.exists(csv_file_path):
                         logger.info(f"指数{index_code}({index_name})的成份股数据已存在，跳过处理")
                         with lock:
                             index_components_update_status["updated_count"] += 1
