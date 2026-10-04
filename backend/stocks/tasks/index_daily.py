@@ -279,7 +279,7 @@ class IndexUpdateTask(_IndexTask):
         return "INDEX_Update"
 
     def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None) -> Dict[str, int]:
-        from backend.global_config.utils import is_all_holiday
+        from global_config.utils import is_all_holiday
 
         catalog = fetch_index_catalog()
         last_dates = load_index_last_dates(conn)

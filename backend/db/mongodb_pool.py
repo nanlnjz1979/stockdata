@@ -20,7 +20,7 @@ except ImportError:
     MONGO_AVAILABLE = False
 
 # 导入FileConfig类
-from backend.global_config.file_config import FileConfig
+from global_config.file_config import FileConfig
 
 # 加载配置
 mongo_config = FileConfig.get("mongodb", {

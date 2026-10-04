@@ -1,13 +1,8 @@
 from typing import Optional, List, Dict, Any, Tuple
 import threading
 import logging
-import sys
-import os
 import datetime
 import re
-
-# 添加项目路径以便导入连接池
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 # 导入 MongoDB 连接池和配置工具
 from db import get_mongo_conn, put_mongo_conn

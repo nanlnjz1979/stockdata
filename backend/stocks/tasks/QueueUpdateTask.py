@@ -15,11 +15,6 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from db.db_pool import get_conn, put_conn
 
-# 将项目根目录添加到系统路径
-project_root = Path(settings.BASE_DIR).parent
-if str(project_root) not in sys.path:
-    sys.path.append(str(project_root))
-
 # 配置日志
 logger = logging.getLogger(__name__)
 

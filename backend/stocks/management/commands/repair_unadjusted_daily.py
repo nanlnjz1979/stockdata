@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 from django.core.management.base import BaseCommand
 
-from backend.global_config.data_fetch import AkshareFetcher, format_fetch_error
+from global_config.data_fetch import AkshareFetcher, format_fetch_error
 from db.db_pool import get_conn, put_conn
 from db.mongodb_pool import get_mongo_conn, put_mongo_conn
 from stocks.price_scale import repair_ranges_from_breaks

@@ -8,10 +8,6 @@ class ScheduleConfigView(APIView):
     """参数配置：读取与保存 MongoDB 中的 schedule_configs。"""
     def get(self, request):
         try:
-            import sys
-            project_root = Path(settings.BASE_DIR).parent
-            if str(project_root) not in sys.path:
-                sys.path.append(str(project_root))
             # 导入MongoDB连接函数
             from db import get_mongo_conn, put_mongo_conn
         except Exception as e:
@@ -55,10 +51,6 @@ class ScheduleConfigView(APIView):
         items = payload.get('items')
         configs_dict = payload.get('configs')
         try:
-            import sys
-            project_root = Path(settings.BASE_DIR).parent
-            if str(project_root) not in sys.path:
-                sys.path.append(str(project_root))
             # 导入MongoDB连接函数
             from db import get_mongo_conn, put_mongo_conn
             from global_config.config import GlobalConfig
@@ -131,10 +123,6 @@ class ScheduleApplyView(APIView):
     """立即生效：触发 build_schedules_from_global_config 更新定时任务配置。"""
     def post(self, request):
         try:
-            import sys
-            project_root = Path(settings.BASE_DIR).parent
-            if str(project_root) not in sys.path:
-                sys.path.append(str(project_root))
             
             # 动态导入 scheduler 模块
             from stocks.tasks.scheduler import build_schedules_from_global_config

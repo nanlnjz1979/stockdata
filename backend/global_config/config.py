@@ -5,7 +5,7 @@ from typing import Dict
 # 直接指向 db.mongodb_pool 子模块，不经 db 包的 __init__。
 # 后者会导入 db_pool，而 db_pool 又导入本包的 file_config，形成循环导入
 # （global_config -> backend.db -> global_config.file_config -> global_config）。
-from backend.db.mongodb_pool import get_mongo_conn, put_mongo_conn
+from db.mongodb_pool import get_mongo_conn, put_mongo_conn
 
 
 class GlobalConfig:

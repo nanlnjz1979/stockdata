@@ -8,12 +8,8 @@ from django.conf import settings
 import sys
 import logging
 from db.db_pool import get_conn, put_conn
-# 动态引入项目根外的模块（data_pipeline, global_config）
-project_root = Path(settings.BASE_DIR).parent
-if str(project_root) not in sys.path:
-    sys.path.append(str(project_root))
 
-from backend.global_config import GlobalConfig
+from global_config import GlobalConfig
 
 logger = logging.getLogger(__name__)
 

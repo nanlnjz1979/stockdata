@@ -19,18 +19,11 @@ class StocksConfig(AppConfig):
 
         # 启动期不阻塞服务：任何失败都只记日志，服务照常可用
         try:
-            import sys
-            from pathlib import Path
-            from django.conf import settings as dj_settings
-            project_root = Path(dj_settings.BASE_DIR).parent
-            if str(project_root) not in sys.path:
-                sys.path.append(str(project_root))
-
             # 先把 MongoDB 中的计划配置同步到 ScheduledJob 表，再启动调度线程，
             # 否则首次启动时调度器可能查不到任何计划。
             try:
                 from db import get_mongo_conn, put_mongo_conn
-                from backend.global_config import GlobalConfig
+                from global_config import GlobalConfig
                 from stocks.tasks.scheduler import build_schedules_from_global_config
 
                 mongo_conn = get_mongo_conn()

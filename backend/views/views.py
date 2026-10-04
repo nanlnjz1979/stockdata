@@ -196,7 +196,7 @@ class UpdateStatusView(APIView):
     
     def get(self, request):
         
-        from backend.db.db_pool import get_conn, put_conn, get_pool_stats
+        from db.db_pool import get_conn, put_conn, get_pool_stats
         from global_config.stock_info import StockInfo
         from stocks.tasks import QtasksOrm
 
@@ -461,7 +461,7 @@ class QueueUpdateStopView(APIView):
 
 class DataStatusView(APIView):
     def get(self, request):
-        from backend.db.db_pool import get_pool_stats
+        from db.db_pool import get_pool_stats
         from global_config.stock_info import StockInfo
 
         trends = []

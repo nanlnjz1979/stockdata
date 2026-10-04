@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from typing import Dict, List,  Optional, Union, Any
 import pandas as pd
-from backend.global_config.utils import make_symbol
+from global_config.utils import make_symbol
 import akshare as ak
 logger = logging.getLogger(__name__)
 _REQUESTS_TIMEOUT_PATCH_LOCK = threading.Lock()

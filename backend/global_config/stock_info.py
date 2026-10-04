@@ -1,6 +1,6 @@
 import logging
 from typing import List, Dict, Any, Optional
-from backend.db.db_pool import get_conn, put_conn
+from db.db_pool import get_conn, put_conn
 
 
 class StockInfo:
@@ -44,8 +44,8 @@ class StockInfo:
         Returns:
             List[Dict[str, Any]]: 包含所有股票信息的列表
         """
-        from backend.global_config.file_config import DataConfig
-        from backend.global_config.data_fetch import DataFetchFactory
+        from global_config.file_config import DataConfig
+        from global_config.data_fetch import DataFetchFactory
         
         try:
             # 尝试从缓存中获取股票信息

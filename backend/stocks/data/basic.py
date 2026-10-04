@@ -1,10 +1,10 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from backend.db.db_pool import get_conn, put_conn
+from db.db_pool import get_conn, put_conn
 
 
-from backend.global_config.stock_info import StockInfo
+from global_config.stock_info import StockInfo
 class StocksSHView(APIView):
     def get(self, request):
         """上证（SH）股票基础数据，JSON数组返回。"""

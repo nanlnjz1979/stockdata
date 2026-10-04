@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
 from .base import BaseTask
 from db.db_pool import get_conn, put_conn
-from backend.global_config.utils import _num
+from global_config.utils import _num
 # 数据源：Akshare（尽量兼容不同接口）
 try:
     import akshare as ak

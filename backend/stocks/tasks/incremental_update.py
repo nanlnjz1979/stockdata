@@ -8,13 +8,13 @@ from .base import BaseTask
 # 复用现有的数据处理和写入函数
 from .download_daily import _insert_daily
 from stocks.price_scale import frame_first_close, is_amplified, select_unadjusted_frame
-from backend.global_config.utils import is_all_holiday, norm_date, save_to_csv
-from backend.global_config.file_config import FileConfig
+from global_config.utils import is_all_holiday, norm_date, save_to_csv
+from global_config.file_config import FileConfig
 # 导入全局路径工具
 from stocks.utils import normalize_path, join_path, safe_join
 # 依赖：Akshare 数据源
 try:
-    from backend.global_config.data_fetch import AkshareFetcher, format_fetch_error
+    from global_config.data_fetch import AkshareFetcher, format_fetch_error
 except Exception:
     AkshareFetcher = None
 
@@ -349,7 +349,7 @@ class IncrementalUpdateTask(BaseTask):
         self.priority = priority
 
         # 获取所有股票的最后交易日日期
-        from backend.global_config.stock_info import StockInfo
+        from global_config.stock_info import StockInfo
         if FileConfig.get('data_source') == 'csv' :
             last_dates = _get_all_stocks_last_date_cvs()
 
