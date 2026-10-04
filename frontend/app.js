@@ -5144,7 +5144,15 @@ const API_BASE = 'http://127.0.0.1:8000';
   const restoreProgressBar = qs('#restoreProgressBar');
   const restoreProgressText = qs('#restoreProgressText');
   const stockListContainer = qs('#stockList');
-  
+
+  // 一键装载：合并 daily_append -> 生成 all.csv -> 导入 ClickHouse
+  const pipelineBtn = qs('#pipelineBtn');
+  const pipelineProgressContainer = qs('#pipelineProgressContainer');
+  const pipelineProgressBar = qs('#pipelineProgressBar');
+  const pipelineProgressText = qs('#pipelineProgressText');
+  const pipelineStageText = qs('#pipelineStageText');
+  const pipelineLog = qs('#pipelineLog');
+
   // 申万数据恢复功能
   const swRestoreBtn = qs('#swRestoreBtn');
   const swRestoreAllBtn = qs('#swRestoreAllBtn');
@@ -5656,6 +5664,116 @@ const API_BASE = 'http://127.0.0.1:8000';
       }
     });
   }
+
+  // 一键装载：把「合并追加目录 -> 生成 all.csv -> 导入 ClickHouse」串成一次操作。
+  // 原先这三步要在页面上分别手工触发，增量数据会一直堆在 daily_append 目录里。
+  if (pipelineBtn && backupFileName) {
+    pipelineBtn.addEventListener('click', async () => {
+      const mainPath = (backupFileName.value.trim() || 'data/daily').replace(/[\\/]+$/, '');
+      const tableName = getStockRestoreTableName();
+      // 只有日线数据有 append 暂存目录；其他数据集（如复权因子）是原地覆盖写出，
+      // 主目录即数据目录，传相同路径让后端跳过合并阶段。
+      const appendPath = mainPath.endsWith('daily')
+        ? `${mainPath}_append`
+        : mainPath;
+
+      if (!confirm(`将对 ${mainPath} 执行「合并 -> 打包 -> 导入 ${tableName}」，确定继续吗？`)) {
+        return;
+      }
+
+      const stageLabels = {
+        queued: '排队中…',
+        merging: '阶段 1/3：合并追加目录',
+        packing: '阶段 2/3：打包 all.csv',
+        importing: '阶段 3/3：导入 ClickHouse',
+      };
+      const addPipelineLog = (message, color) => {
+        if (!pipelineLog) return;
+        pipelineLog.innerHTML += `<div style="color:${color || '#555'}">${message}</div>`;
+        pipelineLog.scrollTop = pipelineLog.scrollHeight;
+      };
+
+      pipelineBtn.disabled = true;
+      pipelineBtn.innerHTML = '<i class="ri-loader-2-line ri-spin" style="margin-right: 6px;"></i>装载中…';
+      if (restoreStatus) restoreStatus.textContent = '装载中…';
+      if (pipelineProgressContainer) pipelineProgressContainer.style.display = 'block';
+      if (pipelineLog) pipelineLog.innerHTML = '';
+      if (pipelineProgressBar) pipelineProgressBar.style.width = '0%';
+      if (pipelineProgressText) pipelineProgressText.textContent = '0%';
+
+      let lastStage = null;
+      let lastCode = null;
+      try {
+        const startResponse = await fetch(`${API_BASE}/api/restore/run_pipeline/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ main_path: mainPath, append_path: appendPath, table_name: tableName })
+        });
+        const startData = await startResponse.json();
+        if (!startResponse.ok || !startData.success || !startData.job) {
+          throw new Error(startData.message || '启动装载失败');
+        }
+
+        let job = startData.job;
+        addPipelineLog(`已启动装载任务（${tableName}）`, '#52c41a');
+
+        while (job.status === 'queued' || job.status === 'running') {
+          const percent = Math.min(100, Number(job.percent) || 0);
+          if (pipelineProgressBar) pipelineProgressBar.style.width = `${percent}%`;
+          if (pipelineProgressText) pipelineProgressText.textContent = `${percent}%`;
+          if (pipelineStageText) pipelineStageText.textContent = stageLabels[job.stage] || job.stage || '处理中…';
+
+          if (job.stage !== lastStage) {
+            lastStage = job.stage;
+            if (stageLabels[job.stage]) addPipelineLog(stageLabels[job.stage], '#1677ff');
+          }
+          if (job.stage === 'merging' && job.current_code && job.current_code !== lastCode) {
+            lastCode = job.current_code;
+            addPipelineLog(`正在合并 ${job.current_code}…（${job.completed}/${job.total}）`);
+          }
+
+          await new Promise(resolve => setTimeout(resolve, 800));
+          const statusResponse = await fetch(`${API_BASE}/api/restore/pipeline/status?job_id=${encodeURIComponent(job.job_id)}`);
+          const statusData = await statusResponse.json();
+          if (!statusResponse.ok || !statusData.success || !statusData.job) {
+            throw new Error(statusData.message || '读取装载进度失败');
+          }
+          job = statusData.job;
+        }
+
+        if (pipelineProgressBar) pipelineProgressBar.style.width = '100%';
+        if (pipelineProgressText) pipelineProgressText.textContent = '100%';
+
+        if (job.status === 'failed') {
+          if (pipelineStageText) pipelineStageText.textContent = '装载失败';
+          addPipelineLog(`装载失败：${job.error || '未知错误'}`, '#cf1322');
+          if (restoreStatus) restoreStatus.textContent = '装载失败';
+          toast(`装载失败: ${job.error || '未知错误'}`);
+        } else {
+          if (pipelineStageText) pipelineStageText.textContent = '装载完成';
+          if (job.total_new_lines) addPipelineLog(`合并新增 ${job.total_new_lines} 行`, '#52c41a');
+          if (job.merged_file_count) addPipelineLog(`打包 ${job.merged_file_count} 个文件，共 ${job.merged_row_count} 行`, '#52c41a');
+          addPipelineLog(`导入完成：${tableName}`, '#52c41a');
+          if (job.failed_count) addPipelineLog(`有 ${job.failed_count} 个股票合并失败`, '#cf1322');
+          if (restoreStatus) restoreStatus.textContent = '装载完成！';
+          toast('装载完成');
+        }
+        addLogEntry('', `一键装载完成（${tableName}）`, job.status === 'failed' ? 'error' : 'success', null, null, '股票');
+      } catch (error) {
+        console.error('一键装载失败:', error);
+        if (pipelineStageText) pipelineStageText.textContent = '装载失败';
+        addPipelineLog(`发生错误：${error.message}`, '#cf1322');
+        if (restoreStatus) restoreStatus.textContent = '装载失败！';
+        addLogEntry('', `一键装载过程中发生错误: ${error.message}`, 'error', null, null, '股票');
+        toast(`一键装载失败: ${error.message}`);
+      } finally {
+        pipelineBtn.disabled = false;
+        pipelineBtn.innerHTML = '<i class="ri-flashlight-line" style="margin-right: 6px;"></i>一键装载';
+        setTimeout(() => { if (restoreStatus) restoreStatus.textContent = '就绪'; }, 3000);
+      }
+    });
+  }
+
 
   // 申万数据恢复功能
   if (swRestoreBtn && swBackupFileName) {

@@ -1716,6 +1716,7 @@
                     <input id="backupFileName" type="text" class="input" style="width: 300px;" value="data\daily" placeholder="data\daily" />
                     <button id="restoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
                     <button id="restoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
+                    <button id="pipelineBtn" class="btn" style="background-color: #52c41a; border-color: #52c41a;"><i class="ri-flashlight-line" style="margin-right: 6px;"></i>一键装载</button>
                     <span id="restoreStatus" style="color: #666;">就绪</span>
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <input type="checkbox" id="useCluster" name="useCluster" />
@@ -1726,7 +1727,18 @@
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
                     警告：数据库恢复操作将覆盖当前数据库内容，请确保已做好必要的备份！
                   </div>
-                  
+
+                  <div id="pipelineProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                      <span id="pipelineStageText">准备中…</span>
+                      <span id="pipelineProgressText">0%</span>
+                    </div>
+                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                      <div id="pipelineProgressBar" style="width: 0%; height: 20px; background-color: #52c41a; transition: width 0.3s ease;"></div>
+                    </div>
+                    <div id="pipelineLog" style="margin-top: 8px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.6; color: #555;"></div>
+                  </div>
+
                   <div id="restoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                       <span>恢复进度：</span>
