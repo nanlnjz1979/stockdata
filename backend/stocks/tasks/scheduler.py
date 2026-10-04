@@ -179,6 +179,26 @@ def build_schedules_from_global_config() -> int:
                 except Exception as e:
                     logger.exception("[调度器] 创建 schedule 失败 name=%s error=%s", name, e)
             count += 1
+        from django_q.models import Schedule as S
+        calendar_name = "TRADING_CALENDAR_SYNC"
+        calendar_schedule = Schedule.objects.filter(name=calendar_name).first()
+        calendar_next_run = _compute_next_run_for_daily("06:00:00")
+        if calendar_schedule:
+            calendar_schedule.func = "stocks.tasks.trading_calendar.sync_trading_calendar_job"
+            calendar_schedule.args = ""
+            calendar_schedule.next_run = calendar_next_run
+            calendar_schedule.schedule_type = S.DAILY
+            calendar_schedule.repeats = -1
+            calendar_schedule.save()
+        else:
+            schedule(
+                "stocks.tasks.trading_calendar.sync_trading_calendar_job",
+                name=calendar_name,
+                schedule_type=S.DAILY,
+                next_run=calendar_next_run,
+                repeats=-1,
+            )
+        count += 1
         schedule_count = Schedule.objects.count()
         logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d active_schedules=%d", count, disabled_count, schedule_count)
         for sch in Schedule.objects.all():

@@ -1682,6 +1682,7 @@
               <button class="tab-btn active" data-tab="backup">数据库备份</button>
               <button class="tab-btn" data-tab="restore">数据库恢复</button>
               <button class="tab-btn" data-tab="stock-sync">股票数据同步</button>
+              <button class="tab-btn" data-tab="trading-calendar">交易日历</button>
               <button class="tab-btn" data-tab="sw-sync">申万数据同步</button>
             </div>
             
@@ -1923,6 +1924,33 @@
                 </div>
               </div>
             </div>
+
+            <div class="tab-content" id="trading-calendar">
+              <div class="calendar-toolbar">
+                <div>
+                  <h3>中国 A 股交易日历</h3>
+                  <p id="calendarTaskMessage" class="calendar-task-message" role="status" aria-live="polite">正在读取日历状态</p>
+                </div>
+                <div class="calendar-actions">
+                  <button class="btn outline" id="refreshTradingCalendar" type="button" title="刷新状态" aria-label="刷新交易日历状态">
+                    <i class="ri-refresh-line" aria-hidden="true"></i>
+                  </button>
+                  <button class="btn" id="syncTradingCalendar" type="button">
+                    <i class="ri-calendar-check-line" aria-hidden="true"></i>
+                    立即同步
+                  </button>
+                </div>
+              </div>
+              <dl class="calendar-summary" aria-live="polite">
+                <div><dt>日历状态</dt><dd id="calendarAvailability">未加载</dd></div>
+                <div><dt>覆盖范围</dt><dd id="calendarCoverage">-</dd></div>
+                <div><dt>日历天数</dt><dd id="calendarRowCount">-</dd></div>
+                <div><dt>开市天数</dt><dd id="calendarOpenDayCount">-</dd></div>
+                <div><dt>最近发布</dt><dd id="calendarPublishedAt">-</dd></div>
+                <div><dt>同步任务</dt><dd id="calendarTaskState">-</dd></div>
+              </dl>
+              <p id="calendarError" class="calendar-error" role="alert" hidden></p>
+            </div>
             
             <!-- 申万数据同步 -->
             <div class="tab-content" id="sw-sync">
@@ -2007,7 +2035,7 @@
     // 确保DOM完全加载后再执行app.js
     document.addEventListener('DOMContentLoaded', function() {
       var script = document.createElement('script');
-      script.src = 'app.js?v=sw-industry-stocks2-20260708';
+      script.src = 'app.js?v=trading-calendar-20261003';
       document.body.appendChild(script);
     });
   </script>

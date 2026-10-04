@@ -923,7 +923,6 @@ def _get_and_process_financial_data(stock_financial_abstract_df,
     
 from datetime import datetime, date as date_type
 from typing import Union
-from backend.global_config.file_config import DataConfig
 
 def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
     """
@@ -936,7 +935,7 @@ def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
         bool: 是否为交易日
         
     Raises:
-        DataFetchError: 数据获取失败
+        DataFetchError: 交易日历不可用或日期超出已发布日历的覆盖范围
     """
     if isinstance(date, datetime):
         date_str = date.strftime("%Y-%m-%d")
@@ -951,42 +950,11 @@ def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
         except ValueError:
             raise DataFetchError(f"无效的日期格式: {date_str}")
     
-    # 首先检查是否为周末
-    if date_obj.weekday() >= 5:  # 0=周一, 4=周五, 5=周六, 6=周日
-        return False
-    
-    # 先从FileConfig获取交易日历
-    trading_dates = DataConfig.get('trading_dates', None)
-    
-    if trading_dates is not None:
-        # 如果配置中有交易日历，直接使用
-        logger.debug(f"从配置获取交易日历，检查日期: {date_str}")
-        return date_str in trading_dates
-    
-    # 如果配置中没有交易日历，使用akshare获取
     try:
-        
-        df = ak.tool_trade_date_hist_sina()
-        if df is None or df.empty:
-            raise DataFetchError("akshare返回空数据")
-
-        # 假设返回的DataFrame中日期列名为'trade_date'，格式为'YYYY-MM-DD'
-        trading_dates = set(df.iloc[:, 0].astype(str).tolist())
-        
-        # 将获取到的交易日历保存到FileConfig中
-        DataConfig.set('trading_dates', list(trading_dates))
-        logger.info(f"已将交易日历保存到配置中")
-        
-        logger.debug(f"通过akshare获取交易日历，检查日期: {date_str}")
-        return date_str in trading_dates
-    except ImportError:
-        logger.warning("akshare库未安装，仅检查是否为工作日")
-        # 如果akshare不可用，仅返回是否为工作日（周一至周五）
-        return date_obj.weekday() < 5
-    except Exception as e:
-        logger.error(f"通过akshare获取交易日历失败: {str(e)}")
-        # 出错时回退到工作日检查
-        return date_obj.weekday() < 5
+        from stocks.trading_calendar import is_trading_day as calendar_is_trading_day
+        return calendar_is_trading_day(date_obj)
+    except Exception as exc:
+        raise DataFetchError(f"读取ClickHouse交易日历失败: {exc}") from exc
 
 def get_sw_industry_first_info(**kwargs) -> pd.DataFrame:
     """

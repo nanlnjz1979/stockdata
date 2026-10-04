@@ -211,6 +211,41 @@ label:hover {
 .card h3 { margin: 0 0 8px; font-size: 16px; }
 .status { color: var(--muted); font-size: 12px; }
 
+.calendar-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.calendar-toolbar h3 { margin: 0; font-size: 18px; font-weight: 600; }
+.calendar-task-message { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.calendar-actions { display: flex; align-items: center; gap: 8px; }
+.calendar-actions .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; }
+.calendar-actions .btn[disabled] { cursor: wait; opacity: .65; }
+.calendar-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 8px 0;
+}
+.calendar-summary > div {
+  min-width: 0;
+  padding: 14px 16px 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.calendar-summary dt { color: var(--muted); font-size: 12px; }
+.calendar-summary dd { margin: 5px 0 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+.calendar-error { margin: 12px 0 0; color: #b42318; font-size: 13px; }
+:root[data-theme="dark"] .calendar-error { color: #fda29b; }
+@media (max-width: 700px) {
+  .calendar-toolbar { flex-direction: column; }
+  .calendar-actions { width: 100%; }
+  .calendar-actions #syncTradingCalendar { flex: 1; justify-content: center; }
+  .calendar-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .db-status-panel {
   display: flex;
   flex-direction: column;

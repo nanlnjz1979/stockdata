@@ -5084,6 +5084,165 @@ const API_BASE = 'http://127.0.0.1:8000';
   if (cfgTab) cfgTab.addEventListener('click', reload);
 })();
 
+(function initTradingCalendarSync() {
+  const syncBtn = qs('#syncTradingCalendar');
+  const refreshBtn = qs('#refreshTradingCalendar');
+  const messageEl = qs('#calendarTaskMessage');
+  const availabilityEl = qs('#calendarAvailability');
+  const coverageEl = qs('#calendarCoverage');
+  const rowCountEl = qs('#calendarRowCount');
+  const openDayCountEl = qs('#calendarOpenDayCount');
+  const publishedAtEl = qs('#calendarPublishedAt');
+  const taskStateEl = qs('#calendarTaskState');
+  const errorEl = qs('#calendarError');
+  if (!syncBtn || !refreshBtn || !messageEl) return;
+
+  const endpoint = `${API_BASE}/api/stocks/trading-calendar`;
+  const taskLabels = {
+    queued: '排队中',
+    running: '同步中',
+    success: '成功',
+    failed: '失败',
+  };
+  let polling = false;
+
+  function setMessage(message) {
+    messageEl.textContent = message;
+  }
+
+  function renderCalendar(calendar, calendarError) {
+    if (calendar) {
+      availabilityEl.textContent = '已就绪';
+      coverageEl.textContent = `${calendar.coverage_start} 至 ${calendar.coverage_end}`;
+      rowCountEl.textContent = Number(calendar.row_count).toLocaleString();
+      openDayCountEl.textContent = Number(calendar.open_day_count).toLocaleString();
+      publishedAtEl.textContent = String(calendar.published_at).replace('T', ' ');
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    } else {
+      availabilityEl.textContent = '尚无快照';
+      coverageEl.textContent = '-';
+      rowCountEl.textContent = '-';
+      openDayCountEl.textContent = '-';
+      publishedAtEl.textContent = '-';
+      if (calendarError) {
+        errorEl.textContent = calendarError;
+        errorEl.hidden = false;
+      } else {
+        errorEl.hidden = true;
+      }
+    }
+  }
+
+  function renderTask(task) {
+    if (!task) {
+      taskStateEl.textContent = '无同步记录';
+      return;
+    }
+    taskStateEl.textContent = taskLabels[task.status] || task.status;
+    if (task.status === 'failed' && task.result) {
+      errorEl.textContent = task.result.slice(0, 240);
+      errorEl.hidden = false;
+    }
+  }
+
+  async function requestStatus(taskId) {
+    const url = taskId ? `${endpoint}?task_id=${encodeURIComponent(taskId)}` : endpoint;
+    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    const data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.message || data.error || `HTTP ${response.status}`);
+    renderCalendar(data.calendar, data.calendar_error);
+    renderTask(data.task);
+    return data;
+  }
+
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function watchTask(taskId) {
+    if (polling) return;
+    polling = true;
+    syncBtn.disabled = true;
+    const deadline = Date.now() + 10 * 60 * 1000;
+    const queuedAt = Date.now();
+    try {
+      while (Date.now() < deadline) {
+        const data = await requestStatus(taskId);
+        const task = data.task;
+        if (task && (task.status === 'success' || task.status === 'failed')) {
+          if (task.status === 'success') {
+            setMessage('交易日历同步完成');
+            toast('交易日历同步完成');
+          } else {
+            setMessage('交易日历同步失败');
+            toast('交易日历同步失败');
+          }
+          await requestStatus();
+          return;
+        }
+        if (task?.status === 'queued' && Date.now() - queuedAt > 20000) {
+          setMessage('任务仍在排队，请确认 Django-Q 工作进程已启动');
+        } else {
+          setMessage(taskLabels[task?.status] || '同步任务处理中');
+        }
+        await delay(2500);
+      }
+      setMessage('任务仍在运行，可稍后刷新状态');
+    } catch (error) {
+      setMessage('读取同步状态失败');
+      errorEl.textContent = error.message || '请检查后端服务';
+      errorEl.hidden = false;
+    } finally {
+      polling = false;
+      syncBtn.disabled = false;
+    }
+  }
+
+  async function loadStatus() {
+    try {
+      const data = await requestStatus();
+      if (data.task && (data.task.status === 'queued' || data.task.status === 'running')) {
+        setMessage(taskLabels[data.task.status]);
+        watchTask(data.task.id);
+      } else if (data.calendar) {
+        setMessage('日历状态已更新');
+      } else {
+        setMessage('尚未同步交易日历');
+      }
+    } catch (error) {
+      availabilityEl.textContent = '无法读取';
+      setMessage('无法连接日历服务');
+      errorEl.textContent = error.message || '请检查后端服务';
+      errorEl.hidden = false;
+    }
+  }
+
+  syncBtn.addEventListener('click', async () => {
+    if (polling) return;
+    syncBtn.disabled = true;
+    taskStateEl.textContent = '排队中';
+    setMessage('正在提交同步任务');
+    errorEl.hidden = true;
+    try {
+      const response = await fetch(endpoint, { method: 'POST', headers: { Accept: 'application/json' } });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || `HTTP ${response.status}`);
+      const taskId = data.task_id || data.task?.id;
+      if (!taskId) throw new Error('后端未返回任务编号');
+      setMessage(data.message || '交易日历同步任务已排队');
+      await watchTask(taskId);
+    } catch (error) {
+      syncBtn.disabled = false;
+      setMessage('启动同步失败');
+      errorEl.textContent = error.message || '请检查后端服务';
+      errorEl.hidden = false;
+      taskStateEl.textContent = '启动失败';
+    }
+  });
+
+  refreshBtn.addEventListener('click', loadStatus);
+  loadStatus();
+})();
+
 // 备份恢复功能实现
 (function initDatabaseBackup() {
   console.log('初始化数据库备份恢复功能');
@@ -5773,7 +5932,6 @@ const API_BASE = 'http://127.0.0.1:8000';
       }
     });
   }
-
 
   // 申万数据恢复功能
   if (swRestoreBtn && swBackupFileName) {

@@ -15,6 +15,7 @@ from views.restore_backup import GetRestoreStockFiles, RestoreStockData, Restore
 from views.adjust_factor_views import AdjustFactorUpdateView, AdjustFactorStatusView, AdjustFactorPauseView, AdjustFactorResumeView
 from views.financial_data_views import FinancialDataUpdateView, FinancialDataStatusView, FinancialDataPauseView, FinancialDataResumeView
 from views.index_components_views import IndexComponentsUpdateView, IndexComponentsStatusView, IndexComponentsPauseView, IndexComponentsResumeView, GetAllIndicesView
+from views.trading_calendar_views import TradingCalendarView
 router = DefaultRouter()
 router.register(r'stocks/basic', StockBasicViewSet, basename='stocks-basic')
 router.register(r'stocks/finance', StockFinanceViewSet, basename='stocks-finance')
@@ -54,6 +55,7 @@ urlpatterns = [
     
     #股票数据相关API，用来给qweshare的接口调用
     path('stocks/data/daily', DailyDataView.as_view()),# 日线数据
+    path('stocks/trading-calendar', TradingCalendarView.as_view()),
     path('stocks/data/index/daily', IndexDailyDataView.as_view()),
     path('stocks/data/index/summary', IndexDailySummaryView.as_view()),
     path('stocks/data/basic/sh', StocksSHView.as_view()),# 上证基础数据

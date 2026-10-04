@@ -97,7 +97,7 @@ class DataIntegrityCheckView(APIView):
             # 确保连接被正确归还到连接池
             if conn:
                 put_conn(conn)
-    
+
     def _validate_stock_code(self, request):
         """验证请求中的股票代码参数"""
         return request.data.get('stock_code')
@@ -217,9 +217,8 @@ class DataIntegrityCheckView(APIView):
                             if is_trading_day(current_missing):
                                 missing_dates.append(current_missing.strftime('%Y-%m-%d'))
                         except DataFetchError as e:
-                            # 如果调用is_trading_day失败，记录错误并假设非周末即为交易日
+                            # 日历未知时不能据工作日推断开市。
                             print(f"检查交易日失败: {str(e)}")
-                            missing_dates.append(current_missing.strftime('%Y-%m-%d'))
                     # 周末日期直接跳过，不添加到缺失列表中
                     current_missing += timedelta(days=1)
         
@@ -390,9 +389,8 @@ class FullIntegrityCheckView(APIView):
                             if is_trading_day(current_missing):
                                 missing_dates.append(current_missing.strftime('%Y-%m-%d'))
                         except DataFetchError as e:
-                            # 如果调用is_trading_day失败，记录错误并假设非周末即为交易日
+                            # 日历未知时不能据工作日推断开市。
                             print(f"检查交易日失败: {str(e)}")
-                            missing_dates.append(current_missing.strftime('%Y-%m-%d'))
                     # 周末日期直接跳过，不添加到缺失列表中
                     current_missing += timedelta(days=1)
         
@@ -872,7 +870,7 @@ class CSVStdCheck(APIView):
             "issues": issues,
             "details": details
         }
-    
+
     def _check_data_logical_df(self, df):
         """
         数据逻辑性检查（基于DataFrame）
@@ -1045,7 +1043,7 @@ class CSVStdCheck(APIView):
             "issues": issues,
             "details": details
         }
-    
+
     def _check_data_accuracy(self, cursor, stock_code):
         """
         数据准确性检查
@@ -1259,19 +1257,8 @@ class CSVStdCheck(APIView):
                                     details["suspension_days"].append(date_str)
                 
                 except DataFetchError as e:
-                    # 如果调用 is_trading_day 失败，记录错误并仅检查是否为工作日
+                    # 日历未知时不推断停牌或行情缺失。
                     print(f"检查交易日失败: {str(e)}")
-                    # 只检查是否为工作日
-                    if current_date.weekday() < 5:
-                        # 检查是否在交易日列表中
-                        if current_date not in trading_days:
-                            # 检查前后是否有交易日（确认是中间缺失）
-                            has_prev = any(d < current_date for d in trading_days)
-                            has_next = any(d > current_date for d in trading_days)
-                            
-                            if has_prev and has_next:
-                                date_str = current_date.strftime('%Y-%m-%d')
-                                details["suspension_days"].append(date_str)
                 
                 current_date += timedelta(days=1)
             
@@ -1590,19 +1577,8 @@ class StockFormatStandardizationView(APIView):
                                     details["suspension_days"].append(date_str)
                 
                 except DataFetchError as e:
-                    # 如果调用 is_trading_day 失败，记录错误并仅检查是否为工作日
+                    # 日历未知时不推断停牌或行情缺失。
                     print(f"检查交易日失败: {str(e)}")
-                    # 只检查是否为工作日
-                    if current_date.weekday() < 5:
-                        # 检查是否在交易日列表中
-                        if current_date not in trading_days:
-                            # 检查前后是否有交易日（确认是中间缺失）
-                            has_prev = any(d < current_date for d in trading_days)
-                            has_next = any(d > current_date for d in trading_days)
-                            
-                            if has_prev and has_next:
-                                date_str = current_date.strftime('%Y-%m-%d')
-                                details["suspension_days"].append(date_str)
                 
                 current_date += timedelta(days=1)
             
@@ -1634,4 +1610,4 @@ class StockFormatStandardizationView(APIView):
             "issues": issues,
             "details": details
         }
-    
+
