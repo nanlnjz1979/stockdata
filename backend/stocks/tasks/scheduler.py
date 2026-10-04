@@ -18,17 +18,13 @@ from backend.global_config import GlobalConfig
 logger = logging.getLogger(__name__)
 
 def _compute_next_run_for_daily(hhmmss: str) -> datetime:
-    """根据 HH:MM:SS 计算下一次运行时间（本地时区）。"""
-    # 使用更安全的方式获取当前时间，确保是aware datetime
-    now = timezone.now()
-    try:
-        hh, mm, ss = [int(x) for x in hhmmss.split(':')]
-    except Exception:
-        hh, mm, ss = 0, 0, 0
-    today_run = now.replace(hour=hh, minute=mm, second=ss, microsecond=0)
-    if today_run > now:
-        return today_run
-    return today_run + timedelta(days=1)
+    """根据 HH:MM:SS 计算下一次运行时间（本地时区）。
+
+    实现已移至 stocks/scheduler_light.compute_next_run_for_daily，此处保留
+    同名薄封装以兼容既有调用点。
+    """
+    from stocks.scheduler_light import compute_next_run_for_daily
+    return compute_next_run_for_daily(hhmmss)
 
 
 def _parse_schedule_time(val) -> tuple[datetime, str, int]:
@@ -190,6 +186,23 @@ def build_schedules_from_global_config() -> int:
             count += 1
         except Exception:
             logger.exception("[调度器] 注册交易日历同步失败")
+
+        # 数据集 Manifest 自动发布。排在日历同步之后，确保日历已更新；
+        # 已有同版本时任务自身会跳过，因此重复注册无副作用。
+        publish_name = "DATASET_AUTO_PUBLISH"
+        seen_names.add(publish_name)
+        try:
+            register_job(
+                name=publish_name,
+                func="stocks.dataset_auto_publish:auto_publish_job",
+                schedule_type="daily",
+                next_run=_compute_next_run_for_daily("07:00:00"),
+                repeats=-1,
+                enabled=True,
+            )
+            count += 1
+        except Exception:
+            logger.exception("[调度器] 注册数据集自动发布失败")
 
         logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d", count, disabled_count)
         return count

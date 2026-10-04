@@ -66,6 +66,24 @@ def _resolve_callable(dotted_path):
     return getattr(module, attr)
 
 
+def compute_next_run_for_daily(hhmmss: str, reference=None):
+    """按 HH:MM:SS 计算下一次运行时间（本地时区）。
+
+    原位于 stocks/tasks/scheduler.py，但那是纯时间计算、与任务包无依赖关系。
+    放在本模块可避免调用方为了算一个时间而导入整个 stocks.tasks 包——后者会
+    触发 download_daily 等模块的 `backend.` 前缀导入，对导入顺序敏感。
+    """
+    now = reference or timezone.now()
+    try:
+        hour, minute, second = [int(x) for x in hhmmss.split(':')]
+    except Exception:
+        hour, minute, second = 0, 0, 0
+    today_run = now.replace(hour=hour, minute=minute, second=second, microsecond=0)
+    if today_run > now:
+        return today_run
+    return today_run + timedelta(days=1)
+
+
 def _compute_next_run(schedule_type, reference=None):
     """按调度类型计算下次运行时间。
 
