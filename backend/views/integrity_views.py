@@ -1,4 +1,5 @@
 import pandas as pd
+import re
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -99,15 +100,29 @@ class DataIntegrityCheckView(APIView):
                 put_conn(conn)
 
     def _validate_stock_code(self, request):
-        """验证请求中的股票代码参数"""
-        return request.data.get('stock_code')
-    
+        """验证请求中的股票代码参数。
 
-    
+        原先只做非空检查，而该值直接来自请求体并被拼进 SQL，形如
+        {"stock_code": "x' OR '1'='1"} 即可注入。现按实际代码格式白名单校验：
+        6 位数字，或申万指数代码（6 位数字 + .SI）。
+        """
+        raw = request.data.get('stock_code')
+        if raw is None:
+            return None
+        code = str(raw).strip()
+        if not code:
+            return None
+        if re.fullmatch(r'\d{6}', code) or re.fullmatch(r'\d{6}\.SI', code):
+            return code
+        return None
+
     def _get_record_count(self, conn, stock_code):
         """获取股票的日数据记录总数"""
-        # 直接使用ClickHouse客户端的execute方法，不需要cursor
-        result = conn.execute(f"SELECT COUNT(*) FROM stock_daily WHERE code = '{stock_code}'")
+        # 使用参数化查询，避免拼接；clickhouse-driver 不支持 %s 占位符
+        result = conn.execute(
+            "SELECT COUNT(*) FROM stock_daily WHERE code = %(code)s",
+            {"code": stock_code},
+        )
         return result[0][0]
     
     def _analyze_integrity_issues(self, conn, stock_code, record_count):
@@ -138,7 +153,10 @@ class DataIntegrityCheckView(APIView):
         issues = []
         
         # 获取最新交易日期
-        result = conn.execute(f"SELECT MAX(date) FROM stock_daily WHERE code = '{stock_code}'")
+        result = conn.execute(
+            "SELECT MAX(date) FROM stock_daily WHERE code = %(code)s",
+            {"code": stock_code},
+        )
         latest_date = result[0][0]
         
         if latest_date:
@@ -167,7 +185,11 @@ class DataIntegrityCheckView(APIView):
         from global_config.data_fetch import is_trading_day, DataFetchError
         
         # 获取该股票的所有交易日期，按日期排序
-        result = conn.execute(f"SELECT DISTINCT CAST(date AS DATE) as date FROM stock_daily WHERE code = '{stock_code}' ORDER BY date")
+        result = conn.execute(
+            "SELECT DISTINCT CAST(date AS DATE) as date FROM stock_daily "
+            "WHERE code = %(code)s ORDER BY date",
+            {"code": stock_code},
+        )
         dates = [row[0] for row in result]
         
         if len(dates) <= 1:
@@ -320,8 +342,11 @@ class FullIntegrityCheckView(APIView):
     
     def _get_daily_count(self, conn, stock_code):
         """获取股票的日数据记录总数"""
-        # 直接使用ClickHouse客户端的execute方法，不需要cursor
-        result = conn.execute(f"SELECT COUNT(*) FROM stock_daily WHERE code = '{stock_code}'")
+        # 使用参数化查询，避免拼接；clickhouse-driver 不支持 %s 占位符
+        result = conn.execute(
+            "SELECT COUNT(*) FROM stock_daily WHERE code = %(code)s",
+            {"code": stock_code},
+        )
         return result[0][0]
     
     def _check_adjustment_integrity(self, cursor, stock_code, daily_count):
@@ -339,7 +364,10 @@ class FullIntegrityCheckView(APIView):
         
         # 获取该股票的所有交易日期，按日期排序
         # 直接使用ClickHouse客户端的execute方法，不需要cursor
-        result = conn.execute(f"SELECT DISTINCT date FROM stock_daily WHERE code = '{stock_code}' ORDER BY date")
+        result = conn.execute(
+            "SELECT DISTINCT date FROM stock_daily WHERE code = %(code)s ORDER BY date",
+            {"code": stock_code},
+        )
         dates = [row[0] for row in result]
         
         if len(dates) <= 1:
@@ -402,7 +430,10 @@ class FullIntegrityCheckView(APIView):
         
         # 获取最新交易日期
         # 直接使用ClickHouse客户端的execute方法，不需要cursor
-        result = conn.execute(f"SELECT MAX(date) FROM stock_daily WHERE code = '{stock_code}'")
+        result = conn.execute(
+            "SELECT MAX(date) FROM stock_daily WHERE code = %(code)s",
+            {"code": stock_code},
+        )
         latest_date = result[0][0]
         
         if latest_date:
