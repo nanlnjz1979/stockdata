@@ -6,3 +6,9 @@ backend/db.sqlite3
 backend/data/*
 backend/global_config/*.json
 backend/venv/
+
+# macOS
+.DS_Store
+
+# 运行时产物
+*.pid
