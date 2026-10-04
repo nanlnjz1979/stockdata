@@ -11,6 +11,12 @@ export https_proxy=
 export HTTP_PROXY=
 export HTTPS_PROXY=
 
+# 默认只绑本机回环地址，避免接入共享网络时端口被局域网访问。
+# 需要局域网访问时：STOCKDATA_BIND=0.0.0.0 ./start_backend.sh
+# （同时需设 STOCKDATA_ALLOWED_HOSTS 允许对应主机名，否则会被 Django 拒绝）
+BIND_ADDR="${STOCKDATA_BIND:-127.0.0.1}"
+BIND_PORT="${STOCKDATA_PORT:-8000}"
+
 echo "启动后端服务 (禁用代理)..."
-echo "后端地址: http://0.0.0.0:8000"
-python manage.py runserver 0.0.0.0:8000
+echo "后端地址: http://${BIND_ADDR}:${BIND_PORT}"
+python manage.py runserver "${BIND_ADDR}:${BIND_PORT}"

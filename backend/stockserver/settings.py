@@ -16,8 +16,34 @@ LOG_DIR = Path(os.getenv('STOCKDATA_LOG_DIR', BASE_DIR / 'logs'))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret-key-change-me')
-DEBUG = True
-ALLOWED_HOSTS = ['*']
+
+# 以下三项改为环境变量驱动，默认取安全值；本地开发需要时再显式放开。
+#
+# 原先硬编码 DEBUG=True、ALLOWED_HOSTS=['*']、CORS_ALLOW_ALL_ORIGINS=True，
+# 意味着一旦端口可达（例如笔记本接入共享网络），任意站点都能跨域读取响应，
+# 且异常页会泄露源码与配置。当前仅本机使用，但默认值不应依赖这一点。
+def _env_flag(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# 开发时设 STOCKDATA_DEBUG=1 以保留 traceback 与静态文件服务
+DEBUG = _env_flag('STOCKDATA_DEBUG', default=False)
+
+# 默认仅允许本机；需要局域网访问时用 STOCKDATA_ALLOWED_HOSTS 指定，逗号分隔
+_hosts = os.getenv('STOCKDATA_ALLOWED_HOSTS', '')
+ALLOWED_HOSTS = [h.strip() for h in _hosts.split(',') if h.strip()] or [
+    'localhost', '127.0.0.1', '[::1]',
+]
+
+# 跨域来源白名单，默认只允许本地前端（5500 与 Vite 常用端口）
+_origins = os.getenv('STOCKDATA_CORS_ORIGINS', '')
+CORS_ALLOWED_ORIGINS = [o.strip() for o in _origins.split(',') if o.strip()] or [
+    'http://localhost:5500', 'http://127.0.0.1:5500',
+    'http://localhost:3002', 'http://127.0.0.1:3002',
+]
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -82,7 +108,9 @@ REST_FRAMEWORK = {
     ),
 }
 
-CORS_ALLOW_ALL_ORIGINS = True
+# 见上方 CORS_ALLOWED_ORIGINS 白名单。不再允许任意来源。
+# 若确需放开（如临时调试），设 STOCKDATA_CORS_ALLOW_ALL=1。
+CORS_ALLOW_ALL_ORIGINS = _env_flag('STOCKDATA_CORS_ALLOW_ALL', default=False)
 
 LANGUAGE_CODE = 'zh-hans'
 TIME_ZONE = 'Asia/Shanghai'
