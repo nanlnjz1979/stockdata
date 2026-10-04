@@ -12,6 +12,7 @@ sys.path.insert(0, str(BACKEND.parent))
 
 from stocks.trading_calendar import (
     CalendarSyncError,
+    DEFAULT_END_DATE,
     build_calendar_rows,
     calendar_error_message,
     get_published_calendar,
@@ -201,8 +202,11 @@ class CalendarStatusTests(unittest.TestCase):
                     datetime(2026, 10, 3, 6, 0),
                 )]
 
+        info = get_calendar_snapshot_info(Conn())
+        # expiry 含 days_remaining（随当天变化），单独断言，其余字段精确比对
+        expiry = info.pop("expiry")
         self.assertEqual(
-            get_calendar_snapshot_info(Conn()),
+            info,
             {
                 "snapshot_id": "snapshot-1",
                 "coverage_start": "1990-12-19",
@@ -213,6 +217,9 @@ class CalendarStatusTests(unittest.TestCase):
                 "published_at": "2026-10-03T06:00:00",
             },
         )
+        self.assertEqual(expiry["coverage_end"], DEFAULT_END_DATE.isoformat())
+        self.assertIn(expiry["state"], ("ok", "expiring_soon", "expired"))
+        self.assertIn("days_remaining", expiry)
 
     def test_task_status_distinguishes_queue_run_success_and_failure(self):
         base = {"id": "task-1", "started": None, "stopped": None, "success": False, "result": None}

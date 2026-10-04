@@ -6,6 +6,8 @@ from typing import Optional, Union
 # 导入全局路径工具
 from stocks.utils import normalize_path, join_path, safe_join
 
+logger = logging.getLogger(__name__)
+
 
 def norm_date(d: any) -> Optional[str]:
     """
@@ -123,52 +125,51 @@ def standardize_stock_code(code: str) -> str:
     return code_str
 
 def is_all_holiday(start: Union[str, date], end: Union[str, date]) -> bool:
-    """
-    判断传入的开始时间和结束时间之间（含首尾）是否全部为周末或中国阳历假期
-    
+    """判断区间内（含首尾）是否全部为非交易日。
+
+    数据源为已发布的交易日历（ClickHouse 快照），不再使用硬编码的阳历假日表。
+    原先那份表只有 0101/0404/0501/1001-1003，漏掉了春节、端午、中秋等农历节日，
+    且 0404 对 2026 年是错的（官方清明休市为 4/6）；漏判会让休市区间被当成
+    有交易日，从而生成无意义的空跑任务。
+
     Args:
         start: 开始日期，支持 'YYYYMMDD' 字符串或 date 对象
         end: 结束日期，支持 'YYYYMMDD' 字符串或 date 对象
-        
+
     Returns:
-        若范围内每一天都是周末或阳历假期，返回 True；否则返回 False
+        区间内每一天都是非交易日时返回 True；否则返回 False。
+
+        交易日历不可用或日期超出其覆盖范围时返回 False（保守取值）。调用方
+        用它来决定是否跳过任务生成，误判为 True 会静默漏掉数据，误判为 False
+        只是多跑一次空任务，因此不确定时一律按「有交易日」处理。
     """
-    # 中国法定节假日（阳历部分，可扩展）
-    CHINA_PUBLIC_HOLIDAYS = {
-        # 元旦
-        "0101",
-        # 春节（农历，这里仅示例，实际需按年更新）
-        # 清明
-        "0404",
-        # 五一
-        "0501",
-        # 端午（农历，示例）
-        # 中秋（农历，示例）
-        # 国庆
-        "1001", "1002", "1003"
-    }
-
-    def _is_weekend(d: date) -> bool:
-        """判断是否为周六或周日"""
-        return d.weekday() >= 5
-
-    def _is_china_public_holiday(d: date) -> bool:
-        """判断是否为阳历法定节假日（MMDD格式）"""
-        return d.strftime("%m%d") in CHINA_PUBLIC_HOLIDAYS
-
     if isinstance(start, str):
         start = datetime.strptime(start, "%Y%m%d").date()
     if isinstance(end, str):
         end = datetime.strptime(end, "%Y%m%d").date()
-    
+
     if start > end:
         return False
-    
-    cur = start
-    while cur <= end:
-        if not (_is_weekend(cur) or _is_china_public_holiday(cur)):
+
+    try:
+        from stocks.trading_calendar import CalendarSyncError, get_published_calendar
+
+        calendar = get_published_calendar()
+    except Exception as exc:
+        # 日历不可用时不能猜，交给调用方照常生成任务
+        logger.warning("交易日历不可用，is_all_holiday 按「有交易日」处理: %s", exc)
+        return False
+
+    current = start
+    while current <= end:
+        if current not in calendar:
+            logger.warning(
+                "日期 %s 超出交易日历覆盖范围，is_all_holiday 按「有交易日」处理", current
+            )
             return False
-        cur += timedelta(days=1)
+        if calendar[current]:
+            return False
+        current += timedelta(days=1)
     return True
 
 

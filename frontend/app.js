@@ -5164,13 +5164,28 @@ const API_BASE = 'http://127.0.0.1:8000';
 
   function renderCalendar(calendar, calendarError) {
     if (calendar) {
-      availabilityEl.textContent = '已就绪';
+      // 日历到期后不会报错，而是静默降级（依赖日历的检查会跳过），
+      // 因此把到期状态直接显示在「日历状态」上，避免无人察觉。
+      const expiry = calendar.expiry || {};
+      const expiryState = expiry.state;
+      if (expiryState === 'expired') {
+        availabilityEl.textContent = '已过期';
+      } else if (expiryState === 'expiring_soon') {
+        availabilityEl.textContent = `即将到期（剩 ${expiry.days_remaining} 天）`;
+      } else {
+        availabilityEl.textContent = '已就绪';
+      }
       coverageEl.textContent = `${calendar.coverage_start} 至 ${calendar.coverage_end}`;
       rowCountEl.textContent = Number(calendar.row_count).toLocaleString();
       openDayCountEl.textContent = Number(calendar.open_day_count).toLocaleString();
       publishedAtEl.textContent = String(calendar.published_at).replace('T', ' ');
-      errorEl.hidden = true;
-      errorEl.textContent = '';
+      if (expiryState === 'expired' || expiryState === 'expiring_soon') {
+        errorEl.textContent = expiry.message || '';
+        errorEl.hidden = false;
+      } else {
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+      }
     } else {
       availabilityEl.textContent = '尚无快照';
       coverageEl.textContent = '-';

@@ -29,7 +29,7 @@ from stocks.dataset_registration import (
     build_registration_request,
 )
 from stocks.ddl_introspection import DdlIntrospectionError
-from stocks.trading_calendar import get_published_calendar
+from stocks.trading_calendar import calendar_expiry_info, get_published_calendar
 
 # 日线组件默认表映射。Helix 只认 default 库与这三个复权槽位。
 DEFAULT_TABLES = {
@@ -130,7 +130,7 @@ class Command(BaseCommand):
         self._print_registration(manifest)
 
     def _warn_on_calendar_gap(self, conn, coverage_end):
-        """覆盖结束日晚于已发布交易日历时提示，避免把未交易日当作完整数据日。"""
+        """覆盖结束日超出交易日历覆盖时提示，避免把未交易日当作完整数据日。"""
         try:
             calendar = get_published_calendar(force_refresh=True)
         except Exception as exc:
@@ -141,11 +141,18 @@ class Command(BaseCommand):
         if not calendar:
             self.stdout.write(self.style.WARNING("尚无已发布交易日历，无法核对覆盖范围"))
             return
-        if coverage_end > calendar["coverage_end"]:
+
+        # get_published_calendar 返回 {date: is_open} 映射，覆盖上界需自行取最大日期
+        last_covered = max(calendar)
+        if coverage_end > last_covered:
             self.stdout.write(self.style.WARNING(
-                f"coverage.end({coverage_end}) 晚于交易日历覆盖"
-                f"({calendar['coverage_end']})，请确认该日确为交易日且数据完整"
+                f"coverage.end({coverage_end}) 晚于交易日历覆盖({last_covered})，"
+                "请确认该日确为交易日且数据完整"
             ))
+
+        expiry = calendar_expiry_info()
+        if expiry["state"] != "ok":
+            self.stdout.write(self.style.WARNING(expiry["message"]))
 
     def _print_registration(self, manifest):
         try:

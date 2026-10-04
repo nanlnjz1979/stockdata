@@ -11,7 +11,20 @@ logger = logging.getLogger(__name__)
 CALENDAR_TABLE = "cn_trade_calendar"
 SNAPSHOT_TABLE = "cn_trade_calendar_snapshots"
 DEFAULT_START_DATE = date(1990, 12, 19)
-DEFAULT_END_DATE = date(2026, 12, 31)
+
+# 支持的日历年份。DEFAULT_END_DATE 与 OFFICIAL_CLOSURES_CN_A 都由它派生，
+# 避免「常量改了假日表没改」的漂移（_validate_official_closures 会校验）。
+#
+# 为什么不能自动延长：akshare 的 tool_trade_date_hist_sina 目前只到 2026-12-31，
+# 交易所次年的休市安排通常在前一年年末公布。数据源没有的年份无法可靠推算——
+# build_calendar_rows 对超出官方日历的日期只做「工作日投影」，那会把节假日
+# 误判为交易日。因此必须显式提升此年份并补齐假日表。
+SUPPORTED_CALENDAR_YEAR = 2026
+DEFAULT_END_DATE = date(SUPPORTED_CALENDAR_YEAR, 12, 31)
+
+# 距覆盖结束日不足此天数时视为临近到期，状态接口与命令会告警。
+EXPIRY_WARNING_DAYS = 90
+
 INSERT_BATCH_SIZE = 1000
 CALENDAR_CACHE_TTL_SECONDS = 300
 CALENDAR_ERROR_CACHE_TTL_SECONDS = 30
@@ -74,6 +87,59 @@ _calendar_cache_lock = threading.Lock()
 
 class CalendarSyncError(RuntimeError):
     """Raised when a calendar snapshot cannot be safely built or published."""
+
+
+def _validate_official_closures():
+    """确认官方假日表确实覆盖 SUPPORTED_CALENDAR_YEAR。
+
+    防止只改了年份常量却忘记补假日表：那样投影会把次年节假日当成交易日，
+    而且不会有任何报错。此校验在导入时执行一次，属编码错误，直接抛错暴露。
+    """
+    years = {day.year for day in OFFICIAL_CLOSURES_CN_A}
+    if SUPPORTED_CALENDAR_YEAR not in years:
+        raise CalendarSyncError(
+            f"OFFICIAL_CLOSURES_CN_A 未覆盖 {SUPPORTED_CALENDAR_YEAR} 年；"
+            "提升 SUPPORTED_CALENDAR_YEAR 时必须同步补齐该年休市安排"
+        )
+
+
+_validate_official_closures()
+
+
+def calendar_expiry_info(today=None):
+    """返回日历覆盖到期情况，供状态接口与命令提示。
+
+    交易日历到期后不会报错，而是静默降级：is_trading_day 抛异常，调用方
+    （如完整性检查）捕获后跳过，缺失数据检测会无声失效。因此必须主动暴露
+    剩余天数，让运维在到期前补数据。
+    """
+    today = today or date.today()
+    days_left = (DEFAULT_END_DATE - today).days
+    if days_left < 0:
+        state = "expired"
+    elif days_left <= EXPIRY_WARNING_DAYS:
+        state = "expiring_soon"
+    else:
+        state = "ok"
+    return {
+        "supported_year": SUPPORTED_CALENDAR_YEAR,
+        "coverage_end": DEFAULT_END_DATE.isoformat(),
+        "days_remaining": days_left,
+        "state": state,
+        "warning_days": EXPIRY_WARNING_DAYS,
+        "message": _expiry_message(state, days_left),
+    }
+
+
+def _expiry_message(state, days_left):
+    if state == "expired":
+        return (f"交易日历已于 {DEFAULT_END_DATE} 到期，超出范围的日期判断会失败，"
+                "依赖交易日历的检查将静默跳过；请提升 SUPPORTED_CALENDAR_YEAR "
+                "并补齐该年休市安排后重新同步")
+    if state == "expiring_soon":
+        return (f"交易日历将在 {days_left} 天后（{DEFAULT_END_DATE}）到期，"
+                "请提前补充次年休市安排并重新同步")
+    return f"交易日历覆盖至 {DEFAULT_END_DATE}，剩余 {days_left} 天"
 
 
 def calendar_error_message(error):
@@ -279,6 +345,8 @@ def get_calendar_snapshot_info(conn, market="CN_A"):
         "open_day_count": int(open_day_count),
         "source": str(source),
         "published_at": iso(published_at),
+        # 支持年份与到期提醒：快照覆盖可能短于代码支持的范围
+        "expiry": calendar_expiry_info(),
     }
 
 

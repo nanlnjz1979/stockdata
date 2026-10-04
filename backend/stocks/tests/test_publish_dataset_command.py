@@ -67,7 +67,7 @@ class CommandTestCase(SimpleTestCase):
                   return_value=self.conn),
             patch("stocks.management.commands.publish_dataset.put_conn"),
             patch("stocks.management.commands.publish_dataset.get_published_calendar",
-                  return_value={"coverage_end": END}),
+                  return_value={END: True}),
         ]
         for p in self.patchers[1:]:
             p.start()
@@ -184,11 +184,35 @@ class ValidationTests(CommandTestCase):
 
 class CalendarWarningTests(CommandTestCase):
     def test_warns_when_coverage_beyond_calendar(self):
+        # get_published_calendar 返回 {date: is_open} 映射
         with patch("stocks.management.commands.publish_dataset.get_published_calendar",
-                   return_value={"coverage_end": date(2024, 6, 30)}):
+                   return_value={date(2024, 6, 30): True}):
             self.run_command()
         self.assertIn("晚于交易日历覆盖", self.output)
 
     def test_no_warning_when_within_calendar(self):
         self.run_command()
         self.assertNotIn("晚于交易日历覆盖", self.output)
+
+    def test_warns_when_calendar_expiring_soon(self):
+        # 用真实 calendar_expiry_info：把"今天"推到临近到期区间
+        import datetime as dt
+        from stocks.trading_calendar import DEFAULT_END_DATE
+        soon = DEFAULT_END_DATE - dt.timedelta(days=10)
+        with patch("stocks.trading_calendar.date") as date_mock:
+            date_mock.today.return_value = soon
+            date_mock.fromisoformat.side_effect = date.fromisoformat
+            date_mock.side_effect = date
+            self.run_command()
+        self.assertIn("到期", self.output)
+
+    def test_no_expiry_warning_when_far_from_end(self):
+        import datetime as dt
+        from stocks.trading_calendar import DEFAULT_END_DATE
+        far = DEFAULT_END_DATE - dt.timedelta(days=300)
+        with patch("stocks.trading_calendar.date") as date_mock:
+            date_mock.today.return_value = far
+            date_mock.fromisoformat.side_effect = date.fromisoformat
+            date_mock.side_effect = date
+            self.run_command()
+        self.assertNotIn("将在", self.output)
