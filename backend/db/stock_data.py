@@ -12,6 +12,8 @@ class StockData:
     _data_dir = os.path.join(os.path.dirname(__file__), '../data/daily')
     # 类级别的股票数据缓存字典，键为股票代码，值为对应的DataFrame
     _stock_dfs: Dict[str, pd.DataFrame] = {}
+    # 缓存对应的文件修改时间，避免进程长时间运行后读到过期 CSV
+    _stock_mtimes: Dict[str, float] = {}
     
     @classmethod
     def set_data_dir(cls, data_dir: str) -> None:
@@ -21,6 +23,9 @@ class StockData:
         Args:
             data_dir: CSV文件存储目录路径
         """
+        if cls._data_dir != data_dir:
+            cls._stock_dfs.clear()
+            cls._stock_mtimes.clear()
         cls._data_dir = data_dir
     
     @classmethod
@@ -40,16 +45,19 @@ class StockData:
         """
         # 标准化股票代码，移除市场前缀
         std_code = standardize_stock_code(code)
-        
-        # 检查股票数据是否已经在缓存中
-        if std_code not in cls._stock_dfs:
-            # 如果不在缓存中，从CSV文件读取
-            csv_file = os.path.join(cls._data_dir, f"{std_code}.csv")
-            if not os.path.exists(csv_file):
-                # 如果文件不存在，返回空的DataFrame
-                return pd.DataFrame()
-            
-            # 定义列的数据类型映射
+        csv_file = os.path.join(cls._data_dir, f"{std_code}.csv")
+        if not os.path.exists(csv_file):
+            cls._stock_dfs.pop(std_code, None)
+            cls._stock_mtimes.pop(std_code, None)
+            return pd.DataFrame()
+
+        try:
+            current_mtime = os.path.getmtime(csv_file)
+        except OSError:
+            return pd.DataFrame()
+
+        # 文件更新后丢弃旧缓存，重新读取
+        if std_code not in cls._stock_dfs or cls._stock_mtimes.get(std_code) != current_mtime:
             dtype_map = {
                 'code': str,
                 'open': float,
@@ -62,16 +70,15 @@ class StockData:
                 'outstanding_share': float
             }
             
-            # 读取CSV文件数据到DataFrame，并指定列的数据类型
             df = pd.read_csv(
                 csv_file,
                 dtype=dtype_map,
-                parse_dates=['date'],  # 自动解析date列为日期时间类型
-                keep_default_na=False  # 保留原始空字符串，不转换为NaN
+                parse_dates=['date'],
+                keep_default_na=False
             )
             
-            # 设置date为索引并存入缓存
             cls._stock_dfs[std_code] = df.set_index('date')
+            cls._stock_mtimes[std_code] = current_mtime
         
         # 从缓存中获取DataFrame
         df = cls._stock_dfs[std_code].copy()

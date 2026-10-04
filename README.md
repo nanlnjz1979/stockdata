@@ -19,6 +19,11 @@ pip install -r requirements.txt
 python manage.py migrate
 python manage.py runserver 0.0.0.0:8000
 ```
+异步任务与每日定时任务还需要在另一个终端启动 Django-Q worker：
+```
+cd d:\stockdata\backend
+python manage.py qcluster
+```
 2) 前端预览（静态占位页）
 ```
 cd d:\stockdata\frontend
@@ -32,6 +37,7 @@ python -m http.server 5500
 
 - `stockdata 后端（Django）`：启动 Django API `http://127.0.0.1:8000`
 - `stockdata 前端`：启动静态前端 `http://127.0.0.1:5500`
+- `stockdata 后台任务（Django-Q）`：处理手动日历同步和每日定时同步
 
 配置文件位于 `.vscode/launch.json`，后端启动项使用 `backend/venv/bin/python3`。
 
