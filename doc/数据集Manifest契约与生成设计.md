@@ -260,16 +260,57 @@ stockdata 侧需要配合的语义：
 
 ## 9. 待确认事项
 
-需要与 Helix 确认后再实现：
+### 9.1 已从 Helix 代码确认（无需外部答复）
 
-1. **文档偏差**：`sourceType` / `releaseVersion` 两项是否补进契约文档？
-2. **DDL hash 的粒度**：契约要求「视图定义变化必须生成新的 DDL hash」，
-   但 Java 校验不检查它。它应放进 Manifest 的哪个字段？是否需要 Helix 侧校验？
-3. **质量报告载体**：`qualityReportRef` 指向对象存储还是 stockdata 本地路径？
-   当前 stockdata 无对象存储。
-4. **`current_view` 的读取时点**：Helix 要求记录查询时点，字段名与位置待定。
-5. **数据集粒度**：`cn-stock-daily` 一个数据集是否够用，还是日线/财务/指数
-   各自独立数据集？（`components` 结构支持多组件，但 Java 只校验 `daily`。）
+原先列为「待确认」的五项中，四项可直接从 Helix 源码得出结论：
+
+**1. DDL hash 放哪个字段 —— Helix 无此概念，不存在「正确位置」。**
+
+契约文档第 47 行要求「`manifestHash` 必须覆盖……DDL hash」，但检索 Helix 全部
+Java 源码，**没有任何 `ddlHash` / `componentsDdlHash` 字段**，既不校验也不存储。
+即这是契约文档单方面的要求，实现侧从未承接。
+
+当前做法：stockdata 把 `componentsDdlHash` 写入 Manifest，因而被 `manifestHash`
+覆盖——满足文档「hash 必须覆盖 DDL hash」的字面要求，且因 Java 不校验额外字段
+而不会被拒绝。**无需等待确认**，但需知悉 Helix 不会据此做任何判断。
+
+**2. 数据集粒度 —— 支持多组件。**
+
+`DatasetAdminRequest.componentCoverage` 是无结构校验的 `Map<String, Object>`；
+前端 typed client 定义为 `{[key: string]: unknown}`，页面未硬编码 `daily`。
+故 `components` 可扩展为多组件（如 `daily` + `financial` + `index`）。
+
+但 Java 的 `validateClickHouseManifest()` **只校验 `components.daily`**，其它组件
+即使声明也不会被校验。当前先按单 `daily` 组件实现；将来加组件时，新组件不会被
+Helix 校验，需自行保证正确性。
+
+**3. `current_view` 的读取时点 —— 无独立字段，用 generatedAt 表达。**
+
+Helix 对 `current_view` 的强制要求只有两项：`latestCompleteTradingDate` 与
+`commonBacktestEnd` 非空（见 `AdminDatasetService` 第 64-67 行）。没有
+`readAt` / `asOf` 之类的时点字段。Manifest 的 `generatedAt` 即发布时点，可满足
+「记录读取时点」的意图。
+
+已验证：构建器产出的 Manifest 在 `current_view` 模式下两项均非空。
+
+**4. `qualityReportRef` 指向何处 —— 任意字符串，Helix 只存不读。**
+
+`JdbcAdminDatasetRepository` 将其写入 `quality_report_ref` 列并原样读出，
+不解析、不访问。故载体形式不受约束。当前 stockdata 无对象存储，**留空不填**
+（填占位值反而误导），待有载体后再补。
+
+### 9.2 仍需确认
+
+**5. 契约文档是否补入 `sourceType` / `releaseVersion`。**
+
+这两项是 Java 实现要求、文档未记载的字段（详见 §2 表格）。stockdata 已按实现
+写入，功能不受影响。仅建议同步文档，避免后来者照文档实现被拒。属文档维护事项，
+不阻塞开发。
+
+### 9.3 结论
+
+原五项中四项已闭环，**Manifest 生成链路无阻塞项**。第 5 项为文档维护建议。
+
 
 ## 10. 实施顺序建议
 
