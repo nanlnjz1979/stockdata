@@ -4248,10 +4248,15 @@ const API_BASE = 'http://127.0.0.1:8000';
   adjustFactorBtn?.addEventListener('click', async () => {
     try {
       adjustFactorStatusEl.textContent = '更新中...';
-      const r = await fetch(`${API_BASE}/api/stocks/update/adjust_factor/start`, { method: 'POST' });
+      // 复权因子接口无增量概念，每次都会重下全部股票，故不提供 refresh 开关
+      const r = await fetch(`${API_BASE}/api/stocks/update/adjust_factor/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
       let d = {};
       try { d = await r.json(); } catch {}
-      
+
       if (!r.ok) {
         const msg = d.error || d.detail || `HTTP ${r.status}`;
         throw new Error(msg);
@@ -4312,13 +4317,23 @@ const API_BASE = 'http://127.0.0.1:8000';
   const financialDataBtn = document.getElementById('updateFinancialData');
   const financialDataToggleBtn = document.getElementById('updateFinancialDataToggle');
   const financialDataStatusEl = document.getElementById('updateFinancialDataStatus');
+  const financialDataRefreshEl = document.getElementById('financialDataRefresh');
   let financialDataPaused = false;
 
   // 更新金融数据按钮事件
   financialDataBtn?.addEventListener('click', async () => {
     try {
+      // 财务数据每季度出新一期，增量模式只补缺失股票，refresh 才重下已存在的
+      const refresh = !!(financialDataRefreshEl && financialDataRefreshEl.checked);
+      if (refresh && !confirm('强制刷新会重新下载全部股票的财务数据，耗时较长。确定继续吗？')) {
+        return;
+      }
       financialDataStatusEl.textContent = '更新中...';
-      const r = await fetch(`${API_BASE}/api/stocks/update/financial_data/start`, { method: 'POST' });
+      const r = await fetch(`${API_BASE}/api/stocks/update/financial_data/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: refresh ? 'refresh' : 'incremental' })
+      });
       let d = {};
       try { d = await r.json(); } catch {}
       
@@ -4384,18 +4399,25 @@ const API_BASE = 'http://127.0.0.1:8000';
   // 直接绑定按钮点击事件，不使用可选链
   document.getElementById('updateIndexComponents').addEventListener('click', async function() {
     console.log('更新指数成份按钮被直接点击');
-    
+
     // 获取状态元素
     const statusEl = document.getElementById('updateIndexComponentsStatus');
+    const refreshEl = document.getElementById('indexComponentsRefresh');
+    // 指数成份会随定期调样变化，增量模式跳过已有文件，refresh 才重抓
+    const refresh = !!(refreshEl && refreshEl.checked);
+    if (refresh && !confirm('强制刷新会重新抓取全部指数的成份股，耗时较长。确定继续吗？')) {
+      return;
+    }
     statusEl.textContent = '更新中...';
-    
+
     // 直接发送请求
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/stocks/update/index_components/start', {
+      const response = await fetch(`${API_BASE}/api/stocks/update/index_components/start`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
-        }
+        },
+        body: JSON.stringify({ mode: refresh ? 'refresh' : 'incremental' })
       });
       
       console.log('请求已发送，状态码:', response.status);

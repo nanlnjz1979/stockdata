@@ -1334,6 +1334,10 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="btn" id="updateFinancialData">更新金融数据</button>
                 <button class="btn outline" id="updateFinancialDataToggle" disabled>暂停</button>
+                <label class="refresh-option" title="默认只补缺失的股票；勾选后重新下载全部股票（耗时更长）">
+                  <input type="checkbox" id="financialDataRefresh" />
+                  <span>强制刷新</span>
+                </label>
               </div>
               <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">未触发</div>
               <div id="financialDataSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
@@ -1351,6 +1355,10 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="btn" id="updateIndexComponents" style="z-index: 100; position: relative;">更新指数成份</button>
                 <button class="btn outline" id="updateIndexComponentsToggle" disabled>暂停</button>
+                <label class="refresh-option" title="默认只补缺失的指数；勾选后重新抓取全部指数（耗时更长）">
+                  <input type="checkbox" id="indexComponentsRefresh" />
+                  <span>强制刷新</span>
+                </label>
               </div>
               <div id="updateIndexComponentsStatus" class="status" style="margin-top:8px;">未触发</div>
               <div id="indexComponentsSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>

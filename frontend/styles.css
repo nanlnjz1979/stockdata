@@ -203,6 +203,14 @@ label:hover {
   color: #d4380d;
   border-color: #d4380d;
 }
+/* 「强制刷新」勾选：与按钮同排，默认不勾（避免误触发全量重下） */
+.refresh-option {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 13px; color: var(--muted); cursor: pointer;
+  padding: 0 4px;
+}
+.refresh-option input { cursor: pointer; margin: 0; }
+.refresh-option:hover { color: var(--primary); }
 .btn.outline.danger:hover {
   background: #fff1f0;
 }
