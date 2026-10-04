@@ -1,0 +1,161 @@
+"""数据集 Manifest 只读接口。
+
+供管理员核对已发布版本与登记所需字段。**不提供任何写操作**——发布走
+管理命令 ``publish_dataset``，登记由 Helix 管理员在其平台完成。
+
+端点：
+
+- GET /api/datasets/versions                       列出已发布版本
+- GET /api/datasets/versions/{id}/{version}        查看某版本 Manifest
+- GET /api/datasets/versions/{id}/{version}/registration
+                                                   查看 Helix 登记请求体
+"""
+
+import logging
+
+from rest_framework import status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from db.db_pool import get_conn, put_conn
+from stocks.dataset_publish import (
+    PublishError,
+    find_published,
+    list_published,
+    read_published_manifest,
+)
+from stocks.manifest_hash import ManifestError
+from stocks.dataset_registration import (
+    RegistrationExportError,
+    export_registration_from_published,
+)
+
+logger = logging.getLogger(__name__)
+
+ADJUSTMENT_MODES = ("none", "qfq", "hfq")
+
+
+class DatasetVersionListView(APIView):
+    """列出已发布的数据集版本，可按 dataset_id 过滤。"""
+
+    def get(self, request):
+        dataset_id = (request.query_params.get("dataset_id") or "").strip() or None
+        conn = None
+        try:
+            conn = get_conn()
+            records = list_published(conn, dataset_id)
+        except Exception as exc:
+            logger.exception("读取数据集版本列表失败")
+            return Response(
+                {"success": False, "message": f"读取版本列表失败: {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            if conn:
+                put_conn(conn)
+
+        return Response({
+            "success": True,
+            "count": len(records),
+            "versions": [record.as_dict() for record in records],
+        })
+
+
+class DatasetVersionDetailView(APIView):
+    """查看某版本的 Manifest 原文。
+
+    返回的是发布时落盘的 JSON 原文，不是重建结果——hash 覆盖 generatedAt，
+    重建会得到不同 hash。
+    """
+
+    def get(self, request, dataset_id, version):
+        conn = None
+        try:
+            conn = get_conn()
+            record = find_published(conn, dataset_id, version)
+            if record is None:
+                return Response(
+                    {"success": False, "message": f"未找到已发布版本: {dataset_id}@{version}"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            manifest = read_published_manifest(record)
+        except (PublishError, ManifestError) as exc:
+            # 文件缺失、被篡改或与版本表不一致，属状态冲突而非服务端故障
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except Exception as exc:
+            logger.exception("读取数据集 Manifest 失败 dataset=%s version=%s",
+                             dataset_id, version)
+            return Response(
+                {"success": False, "message": f"读取 Manifest 失败: {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            if conn:
+                put_conn(conn)
+
+        return Response({
+            "success": True,
+            "version": record.as_dict(),
+            "manifest": manifest,
+        })
+
+
+class DatasetRegistrationView(APIView):
+    """查看提交给 Helix 登记所需的请求体。
+
+    可用 ``?adjustment_mode=`` 指定复权方式（默认 none），因为 Helix 的登记
+    记录按复权方式分条。
+    """
+
+    def get(self, request, dataset_id, version):
+        adjustment_mode = (request.query_params.get("adjustment_mode") or "none").strip()
+        if adjustment_mode not in ADJUSTMENT_MODES:
+            return Response(
+                {"success": False,
+                 "message": f"adjustment_mode 必须是 {ADJUSTMENT_MODES} 之一"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        conn = None
+        try:
+            conn = get_conn()
+            record = find_published(conn, dataset_id, version)
+            if record is None:
+                return Response(
+                    {"success": False, "message": f"未找到已发布版本: {dataset_id}@{version}"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            manifest = read_published_manifest(record)
+            payload = export_registration_from_published(
+                record, manifest, adjustment_mode=adjustment_mode
+            )
+        except RegistrationExportError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except (PublishError, ManifestError) as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except Exception as exc:
+            logger.exception("导出登记请求体失败 dataset=%s version=%s",
+                             dataset_id, version)
+            return Response(
+                {"success": False, "message": f"导出登记请求体失败: {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            if conn:
+                put_conn(conn)
+
+        return Response({
+            "success": True,
+            "endpoint": "POST /api/v1/admin/datasets",
+            "note": "登记后仍需在 Helix 调用 publish 接口置为 ready 才能用于回测",
+            "request": payload,
+        })

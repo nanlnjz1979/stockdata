@@ -16,6 +16,11 @@ from views.adjust_factor_views import AdjustFactorUpdateView, AdjustFactorStatus
 from views.financial_data_views import FinancialDataUpdateView, FinancialDataStatusView, FinancialDataPauseView, FinancialDataResumeView
 from views.index_components_views import IndexComponentsUpdateView, IndexComponentsStatusView, IndexComponentsPauseView, IndexComponentsResumeView, GetAllIndicesView
 from views.trading_calendar_views import TradingCalendarView
+from views.dataset_manifest_views import (
+    DatasetRegistrationView,
+    DatasetVersionDetailView,
+    DatasetVersionListView,
+)
 router = DefaultRouter()
 router.register(r'stocks/basic', StockBasicViewSet, basename='stocks-basic')
 router.register(r'stocks/finance', StockFinanceViewSet, basename='stocks-finance')
@@ -108,4 +113,9 @@ urlpatterns = [
     path('stocks/update/index_components/pause', IndexComponentsPauseView.as_view()),# 暂停指数成份更新
     path('stocks/update/index_components/resume', IndexComponentsResumeView.as_view()),# 恢复指数成份更新
     path('stocks/update/index_components/all', GetAllIndicesView.as_view()),# 获取所有指数列表
+
+    # 数据集 Manifest 只读接口（发布走管理命令 publish_dataset）
+    path('datasets/versions', DatasetVersionListView.as_view()),# 列出已发布版本
+    path('datasets/versions/<str:dataset_id>/<str:version>', DatasetVersionDetailView.as_view()),
+    path('datasets/versions/<str:dataset_id>/<str:version>/registration', DatasetRegistrationView.as_view()),
 ]

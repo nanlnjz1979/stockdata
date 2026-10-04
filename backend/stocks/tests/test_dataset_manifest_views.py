@@ -1,0 +1,219 @@
+"""数据集 Manifest 只读接口测试。
+
+覆盖正常读取与各类错误路径：版本不存在（404）、文件与登记不一致（409）、
+非法复权方式（400）。
+"""
+
+import json
+import os
+import shutil
+import tempfile
+from datetime import date, datetime
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+from rest_framework.test import APIRequestFactory
+
+from stocks.dataset_manifest import DatasetSpec, build_manifest
+from stocks.dataset_publish import publish_manifest
+from stocks.dataset_quality import PASSED, QualityReport
+from views.dataset_manifest_views import (
+    DatasetRegistrationView,
+    DatasetVersionDetailView,
+    DatasetVersionListView,
+)
+
+TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
+START, END = date(2024, 1, 1), date(2024, 12, 31)
+FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
+
+
+class BuildConn:
+    def execute(self, sql, *args, **kwargs):
+        table = (sql.split("FROM")[-1].strip() if "FROM" in sql
+                 else sql.split()[-1]).split(".")[-1]
+        if sql.startswith("SELECT count()"):
+            return [(100,)]
+        if sql.startswith("SELECT min(date)"):
+            return [(START, END)]
+        if sql.startswith("DESCRIBE"):
+            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
+        if sql.startswith("SHOW CREATE"):
+            return [(f"CREATE TABLE {table}(a Int)",)]
+        raise RuntimeError(sql)
+
+
+class MemoryConn:
+    """内存版本表，供视图测试复用已发布数据。
+
+    INSERT 存 10 列（含 manifest_json），而 SELECT 只投影 9 列
+    （不含 manifest_json），与 dataset_publish 中的查询一致。
+    """
+
+    SELECT_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 8, 9)
+
+    def __init__(self):
+        self.rows = []
+
+    def execute(self, sql, params=None, *args, **kwargs):
+        stripped = " ".join(sql.split())
+        if stripped.startswith("CREATE TABLE"):
+            return []
+        if stripped.startswith("INSERT INTO"):
+            self.rows.append(tuple(params[0]))
+            return []
+        if stripped.startswith("SELECT") and "dataset_manifest_versions" in stripped:
+            dataset_id = (params or {}).get("dataset_id")
+            version = (params or {}).get("version")
+            matched = [r for r in self.rows
+                       if (dataset_id is None or r[0] == dataset_id)
+                       and (version is None or r[1] == version)]
+            matched.reverse()
+            return [tuple(r[i] for i in self.SELECT_COLUMNS) for r in matched]
+        raise RuntimeError(f"unexpected SQL: {sql}")
+
+
+def make_manifest(version="2026-08-11"):
+    report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
+                           date_ranges={})
+    return build_manifest(
+        BuildConn(),
+        DatasetSpec(dataset_id="cn-stock-daily", release_version=version,
+                    tables=TABLES, coverage_start=START, coverage_end=END),
+        quality_report=report, generated_at=FIXED_TIME,
+    )
+
+
+class ViewTestCase(SimpleTestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="manifest-views-")
+        self.conn = MemoryConn()
+        self.factory = APIRequestFactory()
+        manifest = make_manifest()
+        self.record = publish_manifest(self.conn, manifest, base_dir=self.base)
+        self.manifest = manifest
+        # 视图通过 get_conn 取连接
+        self.patcher = patch("views.dataset_manifest_views.get_conn",
+                             return_value=self.conn)
+        self.put_patcher = patch("views.dataset_manifest_views.put_conn")
+        self.patcher.start()
+        self.put_patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+        self.put_patcher.stop()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def body(self, response):
+        # DRF Response 需先 render 才能读 .content；优先用 .data
+        if hasattr(response, "data"):
+            return response.data
+        return json.loads(response.content.decode("utf-8"))
+
+
+class VersionListViewTests(ViewTestCase):
+    def test_lists_published_versions(self):
+        response = DatasetVersionListView.as_view()(self.factory.get("/datasets/versions"))
+        self.assertEqual(response.status_code, 200)
+        body = self.body(response)
+        self.assertTrue(body["success"])
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["versions"][0]["datasetId"], "cn-stock-daily")
+
+    def test_filters_by_dataset_id(self):
+        response = DatasetVersionListView.as_view()(
+            self.factory.get("/datasets/versions", {"dataset_id": "other"}))
+        body = self.body(response)
+        self.assertEqual(body["count"], 0)
+
+    def test_empty_list_is_success(self):
+        self.conn.rows.clear()
+        response = DatasetVersionListView.as_view()(self.factory.get("/datasets/versions"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.body(response)["count"], 0)
+
+
+class VersionDetailViewTests(ViewTestCase):
+    def test_returns_manifest(self):
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertEqual(response.status_code, 200)
+        body = self.body(response)
+        self.assertTrue(body["success"])
+        self.assertEqual(body["manifest"]["manifestHash"],
+                         self.manifest["manifestHash"])
+        self.assertEqual(body["version"]["version"], "2026-08-11")
+
+    def test_unknown_version_returns_404(self):
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="nope")
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(self.body(response)["success"])
+
+    def test_missing_file_returns_409(self):
+        os.remove(self.record.manifest_path)
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertEqual(response.status_code, 409)
+
+    def test_tampered_file_returns_409(self):
+        with open(self.record.manifest_path, "w", encoding="utf-8") as handle:
+            json.dump({"manifestHash": "sha256:tampered"}, handle)
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertEqual(response.status_code, 409)
+
+
+class RegistrationViewTests(ViewTestCase):
+    def test_returns_registration_payload(self):
+        response = DatasetRegistrationView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertEqual(response.status_code, 200)
+        body = self.body(response)
+        self.assertTrue(body["success"])
+        request = body["request"]
+        self.assertEqual(request["id"], "cn-stock-daily")
+        self.assertEqual(request["manifestHash"], self.manifest["manifestHash"])
+        self.assertEqual(request["adjustmentMode"], "none")
+        self.assertEqual(body["endpoint"], "POST /api/v1/admin/datasets")
+
+    def test_adjustment_mode_selectable(self):
+        for mode in ("qfq", "hfq"):
+            response = DatasetRegistrationView.as_view()(
+                self.factory.get("/x", {"adjustment_mode": mode}),
+                dataset_id="cn-stock-daily", version="2026-08-11")
+            self.assertEqual(self.body(response)["request"]["adjustmentMode"], mode)
+
+    def test_invalid_adjustment_mode_returns_400(self):
+        response = DatasetRegistrationView.as_view()(
+            self.factory.get("/x", {"adjustment_mode": "bogus"}),
+            dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertEqual(response.status_code, 400)
+
+    def test_unknown_version_returns_404(self):
+        response = DatasetRegistrationView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="nope")
+        self.assertEqual(response.status_code, 404)
+
+    def test_note_mentions_publish_step(self):
+        response = DatasetRegistrationView.as_view()(
+            self.factory.get("/x"), dataset_id="cn-stock-daily", version="2026-08-11")
+        self.assertIn("ready", self.body(response)["note"])
+
+
+class RouteWiringTests(SimpleTestCase):
+    def test_routes_registered(self):
+        from django.urls import get_resolver
+
+        def walk(patterns, prefix=""):
+            out = []
+            for item in patterns:
+                if hasattr(item, "url_patterns"):
+                    out += walk(item.url_patterns, prefix + str(item.pattern))
+                else:
+                    out.append(prefix + str(item.pattern))
+            return out
+
+        urls = walk(get_resolver().url_patterns)
+        self.assertTrue(any("datasets/versions" in u for u in urls))
+        self.assertTrue(any(u.endswith("/registration") for u in urls))

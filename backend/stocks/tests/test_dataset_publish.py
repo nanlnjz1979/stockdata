@@ -53,7 +53,9 @@ class FakeConn:
             matched = [r for r in self.rows
                        if (dataset_id is None or r[0] == dataset_id)
                        and (version is None or r[1] == version)]
-            return list(reversed(matched))
+            matched.reverse()
+            # INSERT 存 10 列（含 manifest_json），SELECT 只投影 9 列（不含）
+            return [tuple(r[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9)) for r in matched]
         raise RuntimeError(f"unexpected SQL: {sql}")
 
 

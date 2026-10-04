@@ -1,0 +1,194 @@
+"""publish_dataset 管理命令测试。
+
+覆盖发布成功、质量未通过时拦截、--allow-failed 强制发布、--dry-run 不落盘，
+以及参数校验。
+"""
+
+import json
+import os
+import shutil
+import tempfile
+from datetime import date, datetime
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import CommandError, call_command
+from django.test import SimpleTestCase
+
+START, END = date(2024, 1, 1), date(2024, 12, 31)
+
+
+class FakeConn:
+    """按查询形态返回结果；count=0 用于制造空表（触发 failed）。"""
+
+    def __init__(self, count=100):
+        self.count = count
+        self.rows = []
+
+    def execute(self, sql, params=None, *args, **kwargs):
+        stripped = " ".join(sql.split())
+        if stripped.startswith("CREATE TABLE"):
+            return []
+        if stripped.startswith("INSERT INTO"):
+            self.rows.append(tuple(params[0]))
+            return []
+        if stripped.startswith("SELECT") and "dataset_manifest_versions" in stripped:
+            dataset_id = (params or {}).get("dataset_id")
+            version = (params or {}).get("version")
+            matched = [r for r in self.rows
+                       if (dataset_id is None or r[0] == dataset_id)
+                       and (version is None or r[1] == version)]
+            matched.reverse()
+            return [tuple(r[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9)) for r in matched]
+        if stripped.startswith("SELECT count()"):
+            return [(self.count,)]
+        if stripped.startswith("SELECT min(date)"):
+            return [(START, END)]
+        if stripped.startswith("DESCRIBE"):
+            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
+        if stripped.startswith("SHOW CREATE"):
+            return [("CREATE TABLE t(a Int)",)]
+        raise RuntimeError(f"unexpected SQL: {sql}")
+
+
+class CommandTestCase(SimpleTestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="publish-cmd-")
+        self.conn = FakeConn()
+        self.out = StringIO()
+
+        self.settings_patcher = patch("stocks.dataset_publish.settings")
+        self.settings_mock = self.settings_patcher.start()
+        self.settings_mock.BASE_DIR = self.base
+
+        self.patchers = [
+            self.settings_patcher,
+            patch("stocks.management.commands.publish_dataset.get_conn",
+                  return_value=self.conn),
+            patch("stocks.management.commands.publish_dataset.put_conn"),
+            patch("stocks.management.commands.publish_dataset.get_published_calendar",
+                  return_value={"coverage_end": END}),
+        ]
+        for p in self.patchers[1:]:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patchers:
+            p.stop()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def run_command(self, *extra, **kwargs):
+        return call_command(
+            "publish_dataset",
+            "--dataset-id", "cn-stock-daily",
+            "--dataset-version", "2026-08-11",
+            "--coverage-start", "2024-01-01",
+            "--coverage-end", "2024-12-31",
+            *extra,
+            stdout=self.out, stderr=self.out, **kwargs,
+        )
+
+    @property
+    def output(self):
+        return self.out.getvalue()
+
+
+class SuccessfulPublishTests(CommandTestCase):
+    def test_publishes_and_reports_registration_fields(self):
+        self.run_command()
+        text = self.output
+        self.assertIn("已发布", text)
+        self.assertIn("cn-stock-daily@2026-08-11", text)
+        self.assertIn("manifestHash", text)
+        self.assertIn("POST /api/v1/admin/datasets", text)
+        self.assertIn("ready", text)  # 提示还需 publish 才能用于回测
+
+    def test_manifest_file_written(self):
+        self.run_command()
+        target = os.path.join(self.base, "datasets", "cn-stock-daily",
+                              "releases", "2026-08-11", "manifest.json")
+        self.assertTrue(os.path.exists(target))
+
+    def test_quality_status_reported(self):
+        self.run_command()
+        self.assertIn("质量检查: passed", self.output)
+
+    def test_version_registered(self):
+        self.run_command()
+        self.assertEqual(len(self.conn.rows), 1)
+        self.assertEqual(self.conn.rows[0][0], "cn-stock-daily")
+
+
+class DryRunTests(CommandTestCase):
+    def test_dry_run_writes_nothing(self):
+        self.run_command("--dry-run")
+        self.assertIn("dry-run", self.output)
+        self.assertFalse(os.path.exists(os.path.join(self.base, "datasets")))
+        self.assertEqual(self.conn.rows, [])
+
+    def test_dry_run_prints_manifest(self):
+        self.run_command("--dry-run")
+        self.assertIn("manifestHash", self.output)
+
+
+class QualityGateTests(CommandTestCase):
+    def test_failed_quality_blocks_publish(self):
+        self.conn.count = 0  # 空表 -> failed
+        with self.assertRaises(CommandError) as ctx:
+            self.run_command()
+        self.assertIn("质量检查未通过", str(ctx.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.base, "datasets")))
+
+    def test_allow_failed_forces_publish(self):
+        self.conn.count = 0
+        self.run_command("--allow-failed")
+        self.assertIn("已发布", self.output)
+        self.assertTrue(os.path.exists(os.path.join(self.base, "datasets")))
+
+    def test_issues_are_listed(self):
+        self.conn.count = 0
+        try:
+            self.run_command()
+        except CommandError:
+            pass
+        self.assertIn("empty_table", self.output)
+
+
+class ValidationTests(CommandTestCase):
+    def test_bad_date_format_rejected(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command("publish_dataset", "--dataset-id", "d",
+                         "--dataset-version", "v", "--coverage-start", "2024/01/01",
+                         "--coverage-end", "2024-12-31", stdout=self.out, stderr=self.out)
+        self.assertIn("YYYY-MM-DD", str(ctx.exception))
+
+    def test_inverted_coverage_rejected(self):
+        with self.assertRaises(CommandError):
+            call_command("publish_dataset", "--dataset-id", "d",
+                         "--dataset-version", "v", "--coverage-start", "2024-12-31",
+                         "--coverage-end", "2024-01-01", stdout=self.out, stderr=self.out)
+
+    def test_republish_same_version_rejected(self):
+        self.run_command()
+        with self.assertRaises(CommandError) as ctx:
+            self.run_command()
+        self.assertIn("不可变", str(ctx.exception))
+
+    def test_invalid_storage_mode_rejected(self):
+        with self.assertRaises(Exception):
+            call_command("publish_dataset", "--dataset-id", "d",
+                         "--dataset-version", "v", "--coverage-start", "2024-01-01",
+                         "--coverage-end", "2024-12-31", "--storage-mode", "bogus",
+                         stdout=self.out, stderr=self.out)
+
+
+class CalendarWarningTests(CommandTestCase):
+    def test_warns_when_coverage_beyond_calendar(self):
+        with patch("stocks.management.commands.publish_dataset.get_published_calendar",
+                   return_value={"coverage_end": date(2024, 6, 30)}):
+            self.run_command()
+        self.assertIn("晚于交易日历覆盖", self.output)
+
+    def test_no_warning_when_within_calendar(self):
+        self.run_command()
+        self.assertNotIn("晚于交易日历覆盖", self.output)
