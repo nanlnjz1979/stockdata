@@ -16,3 +16,7 @@ backend/venv/
 # 本地临时/备份文件
 .codex_write_test
 original_index.html
+
+# 运行日志
+backend/logs/
+logs/

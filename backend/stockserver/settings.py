@@ -11,6 +11,10 @@ os.environ['HTTPS_PROXY'] = ''
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 日志目录。启动时确保存在，否则 RotatingFileHandler 会因目录缺失而报错。
+LOG_DIR = Path(os.getenv('STOCKDATA_LOG_DIR', BASE_DIR / 'logs'))
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret-key-change-me')
 DEBUG = True
 ALLOWED_HOSTS = ['*']
@@ -109,15 +113,37 @@ LOGGING = {
             '()': 'stockserver.logging_filters.SuppressPollingAccessLog',
         },
     },
+    'formatters': {
+        'standard': {
+            'format': '%(asctime)s %(levelname)s %(name)s: %(message)s',
+        },
+    },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
             'filters': ['suppress_polling_access_log'],
+            'formatter': 'standard',
         },
+        # 原先只输出到 console，终端关闭后日志即丢失，告警无从追溯。
+        # 落一份滚动文件，供事后排查（如交易日历到期告警）。
+        'file': {
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': str(LOG_DIR / 'stockdata.log'),
+            'maxBytes': 10 * 1024 * 1024,
+            'backupCount': 5,
+            'encoding': 'utf-8',
+            'formatter': 'standard',
+        },
+    },
+    # 未配置 root 时 WARNING 只走 lastResort（仅 stderr、无格式、不落文件），
+    # 业务模块的 logger.warning 等于看不见。这里显式配置 root。
+    'root': {
+        'handlers': ['console', 'file'],
+        'level': 'INFO',
     },
     'loggers': {
         'django.server': {
-            'handlers': ['console'],
+            'handlers': ['console', 'file'],
             'level': 'INFO',
             'propagate': False,
         },
