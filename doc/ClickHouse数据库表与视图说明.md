@@ -260,7 +260,7 @@ flowchart LR
 
 1. 视图并不缓存结果，复杂综合视图会在查询时重新扫描和连接多个物理表；批量查询应限制日期/股票范围。
 2. ReplacingMergeTree 的物理合并是异步的。不要用物理表的 `count()` 直接当作业务去重后的记录数。
-3. `stock_info_v` 的视图声明列顺序为 `code,name,company_name,market,listing_date`，其 SQL 文本的 `SELECT` 子句第二到第四列顺序与声明存在差异；使用前应通过 `SELECT * FROM default.stock_info_v LIMIT ...` 校验实际返回值，必要时修正视图定义。
+3. `stock_info_v` 的列序错位已修正（2026-10-04）。原 `SELECT` 子句第 2 至 4 列顺序与列声明不一致，因 ClickHouse 的 `CREATE VIEW (列名) AS SELECT` 按位置绑定，`name` 列实际返回市场代码。现 `SELECT` 顺序已与声明对齐，公开 schema 不变。若实例中仍是旧视图，需 `DROP VIEW IF EXISTS default.stock_info_v` 后重新执行 `backend/db_script/stock_info_v.sql`。
 4. `stock_daily_vvv` 和 `stock_data_vv` 是重复定义，后续应统一一个名称，避免应用层出现口径分叉。
 5. `sw_industry_data` 使用普通 `MergeTree`，不会按 `_version` 自动替换；如需“最新一条”，应使用 `sw_industry_data_v` 或显式按业务时间筛选。
 6. SQL 文件中的 `inst_trading_tracker`、`inst_trading_tracker_local`、`stock_daily_all` 是 `ATTACH`/分布式表脚本，当前 `default.system.tables` 未发现对应对象，不应视为当前库已存在的表。
