@@ -2038,19 +2038,20 @@ const API_BASE = 'http://127.0.0.1:8000';
 // 历史行情查询
 // 查询界面选项卡切换功能
 (function initQueryTabs() {
-  const tabBtns = document.querySelectorAll('.tab-btn');
+  const queryRoot = document.querySelector('#query');
+  if (!queryRoot) return;
+  const tabBtns = queryRoot.querySelectorAll('.tab-btn');
   
   tabBtns.forEach(btn => {
     btn.addEventListener('click', function() {
       const tab = this.getAttribute('data-tab');
       
-      // 移除所有激活状态
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+      tabBtns.forEach(b => b.classList.remove('active'));
+      queryRoot.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
       
       // 添加当前激活状态
       this.classList.add('active');
-      document.getElementById(tab).classList.add('active');
+      queryRoot.querySelector(`#${tab}`)?.classList.add('active');
     });
   });
 })();
@@ -2064,6 +2065,8 @@ const API_BASE = 'http://127.0.0.1:8000';
   const endDateEl = qs('#endDate');
   const tbody = qs('#queryTable');
   const adjustTypeEls = document.getElementsByName('adjustType');
+  const dataSourceEls = document.getElementsByName('dailyDataSource');
+  const dataSourceStatusEl = qs('#historicalDataSourceStatus');
   
   // 分页相关元素
   const prevPageBtn = qs('#prevPage');
@@ -2077,9 +2080,9 @@ const API_BASE = 'http://127.0.0.1:8000';
   let currentPage = 1;
   let pageSize = 20;
   
-  console.log('DOM元素状态:', { btn, codeEl, startDateEl, endDateEl, tbody, adjustTypeEls });
+  console.log('DOM元素状态:', { btn, codeEl, startDateEl, endDateEl, tbody, adjustTypeEls, dataSourceEls });
   
-  if (!btn || !codeEl || !startDateEl || !endDateEl || !tbody || adjustTypeEls.length === 0) {
+  if (!btn || !codeEl || !startDateEl || !endDateEl || !tbody || adjustTypeEls.length === 0 || dataSourceEls.length === 0) {
     console.warn('查询相关DOM元素未找到');
     return;
   }
@@ -2096,6 +2099,27 @@ const API_BASE = 'http://127.0.0.1:8000';
     }
     return 'qfq'; // 默认前复权
   }
+
+  function getDataSource() {
+    for (const el of dataSourceEls) {
+      if (el.checked) {
+        return el.value === 'database' ? 'database' : 'csv';
+      }
+    }
+    return 'csv';
+  }
+
+  function updateDataSourceStatus() {
+    if (!dataSourceStatusEl) return;
+    dataSourceStatusEl.textContent = getDataSource() === 'database'
+      ? '数据来源：后端数据库'
+      : '数据来源：CSV 文件';
+  }
+
+  dataSourceEls.forEach((el) => {
+    el.addEventListener('change', updateDataSourceStatus);
+  });
+  updateDataSourceStatus();
   
   // 设置默认日期范围（最近7天）
   function setDefaultDates() {
@@ -2208,13 +2232,14 @@ const API_BASE = 'http://127.0.0.1:8000';
     const startDate = startDateEl.value ? startDateEl.value.replace(/-/g, '') : '';
     const endDate = endDateEl.value ? endDateEl.value.replace(/-/g, '') : '';
     
-    // 获取复权类型
+    // 获取复权类型与数据来源
     const adjustType = getAdjustType();
-    console.log('复权类型:', adjustType);
+    const dataSource = getDataSource();
+    console.log('复权类型:', adjustType, '数据来源:', dataSource);
     
     // 构建API请求URL
     console.log('使用API_BASE:', API_BASE);
-    let url = `${API_BASE}/api/stocks/data/daily?code=${encodeURIComponent(code)}&adjust=${adjustType}`;
+    let url = `${API_BASE}/api/stocks/data/daily?code=${encodeURIComponent(code)}&adjust=${adjustType}&data_source=${encodeURIComponent(dataSource)}`;
     if (startDate) url += `&start_date=${startDate}`;
     if (endDate) url += `&end_date=${endDate}`;
     console.log('最终请求URL:', url);

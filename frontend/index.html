@@ -892,11 +892,23 @@
             
             <!-- 历史行情查询 -->
             <div class="tab-content active" id="historical">
-              <div class="status">从后端 REST 接口获取</div>
+              <div class="status" id="historicalDataSourceStatus">数据来源：CSV 文件</div>
               <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
                 <input id="queryCode" class="input" placeholder="股票代码，如 TEST" />
                 <input id="startDate" type="date" class="input" placeholder="开始时间" />
                 <input id="endDate" type="date" class="input" placeholder="结束时间" />
+
+                <div style="display:flex; gap:12px; align-items:center;">
+                  <span style="font-size:14px;">数据来源：</span>
+                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
+                    <input type="radio" name="dailyDataSource" value="csv" checked />
+                    <span>CSV</span>
+                  </label>
+                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
+                    <input type="radio" name="dailyDataSource" value="database" />
+                    <span>后端数据库</span>
+                  </label>
+                </div>
                 
                 <!-- 复权类型选择 -->
                 <div style="display:flex; gap:12px; align-items:center;">

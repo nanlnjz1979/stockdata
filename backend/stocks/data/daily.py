@@ -34,14 +34,49 @@ class DailyDataView(APIView):
             # 尝试使用连接池获取连接
             conn = get_conn()
             
-            # 构建查询条件
-            where = ["code = %s", "date >= %s", "date <= %s"]
-            params = [code, start_date, end_date]
-            where_sql = ' WHERE ' + ' AND '.join(where)
-            
-            # 按日期取基表中的最新版本。
-            rows = conn.execute(
-                f"""
+            # clickhouse-driver 不支持 %s 占位符；code/日期已在上层校验。
+            where_sql = (
+                f"WHERE code = '{code}' "
+                f"AND date >= '{start_date}' "
+                f"AND date <= '{end_date} 23:59:59'"
+            )
+
+            # 前/后复权走因子视图；不复权从基表按 _version 取最新行。
+            adjust_key = (adjust or '').strip().lower()
+            if adjust_key in ('qfq', '前复权'):
+                source_sql = f"""
+                SELECT
+                    date,
+                    open,
+                    close,
+                    high,
+                    low,
+                    volume,
+                    amount,
+                    turnover,
+                    outstanding_share
+                FROM stock_daily_qfq_v
+                {where_sql}
+                ORDER BY date ASC
+                """
+            elif adjust_key in ('hfq', '后复权'):
+                source_sql = f"""
+                SELECT
+                    date,
+                    open,
+                    close,
+                    high,
+                    low,
+                    volume,
+                    amount,
+                    turnover,
+                    outstanding_share
+                FROM stock_daily_hfq_v
+                {where_sql}
+                ORDER BY date ASC
+                """
+            else:
+                source_sql = f"""
                 SELECT
                     date,
                     argMax(open, _version) AS open,
@@ -56,9 +91,9 @@ class DailyDataView(APIView):
                 {where_sql}
                 GROUP BY date
                 ORDER BY date ASC
-                """,
-                params
-            )
+                """
+
+            rows = conn.execute(source_sql)
             
             for r in rows:
                 td = r[0]
@@ -166,8 +201,13 @@ class DailyDataView(APIView):
           - end_date: YYYYMMDD（默认 21000118）
           - adjust: 已废弃，不再使用
         """
-        # 从配置中获取数据来源设置，默认为'database'
-        data_source = FileConfig.get('data_source', 'database')
+        # 请求参数优先；未传时回退到配置（默认 database）
+        configured_source = FileConfig.get('data_source', 'database')
+        requested_source = (request.query_params.get('data_source') or '').strip().lower()
+        if requested_source in ('csv', 'database', 'db'):
+            data_source = 'database' if requested_source in ('database', 'db') else 'csv'
+        else:
+            data_source = configured_source
 
         symbol = request.query_params.get('symbol') or request.query_params.get('code')
         start_s = request.query_params.get('start_date') or '19900101'
