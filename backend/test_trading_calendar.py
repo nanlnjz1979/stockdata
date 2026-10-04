@@ -12,7 +12,6 @@ sys.path.insert(0, str(BACKEND.parent))
 
 from stocks.trading_calendar import (
     CalendarSyncError,
-    DEFAULT_END_DATE,
     build_calendar_rows,
     calendar_error_message,
     get_published_calendar,
@@ -217,7 +216,8 @@ class CalendarStatusTests(unittest.TestCase):
                 "published_at": "2026-10-03T06:00:00",
             },
         )
-        self.assertEqual(expiry["coverage_end"], DEFAULT_END_DATE.isoformat())
+        # expiry 以已发布快照的 coverage_end 为准（此处为 2026-12-31）
+        self.assertEqual(expiry["coverage_end"], "2026-12-31")
         self.assertIn(expiry["state"], ("ok", "expiring_soon", "expired"))
         self.assertIn("days_remaining", expiry)
 

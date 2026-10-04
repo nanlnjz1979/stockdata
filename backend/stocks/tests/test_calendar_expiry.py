@@ -1,70 +1,121 @@
-"""交易日历到期可见性与非交易日判断测试。
+"""交易日历覆盖边界与到期可见性测试。
 
-跨年问题的核心风险是**静默降级**：日历到期后 is_trading_day 抛异常，调用方
-捕获后跳过，依赖日历的检查会无声失效。故需要主动暴露剩余天数，并把
-is_all_holiday 从硬编码假日表改为读已发布日历。
+边界由**数据源**决定（原先硬编码年份），故重点验证：
+- 数据源扩展时边界自动跟随，无需改代码
+- 数据源未覆盖的日期仍拒绝投影（不猜）
+- 到期状态与告警时机
 """
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
 from global_config.utils import is_all_holiday
 from stocks.trading_calendar import (
-    DEFAULT_END_DATE,
     EXPIRY_WARNING_DAYS,
     OFFICIAL_CLOSURES_CN_A,
-    SUPPORTED_CALENDAR_YEAR,
+    CalendarSyncError,
+    build_calendar_rows,
     calendar_expiry_info,
+    official_closure_years,
+    supported_calendar_end,
 )
 
+CLOSURE_YEAR = max(day.year for day in OFFICIAL_CLOSURES_CN_A)
+CLOSURE_END = date(CLOSURE_YEAR, 12, 31)
 
-class SupportedYearConsistencyTests(SimpleTestCase):
-    def test_end_date_derives_from_supported_year(self):
-        self.assertEqual(DEFAULT_END_DATE.year, SUPPORTED_CALENDAR_YEAR)
-        self.assertEqual(DEFAULT_END_DATE, date(SUPPORTED_CALENDAR_YEAR, 12, 31))
 
-    def test_official_closures_cover_supported_year(self):
-        # 提升 SUPPORTED_CALENDAR_YEAR 却忘记补假日表，投影会把节假日当交易日
-        years = {day.year for day in OFFICIAL_CLOSURES_CN_A}
-        self.assertIn(SUPPORTED_CALENDAR_YEAR, years)
+class SupportedCalendarEndTests(SimpleTestCase):
+    """边界推导：取数据源终点与已公布休市安排的较大者。"""
 
-    def test_closures_are_within_supported_year(self):
-        for day in OFFICIAL_CLOSURES_CN_A:
-            self.assertEqual(day.year, SUPPORTED_CALENDAR_YEAR,
-                             f"{day} 不在支持年份内，属多余或误填")
+    def test_uses_closures_when_no_source(self):
+        self.assertEqual(supported_calendar_end(), CLOSURE_END)
+
+    def test_source_within_closure_year(self):
+        self.assertEqual(supported_calendar_end(date(2026, 6, 30)), CLOSURE_END)
+
+    def test_source_beyond_closure_year_extends_boundary(self):
+        # 关键行为：数据源发布新年度后边界自动扩展，无需改代码
+        self.assertEqual(supported_calendar_end(date(2027, 12, 31)),
+                         date(2027, 12, 31))
+
+    def test_boundary_is_never_before_closures(self):
+        self.assertGreaterEqual(supported_calendar_end(date(2020, 1, 1)), CLOSURE_END)
+
+
+class ProjectionSafetyTests(SimpleTestCase):
+    """超出可用边界时仍拒绝投影——保持原有安全语义。"""
+
+    def test_rejects_projection_beyond_boundary(self):
+        with self.assertRaises(CalendarSyncError):
+            build_calendar_rows(
+                {date(2026, 1, 5)}, date(2026, 1, 5), CLOSURE_END + timedelta(days=4)
+            )
+
+    def test_rejects_dates_before_source_coverage(self):
+        with self.assertRaises(CalendarSyncError):
+            build_calendar_rows(
+                {date(1990, 12, 20)}, date(1990, 12, 19), date(1990, 12, 20)
+            )
+
+    def test_accepts_up_to_boundary(self):
+        rows = build_calendar_rows(
+            {date(2026, 1, 5)}, date(2026, 1, 5), date(2026, 1, 5)
+        )
+        self.assertEqual(len(rows), 1)
+
+    def test_boundary_follows_extended_source(self):
+        # 数据源覆盖到 2027 时，请求 2027 的日期应被接受
+        rows = build_calendar_rows(
+            {date(2027, 1, 4)}, date(2027, 1, 4), date(2027, 1, 4)
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["is_open"], 1)
 
 
 class ExpiryInfoTests(SimpleTestCase):
     def test_ok_when_far_from_expiry(self):
-        info = calendar_expiry_info(date(SUPPORTED_CALENDAR_YEAR, 1, 1))
+        info = calendar_expiry_info(date(CLOSURE_YEAR, 1, 1))
         self.assertEqual(info["state"], "ok")
         self.assertGreater(info["days_remaining"], EXPIRY_WARNING_DAYS)
 
     def test_expiring_soon_within_warning_window(self):
-        info = calendar_expiry_info(DEFAULT_END_DATE - __import__("datetime").timedelta(
-            days=EXPIRY_WARNING_DAYS - 1))
+        info = calendar_expiry_info(CLOSURE_END - timedelta(days=EXPIRY_WARNING_DAYS - 1))
         self.assertEqual(info["state"], "expiring_soon")
-        self.assertIn("到期", info["message"])
 
-    def test_exactly_at_warning_boundary_is_expiring_soon(self):
-        import datetime as dt
-        info = calendar_expiry_info(DEFAULT_END_DATE - dt.timedelta(days=EXPIRY_WARNING_DAYS))
+    def test_exactly_at_warning_boundary(self):
+        info = calendar_expiry_info(CLOSURE_END - timedelta(days=EXPIRY_WARNING_DAYS))
         self.assertEqual(info["state"], "expiring_soon")
 
     def test_expired_after_coverage_end(self):
-        import datetime as dt
-        info = calendar_expiry_info(DEFAULT_END_DATE + dt.timedelta(days=1))
+        info = calendar_expiry_info(CLOSURE_END + timedelta(days=1))
         self.assertEqual(info["state"], "expired")
         self.assertLess(info["days_remaining"], 0)
         self.assertIn("静默跳过", info["message"])
 
-    def test_info_exposes_supported_year_and_end(self):
-        info = calendar_expiry_info(date(SUPPORTED_CALENDAR_YEAR, 1, 1))
-        self.assertEqual(info["supported_year"], SUPPORTED_CALENDAR_YEAR)
-        self.assertEqual(info["coverage_end"], DEFAULT_END_DATE.isoformat())
-        self.assertEqual(info["warning_days"], EXPIRY_WARNING_DAYS)
+    def test_explicit_coverage_end_is_used(self):
+        # 状态接口传入已发布快照的 coverage_end，而非代码支持的边界
+        info = calendar_expiry_info(date(2026, 1, 1), coverage_end=date(2026, 6, 30))
+        self.assertEqual(info["coverage_end"], "2026-06-30")
+        self.assertEqual(info["state"], "ok")
+
+    def test_published_coverage_shorter_than_boundary_is_reported(self):
+        # 数据源已更新但尚未重新同步时，应以快照为准提示到期
+        info = calendar_expiry_info(CLOSURE_END, coverage_end=CLOSURE_END)
+        self.assertEqual(info["state"], "expiring_soon")
+
+    def test_exposes_closure_years(self):
+        info = calendar_expiry_info(date(CLOSURE_YEAR, 1, 1))
+        self.assertIn(CLOSURE_YEAR, info["closure_years"])
+        self.assertEqual(info["closure_years"], official_closure_years())
+
+    def test_unknown_when_no_boundary(self):
+        with patch("stocks.trading_calendar.supported_calendar_end",
+                   side_effect=CalendarSyncError("no data")):
+            info = calendar_expiry_info(date(2026, 1, 1))
+        self.assertEqual(info["state"], "unknown")
+        self.assertIsNone(info["coverage_end"])
 
 
 class IsAllHolidayTests(SimpleTestCase):

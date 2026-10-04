@@ -19,7 +19,7 @@ from stocks.notifications import (
     webhook_url,
 )
 from stocks.tasks.trading_calendar import ALERT_MILESTONE_DAYS, _alert_if_expiring
-from stocks.trading_calendar import DEFAULT_END_DATE
+from stocks.trading_calendar import supported_calendar_end
 
 
 class WebhookConfigTests(SimpleTestCase):
@@ -90,7 +90,7 @@ class ExpiryAlertTests(SimpleTestCase):
             info.return_value = {
                 "state": state, "days_remaining": days,
                 "message": f"剩 {days} 天",
-                "coverage_end": DEFAULT_END_DATE.isoformat(),
+                "coverage_end": supported_calendar_end().isoformat(),
             }
             _alert_if_expiring()
             return alert

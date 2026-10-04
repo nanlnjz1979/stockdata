@@ -197,8 +197,8 @@ class CalendarWarningTests(CommandTestCase):
     def test_warns_when_calendar_expiring_soon(self):
         # 用真实 calendar_expiry_info：把"今天"推到临近到期区间
         import datetime as dt
-        from stocks.trading_calendar import DEFAULT_END_DATE
-        soon = DEFAULT_END_DATE - dt.timedelta(days=10)
+        from stocks.trading_calendar import supported_calendar_end
+        soon = supported_calendar_end() - dt.timedelta(days=10)
         with patch("stocks.trading_calendar.date") as date_mock:
             date_mock.today.return_value = soon
             date_mock.fromisoformat.side_effect = date.fromisoformat
@@ -208,8 +208,8 @@ class CalendarWarningTests(CommandTestCase):
 
     def test_no_expiry_warning_when_far_from_end(self):
         import datetime as dt
-        from stocks.trading_calendar import DEFAULT_END_DATE
-        far = DEFAULT_END_DATE - dt.timedelta(days=300)
+        from stocks.trading_calendar import supported_calendar_end
+        far = supported_calendar_end() - dt.timedelta(days=300)
         with patch("stocks.trading_calendar.date") as date_mock:
             date_mock.today.return_value = far
             date_mock.fromisoformat.side_effect = date.fromisoformat

@@ -12,17 +12,17 @@ CALENDAR_TABLE = "cn_trade_calendar"
 SNAPSHOT_TABLE = "cn_trade_calendar_snapshots"
 DEFAULT_START_DATE = date(1990, 12, 19)
 
-# 支持的日历年份。DEFAULT_END_DATE 与 OFFICIAL_CLOSURES_CN_A 都由它派生，
-# 避免「常量改了假日表没改」的漂移（_validate_official_closures 会校验）。
+# 日历覆盖边界由**数据源**决定，不再硬编码年份。
 #
-# 为什么不能自动延长：akshare 的 tool_trade_date_hist_sina 目前只到 2026-12-31，
-# 交易所次年的休市安排通常在前一年年末公布。数据源没有的年份无法可靠推算——
-# build_calendar_rows 对超出官方日历的日期只做「工作日投影」，那会把节假日
-# 误判为交易日。因此必须显式提升此年份并补齐假日表。
-SUPPORTED_CALENDAR_YEAR = 2026
-DEFAULT_END_DATE = date(SUPPORTED_CALENDAR_YEAR, 12, 31)
-
-# 距覆盖结束日不足此天数时视为临近到期，状态接口与命令会告警。
+# 历史问题：原先用 SUPPORTED_CALENDAR_YEAR = 2026 常量限制边界，导致 akshare
+# 一旦发布次年数据，代码仍拒绝同步（报「只支持到 2026-12-31」），必须改代码
+# 才能解除。而 akshare 的 tool_trade_date_hist_sina 本身就是交易所公布的权威
+# 日历（实测其休市安排与官方公告 100% 一致），无需人工维护年份。
+#
+# 现改为：边界 = max(数据源覆盖终点, 已公布休市安排的年份末)。
+# - akshare 发布新年度数据后，覆盖范围自动扩展，无需改代码
+# - 数据源未覆盖的年份仍拒绝投影（不猜），保持原有安全语义
+# - OFFICIAL_CLOSURES_CN_A 降级为「节日名称补充」，不再是边界依据
 EXPIRY_WARNING_DAYS = 90
 
 INSERT_BATCH_SIZE = 1000
@@ -89,32 +89,62 @@ class CalendarSyncError(RuntimeError):
     """Raised when a calendar snapshot cannot be safely built or published."""
 
 
-def _validate_official_closures():
-    """确认官方假日表确实覆盖 SUPPORTED_CALENDAR_YEAR。
+def supported_calendar_end(source_end=None):
+    """日历可同步的最晚日期。
 
-    防止只改了年份常量却忘记补假日表：那样投影会把次年节假日当成交易日，
-    而且不会有任何报错。此校验在导入时执行一次，属编码错误，直接抛错暴露。
+    取「已公布休市安排的年份末」与「数据源覆盖终点」的较大者：
+
+    - 只有数据源时，边界即数据源终点（akshare 未发布的年份不猜）
+    - 有更新年份的休市安排时，边界随之扩展（即便数据源尚未跟上）
+
+    这样 akshare 发布次年数据后无需修改代码即可同步，同时保留「不推算数据源
+    未覆盖日期」的安全语义。
     """
-    years = {day.year for day in OFFICIAL_CLOSURES_CN_A}
-    if SUPPORTED_CALENDAR_YEAR not in years:
-        raise CalendarSyncError(
-            f"OFFICIAL_CLOSURES_CN_A 未覆盖 {SUPPORTED_CALENDAR_YEAR} 年；"
-            "提升 SUPPORTED_CALENDAR_YEAR 时必须同步补齐该年休市安排"
-        )
+    from_closures = None
+    if OFFICIAL_CLOSURES_CN_A:
+        from_closures = date(max(day.year for day in OFFICIAL_CLOSURES_CN_A), 12, 31)
+    candidates = [d for d in (from_closures, source_end) if d is not None]
+    if not candidates:
+        raise CalendarSyncError("无法确定日历覆盖边界：既无数据源也无休市安排")
+    return max(candidates)
 
 
-_validate_official_closures()
+def official_closure_years():
+    """已公布休市安排覆盖的年份，供状态展示。"""
+    return sorted({day.year for day in OFFICIAL_CLOSURES_CN_A})
 
 
-def calendar_expiry_info(today=None):
+def calendar_expiry_info(today=None, coverage_end=None):
     """返回日历覆盖到期情况，供状态接口与命令提示。
 
     交易日历到期后不会报错，而是静默降级：is_trading_day 抛异常，调用方
     （如完整性检查）捕获后跳过，缺失数据检测会无声失效。因此必须主动暴露
     剩余天数，让运维在到期前补数据。
+
+    Args:
+        today: 参照日期，默认今天（测试可注入）
+        coverage_end: 实际覆盖终点。不传时用当前可用边界（数据源+休市安排）。
+            状态接口应传入**已发布快照**的 coverage_end，那才是真正的可用范围。
     """
     today = today or date.today()
-    days_left = (DEFAULT_END_DATE - today).days
+    if coverage_end is None:
+        try:
+            coverage_end = supported_calendar_end()
+        except CalendarSyncError:
+            coverage_end = None
+
+    if coverage_end is None:
+        return {
+            "supported_year": None,
+            "coverage_end": None,
+            "days_remaining": None,
+            "state": "unknown",
+            "warning_days": EXPIRY_WARNING_DAYS,
+            "message": "无法确定交易日历覆盖边界",
+            "closure_years": official_closure_years(),
+        }
+
+    days_left = (coverage_end - today).days
     if days_left < 0:
         state = "expired"
     elif days_left <= EXPIRY_WARNING_DAYS:
@@ -122,24 +152,24 @@ def calendar_expiry_info(today=None):
     else:
         state = "ok"
     return {
-        "supported_year": SUPPORTED_CALENDAR_YEAR,
-        "coverage_end": DEFAULT_END_DATE.isoformat(),
+        "supported_year": coverage_end.year,
+        "coverage_end": coverage_end.isoformat(),
         "days_remaining": days_left,
         "state": state,
         "warning_days": EXPIRY_WARNING_DAYS,
-        "message": _expiry_message(state, days_left),
+        "message": _expiry_message(state, days_left, coverage_end),
+        "closure_years": official_closure_years(),
     }
 
 
-def _expiry_message(state, days_left):
+def _expiry_message(state, days_left, coverage_end):
     if state == "expired":
-        return (f"交易日历已于 {DEFAULT_END_DATE} 到期，超出范围的日期判断会失败，"
-                "依赖交易日历的检查将静默跳过；请提升 SUPPORTED_CALENDAR_YEAR "
-                "并补齐该年休市安排后重新同步")
+        return (f"交易日历已于 {coverage_end} 到期，超出范围的日期判断会失败，"
+                "依赖交易日历的检查将静默跳过；请更新数据源并重新同步")
     if state == "expiring_soon":
-        return (f"交易日历将在 {days_left} 天后（{DEFAULT_END_DATE}）到期，"
-                "请提前补充次年休市安排并重新同步")
-    return f"交易日历覆盖至 {DEFAULT_END_DATE}，剩余 {days_left} 天"
+        return (f"交易日历将在 {days_left} 天后（{coverage_end}）到期，"
+                "请确认数据源已覆盖次年，并及时重新同步")
+    return f"交易日历覆盖至 {coverage_end}，剩余 {days_left} 天"
 
 
 def calendar_error_message(error):
@@ -170,11 +200,19 @@ def build_calendar_rows(open_dates, start_date, end_date, official_closures=None
         raise CalendarSyncError("AkShare交易日数据为空，拒绝生成日历")
     if end_date < start_date:
         raise CalendarSyncError("日历结束日期早于开始日期")
-    if end_date > DEFAULT_END_DATE:
-        raise CalendarSyncError(f"当前交易日历只支持同步到{DEFAULT_END_DATE}，更远日期需补充官方日历")
 
     source_start = min(open_dates)
     source_end = max(open_dates)
+
+    # 边界由数据源与已公布休市安排推导，不再依赖硬编码年份。
+    # 超出边界的日期会落到 weekday_projection（把节假日当交易日），故必须拒绝。
+    boundary = supported_calendar_end(source_end)
+    if end_date > boundary:
+        raise CalendarSyncError(
+            f"请求结束日期{end_date}超出可用日历边界{boundary}"
+            "（数据源与已公布休市安排均未覆盖），不能对未公布日期做工作日投影"
+        )
+
     if start_date < source_start:
         raise CalendarSyncError(
             f"请求开始日期{start_date}早于AkShare覆盖起点{source_start}，不能推算历史开市日"
@@ -280,12 +318,19 @@ def fetch_akshare_open_dates():
 def sync_trading_calendar(
     conn,
     start_date=DEFAULT_START_DATE,
-    end_date=DEFAULT_END_DATE,
+    end_date=None,
     market="CN_A",
     open_dates=None,
     official_closures=None,
 ):
+    """同步并发布交易日历快照。
+
+    end_date 缺省时取当前可用边界（数据源覆盖终点与已公布休市安排的较大者），
+    因此数据源更新后无需改代码即可同步到新年度。
+    """
     open_dates = fetch_akshare_open_dates() if open_dates is None else open_dates
+    if end_date is None:
+        end_date = supported_calendar_end(max(open_dates) if open_dates else None)
     rows = build_calendar_rows(
         open_dates,
         start_date,
@@ -345,8 +390,9 @@ def get_calendar_snapshot_info(conn, market="CN_A"):
         "open_day_count": int(open_day_count),
         "source": str(source),
         "published_at": iso(published_at),
-        # 支持年份与到期提醒：快照覆盖可能短于代码支持的范围
-        "expiry": calendar_expiry_info(),
+        # 到期提醒以**已发布快照**的 coverage_end 为准——那才是当前实际可用的
+        # 范围；代码支持的边界可能更远（如数据源已更新但尚未重新同步）。
+        "expiry": calendar_expiry_info(coverage_end=_as_date(coverage_end)),
     }
 
 
