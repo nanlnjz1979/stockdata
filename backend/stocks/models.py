@@ -22,64 +22,17 @@ class StockFinance(models.Model):
     pb = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
 
 
-# UserFollow模型已移除
-class StockDaily(models.Model):
-    stock = models.ForeignKey(StockBasic, on_delete=models.CASCADE)
-    date = models.DateField()
-    open = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
-    close = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
-    high = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
-    low = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
-    volume = models.BigIntegerField(null=True, blank=True)
-    amount = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
-    turnover = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
-    change = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
-    change_rate = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
-    amplitude = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
-
-    class Meta:
-        unique_together = ('stock', 'date')
-        indexes = [
-            models.Index(fields=['stock', 'date']),
-        ]
-
-
-class StockUpdateStatus(models.Model):
-    stock = models.OneToOneField(StockBasic, on_delete=models.CASCADE)
-    last_updated_date = models.DateField(null=True, blank=True)
-    last_run_time = models.DateTimeField(null=True, blank=True)
-    note = models.CharField(max_length=200, blank=True)
-
-    def __str__(self):
-        return f"{self.stock.stock_code} 更新至 {self.last_updated_date}"
-
-
-# 还原并完善 Task 模型，添加任务状态字段
-class Task(models.Model):
-    task_id = models.CharField(max_length=50, unique=True)
-    task_type = models.CharField(max_length=50)
-    task_desc = models.CharField(max_length=100, blank=True)
-    task_params = models.JSONField(null=True, blank=True)
-    priority = models.IntegerField(default=0)
-    status = models.CharField(
-        max_length=10,
-        choices=(
-            ('待处理', '待处理'),
-            ('处理中', '处理中'),
-            ('成功', '成功'),
-            ('失败', '失败'),
-            ('重试中', '重试中'),
-            ('已取消', '已取消'),
-        ),
-        default='待处理'
-    )
-
-    class Meta:
-        db_table = 'tasks'
-        indexes = [
-            models.Index(fields=['task_type']),
-            models.Index(fields=['priority']),
-        ]
-
-    def __str__(self):
-        return f"{self.task_id} ({self.task_type})"
+# 已删除（2026-10-04）：StockDaily、StockUpdateStatus、Task
+#
+# 这三个模型对应 SQLite 表，而实际行情/任务数据早已迁到 ClickHouse 与 MongoDB：
+#   - StockDaily  字段（change/change_rate/amplitude）与 ClickHouse 的 stock_daily
+#                 （open/close/high/low/volume/amount/turnover/outstanding_share）
+#                 完全不同，是 CSV/SQLite 时代的遗留
+#   - StockUpdateStatus  无任何调用方
+#   - Task        无人导入；任务监控实际用的是 django_q.models.Task
+#
+# 三张 SQLite 表均为 0 行，确认从未被写入。删除模型不影响 migrations 已建的
+# 表结构（表仍在库中，只是不再由 ORM 管理）。
+#
+# 保留 StockBasic / StockFinance：其 ViewSet 已注册路由，可能有外部调用方
+# （见 stocks/urls.py 中「用来给 qweshare 的接口调用」的说明）。

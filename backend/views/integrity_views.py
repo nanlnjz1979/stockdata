@@ -5,7 +5,6 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.utils import timezone
 from db import get_conn, put_conn
-from stocks.models import StockBasic, StockDaily
 from django.db import connection
 from datetime import datetime, timedelta
 from global_config.data_fetch import is_trading_day, DataFetchError
