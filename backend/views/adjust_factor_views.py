@@ -32,10 +32,12 @@ class AdjustFactorUpdateView(APIView):
     功能: 抓取复权因子并写入 backend/data/adjust_factors/{code}.csv
 
     注意：本接口只负责下载到暂存 CSV，不会写入 ClickHouse。复权因子过期会让
-    所有前复权/后复权回测价格失真，因此抓取完成后必须执行装载：
-      POST /api/restore/run_pipeline/  {"main_path": "data/adjust_factors",
-                                        "append_path": "data/adjust_factors",
-                                        "table_name": "fq_factor"}
+    所有前复权/后复权回测价格失真，因此抓取完成后会自动装载进 ClickHouse。
+
+    请求体（可选）: {"auto_load": true | false}
+      - true（默认）：抓取完成后自动启动装载链路
+      - false：只下载到 CSV，不装载；可稍后调用
+        POST /api/restore/run_pipeline/ 手工装载
     """
     
     def post(self, request):
@@ -44,7 +46,11 @@ class AdjustFactorUpdateView(APIView):
             # 记录开始时间
             start_time = datetime.now()
             logger.info(f"开始更新复权因子数据，开始时间: {start_time}")
-            
+
+            # 默认抓取完自动装载；传 auto_load=false 可只下载不装载。
+            auto_load = str((request.data or {}).get('auto_load', 'true')).strip().lower() \
+                not in ('false', '0', 'no')
+
             from global_config.stock_info import StockInfo
             import concurrent.futures
 
@@ -198,10 +204,18 @@ class AdjustFactorUpdateView(APIView):
                 "total_records": total_processed_records,
                 "time_cost": time_cost
             }
-            
+
             if errors:
                 response_data["errors"] = errors
-            
+
+            # 抓取只写 CSV，必须装载后才会进 ClickHouse；复权因子过期会让
+            # 复权价格失真，所以默认自动接上装载链路。
+            if auto_load and successful_stocks > 0:
+                from views.restore_backup import trigger_load_after_download
+                trigger_load_after_download(
+                    response_data, 'data/adjust_factors', 'data/adjust_factors', 'fq_factor'
+                )
+
             return Response(response_data)
             
         except Exception as e:

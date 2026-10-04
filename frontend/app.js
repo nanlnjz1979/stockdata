@@ -4269,7 +4269,16 @@ const API_BASE = 'http://127.0.0.1:8000';
         adjustFactorToggleBtn.textContent = '暂停';
       }
       adjustFactorPaused = false;
-      toast('复权因子更新已启动');
+      // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
+      if (d.load_job_id) {
+        adjustFactorStatusEl.textContent += '；已自动装载到 ClickHouse';
+        toast('复权因子更新完成，已自动装载到 ClickHouse');
+      } else if (d.load_message) {
+        adjustFactorStatusEl.textContent += `；${d.load_message}`;
+        toast(`复权因子更新完成；${d.load_message}`);
+      } else {
+        toast('复权因子更新已启动');
+      }
     } catch(e) {
       adjustFactorStatusEl.textContent = `失败：${e.message}`;
       toast(`复权因子更新失败：${e.message}`);
@@ -4330,7 +4339,16 @@ const API_BASE = 'http://127.0.0.1:8000';
         financialDataToggleBtn.textContent = '暂停';
       }
       financialDataPaused = false;
-      toast('金融数据更新已启动');
+      // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
+      if (d.load_job_id) {
+        financialDataStatusEl.textContent += '；已自动装载到 ClickHouse';
+        toast('金融数据更新完成，已自动装载到 ClickHouse');
+      } else if (d.load_message) {
+        financialDataStatusEl.textContent += `；${d.load_message}`;
+        toast(`金融数据更新完成；${d.load_message}`);
+      } else {
+        toast('金融数据更新已启动');
+      }
     } catch(e) {
       financialDataStatusEl.textContent = `失败：${e.message}`;
       toast(`金融数据更新失败：${e.message}`);
@@ -4392,8 +4410,17 @@ const API_BASE = 'http://127.0.0.1:8000';
           updated_count: 0,
           current_index: '-'
         });
-        toast('指数成份更新已启动');
-        
+        // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
+        if (data.load_job_id) {
+          statusEl.textContent += '；已自动装载到 ClickHouse';
+          toast('指数成份更新完成，已自动装载到 ClickHouse');
+        } else if (data.load_message) {
+          statusEl.textContent += `；${data.load_message}`;
+          toast(`指数成份更新完成；${data.load_message}`);
+        } else {
+          toast('指数成份更新已启动');
+        }
+
         // 启用暂停按钮
         const toggleBtn = document.getElementById('updateIndexComponentsToggle');
         toggleBtn.disabled = false;

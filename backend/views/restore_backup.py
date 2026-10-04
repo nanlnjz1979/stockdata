@@ -1642,6 +1642,96 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
                 ended_at=datetime.now().isoformat(timespec='seconds'))
 
 
+# 允许通过装载链路写入的表。新增表必须同时具备 _get_restore_schema 映射，
+# 否则导入阶段会因缺少列定义而失败。
+LOADABLE_TABLES = (
+    'stock_daily', 'stock_daily_all', 'fq_factor', 'sw_index',
+    'stock_fin', 'stock_index',
+)
+
+
+class PipelineBusy(RuntimeError):
+    """已有装载任务在排队或运行。"""
+
+
+def start_load_pipeline(main_path, append_path, table_name):
+    """启动「合并 -> 打包 -> 导入」后台任务，返回 job 字典。
+
+    下载类接口在抓取完成后调用本函数，把数据真正写进 ClickHouse；
+    HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时抛 PipelineBusy，
+    避免两批导入互相争用连接与临时文件。
+    """
+    global _active_merge_job_id
+
+    if table_name not in LOADABLE_TABLES:
+        raise ValueError(f'不支持的表名: {table_name}')
+
+    _resolve_merge_directory(main_path)
+    _resolve_merge_directory(append_path)
+
+    with _merge_jobs_lock:
+        if _active_merge_job_id:
+            active_job = _merge_jobs.get(_active_merge_job_id)
+            if active_job and active_job['status'] in ('queued', 'running'):
+                raise PipelineBusy('已有装载任务正在执行')
+            _active_merge_job_id = None
+
+        job_id = uuid.uuid4().hex
+        job = {
+            'job_id': job_id,
+            'status': 'queued',
+            'stage': 'queued',
+            'total': 0,
+            'completed': 0,
+            'success_count': 0,
+            'failed_count': 0,
+            'percent': 0,
+            'current_code': None,
+            'total_new_lines': 0,
+            'total_duplicate_lines': 0,
+            'failed_codes': [],
+            'started_at': datetime.now().isoformat(timespec='seconds'),
+            'ended_at': None,
+            'main_path': main_path,
+            'append_path': append_path,
+            'table_name': table_name,
+        }
+        _merge_jobs[job_id] = job
+        _active_merge_job_id = job_id
+
+    threading.Thread(
+        target=_run_daily_load_pipeline,
+        args=(job_id, main_path, append_path, table_name),
+        daemon=True,
+        name=f'daily-load-{job_id[:8]}'
+    ).start()
+
+    return job
+
+
+def trigger_load_after_download(response_data, main_path, append_path, table_name):
+    """下载类接口的收尾：把刚写出的 CSV 送进装载链路。
+
+    复权因子、财务数据、指数成份原先只写 CSV 就返回，必须人工再去点一次
+    装载才会进 ClickHouse，链路是断的。这里在抓取完成后自动接上，并把
+    job_id 回填到响应里，前端可据此轮询进度。
+
+    装载失败不应让整个下载请求变成失败——数据已经在 CSV 里，可以稍后手工
+    重试，因此这里只记录状态，不改动 success 字段。
+    """
+    try:
+        job = start_load_pipeline(main_path, append_path, table_name)
+        response_data['load_job_id'] = job['job_id']
+        response_data['load_table'] = table_name
+        response_data['load_message'] = f'已自动启动装载（{table_name}）'
+    except PipelineBusy:
+        response_data['load_message'] = '已有装载任务在执行，本次未自动装载，请稍后重试'
+    except Exception as exc:
+        logger.exception("自动装载启动失败 table=%s", table_name)
+        response_data['load_message'] = f'自动装载启动失败: {exc}'
+    return response_data
+
+
 class RunDailyLoadPipeline(APIView):
     """启动「合并 -> 打包 -> 导入」全链路后台任务。
 
@@ -1651,67 +1741,29 @@ class RunDailyLoadPipeline(APIView):
              "table_name": "stock_daily"}
     """
     def post(self, request):
-        global _active_merge_job_id
         try:
             data = json.loads(request.body)
             main_path = data.get('main_path') or 'data/daily'
             append_path = data.get('append_path') or 'data/daily_append'
             table_name = data.get('table_name') or 'stock_daily'
 
-            if table_name not in ('stock_daily', 'stock_daily_all', 'fq_factor', 'sw_index'):
-                return JsonResponse({'success': False, 'message': f'不支持的表名: {table_name}'}, status=400)
-
-            _resolve_merge_directory(main_path)
-            _resolve_merge_directory(append_path)
-
-            with _merge_jobs_lock:
-                if _active_merge_job_id:
-                    active_job = _merge_jobs.get(_active_merge_job_id)
-                    if active_job and active_job['status'] in ('queued', 'running'):
-                        return JsonResponse({'success': True, 'message': '已有装载任务正在执行', 'job': active_job})
-                    _active_merge_job_id = None
-
-                job_id = uuid.uuid4().hex
-                job = {
-                    'job_id': job_id,
-                    'status': 'queued',
-                    'stage': 'queued',
-                    'total': 0,
-                    'completed': 0,
-                    'success_count': 0,
-                    'failed_count': 0,
-                    'percent': 0,
-                    'current_code': None,
-                    'total_new_lines': 0,
-                    'total_duplicate_lines': 0,
-                    'failed_codes': [],
-                    'started_at': datetime.now().isoformat(timespec='seconds'),
-                    'ended_at': None,
-                    'main_path': main_path,
-                    'append_path': append_path,
-                    'table_name': table_name,
-                }
-                _merge_jobs[job_id] = job
-                _active_merge_job_id = job_id
-
-            threading.Thread(
-                target=_run_daily_load_pipeline,
-                args=(job_id, main_path, append_path, table_name),
-                daemon=True,
-                name=f'daily-load-{job_id[:8]}'
-            ).start()
-
+            job = start_load_pipeline(main_path, append_path, table_name)
             return JsonResponse({
                 'success': True,
-                'message': f'已启动日线装载链路（{table_name}）',
+                'message': f'已启动装载链路（{table_name}）',
                 'job': job
             }, status=202)
+        except PipelineBusy:
+            with _merge_jobs_lock:
+                active_job = _merge_jobs.get(_active_merge_job_id)
+            return JsonResponse({'success': True, 'message': '已有装载任务正在执行',
+                                 'job': active_job}, status=202)
         except json.JSONDecodeError:
             return JsonResponse({'success': False, 'message': '无效的JSON请求体'}, status=400)
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=400)
         except Exception as exc:
-            logger.exception("启动日线装载任务时发生异常")
+            logger.exception("启动装载任务时发生异常")
             return JsonResponse({'success': False, 'message': f'处理失败: {str(exc)}'}, status=500)
 
 

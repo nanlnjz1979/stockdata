@@ -48,6 +48,10 @@ class IndexComponentsUpdateView(APIView):
                 mode = 'incremental'
             logger.info(f"指数成份更新模式: {mode}")
 
+            # 默认抓取完自动装载；传 auto_load=false 可只下载不装载。
+            auto_load = str((request.data or {}).get('auto_load', 'true')).strip().lower() \
+                not in ('false', '0', 'no')
+
             # 获取所有指数列表
             fetcher = AkshareFetcher()
             all_indices = fetcher.get_all_indices()
@@ -167,10 +171,17 @@ class IndexComponentsUpdateView(APIView):
                 "successful_indices": successful_indices,
                 "time_cost": time_cost
             }
-            
+
             if errors:
                 response_data["errors"] = errors
-            
+
+            # 抓取只写 CSV，装载后才进 ClickHouse。
+            if auto_load and successful_indices > 0:
+                from views.restore_backup import trigger_load_after_download
+                trigger_load_after_download(
+                    response_data, 'data/index_components', 'data/index_components', 'stock_index'
+                )
+
             return Response(response_data)
             
         except Exception as e:
