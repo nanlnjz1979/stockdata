@@ -100,31 +100,19 @@ start_frontend() {
     python3 -m http.server 5500
 }
 
-# 启动后端定时任务
+# 定时任务现由 Django 进程内的轻量调度器执行（见 stocks/scheduler_light.py），
+# 不再需要单独的 qcluster 进程。
 start_scheduler() {
-    log_info "启动后端定时任务..."
-    
-    activate_venv
-    
-    cd "$BACKEND_DIR" || exit 1
-    
-    python manage.py qcluster
+    log_info "定时任务随后端进程启动（轻量调度器），无需单独进程"
 }
 
 # 停止所有服务
 stop_services() {
     log_info "停止所有服务..."
-    
+
     check_port 8000 "后端服务"
     check_port 5500 "前端服务"
-    
-    # 停止定时任务调度器
-    if pgrep -f "python manage.py qcluster" >/dev/null 2>&1; then
-        log_info "停止定时任务调度器..."
-        pkill -f "python manage.py qcluster" >/dev/null 2>&1
-        sleep 1
-    fi
-    
+
     log_info "所有服务已停止"
 }
 
@@ -173,10 +161,11 @@ check_services() {
         log_warning "前端服务未运行（端口 5500）"
     fi
     
-    if pgrep -f "python manage.py qcluster" >/dev/null 2>&1; then
-        log_info "定时任务调度器正在运行"
+    # 定时任务随后端进程运行，其状态由后端服务反映
+    if lsof -ti :8000 >/dev/null 2>&1; then
+        log_info "定时任务调度器随后端运行中"
     else
-        log_warning "定时任务调度器未运行"
+        log_warning "后端未运行，定时任务不会执行"
     fi
 }
 
@@ -195,20 +184,9 @@ stop_frontend() {
 }
 
 # 停止定时任务调度器
+# 调度器内嵌于后端进程，停止后端即停止调度，无独立进程可终止。
 stop_scheduler() {
-    log_info "停止定时任务调度器..."
-    
-    if pgrep -f "python manage.py qcluster" >/dev/null 2>&1; then
-        local pids=$(pgrep -f "python manage.py qcluster")
-        for pid in $pids; do
-            log_warning "正在终止进程 $pid"
-            kill -9 $pid >/dev/null 2>&1
-        done
-        sleep 1
-        log_info "定时任务调度器已停止"
-    else
-        log_warning "定时任务调度器未运行"
-    fi
+    log_info "定时任务随后端进程停止，无需单独操作"
 }
 
 # 单独启动后端服务

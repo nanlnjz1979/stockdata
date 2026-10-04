@@ -154,19 +154,10 @@ start_frontend() {
     log_info "前端服务启动成功，PID: $FRONTEND_PID"
 }
 
-# 启动后端定时任务
+# 定时任务现由 Django 进程内的轻量调度器执行（见 stocks/scheduler_light.py），
+# 不再需要单独的 qcluster 进程。保留此函数仅为兼容既有调用点。
 start_scheduler() {
-    log_info "启动后端定时任务..."
-    
-    activate_venv
-    
-    cd "$BACKEND_DIR" || exit 1
-    
-    python manage.py qcluster &
-    SCHEDULER_PID=$!
-    echo $SCHEDULER_PID > "$PROJECT_DIR/scheduler.pid"
-    
-    log_info "定时任务调度器启动成功，PID: $SCHEDULER_PID"
+    log_info "定时任务随后端进程启动（轻量调度器），无需单独进程"
 }
 
 # 停止所有服务
@@ -201,7 +192,6 @@ stop_services() {
     fi
     
     pkill -f "python manage.py runserver" 2>/dev/null
-    pkill -f "python manage.py qcluster" 2>/dev/null
     pkill -f "python3 -m http.server" 2>/dev/null
 
     stop_port_processes 8000 "后端服务"

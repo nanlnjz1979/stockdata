@@ -29,7 +29,6 @@ INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
     'stocks',
-    'django_q',
 ]
 
 MIDDLEWARE = [
@@ -93,17 +92,10 @@ USE_TZ = False
 STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-Q_CLUSTER = {
-    'name': 'stockdata',
-    'workers': 2,
-    'recycle': 500,
-    'timeout': 600,
-    'retry': 700,  # 修复：retry值必须大于timeout值
-    'queue_limit': 50,
-    'bulk': 10,
-    'catch_up': False,  # 修改为True，允许错过的任务执行
-    'orm': 'default',
-}
+# 定时任务由 stocks/scheduler_light.py 的线程调度器执行（原先用 django-q 的
+# qcluster 进程）。开关默认开启；测试环境可设 STOCKDATA_DISABLE_SCHEDULER=1
+# 避免后台线程干扰。
+DISABLE_SCHEDULER = os.getenv('STOCKDATA_DISABLE_SCHEDULER', '') in ('1', 'true', 'yes')
 
 LOGGING = {
     'version': 1,

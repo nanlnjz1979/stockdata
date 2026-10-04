@@ -1,8 +1,6 @@
 from datetime import datetime, timedelta
 from typing import Optional
 
-from django_q.tasks import schedule
-from django_q.models import Schedule
 from django.utils import timezone
 
 from pathlib import Path
@@ -33,36 +31,39 @@ def _compute_next_run_for_daily(hhmmss: str) -> datetime:
     return today_run + timedelta(days=1)
 
 
-def _parse_schedule_time(val) -> tuple[datetime, int, int]:
+def _parse_schedule_time(val) -> tuple[datetime, str, int]:
     """
     解析 schedule_time，返回 (next_run, schedule_type, repeats)
-    - 若为每日固定时间（'1970-01-01 HH:MM:SS' 或 'HH:MM[:SS]'），则使用 DAILY、repeats=-1
-    - 若为具体 datetime（一次性），则使用 ONCE、repeats=1
+
+    schedule_type 使用轻量调度器的取值（'daily' / 'once'），不再用 django-q 的
+    单字符常量。
+
+    - 每日固定时间（'1970-01-01 HH:MM:SS' 或 'HH:MM[:SS]'）-> daily, repeats=-1
+    - 具体 datetime（一次性）-> once, repeats=1
     """
-    from django_q.models import Schedule as S
     if val is None:
-        return (timezone.now() + timedelta(minutes=1), S.ONCE, 1)
+        return (timezone.now() + timedelta(minutes=1), "once", 1)
     # datetime
     if hasattr(val, 'strftime'):
         dt = timezone.make_aware(val) if timezone.is_naive(val) else val
         # 如果是 1970-01-01，视为每日固定时间
         if dt.date() == datetime(1970, 1, 1).date():
             hhmmss = dt.strftime('%H:%M:%S')
-            return (_compute_next_run_for_daily(hhmmss), S.DAILY, -1)
-        return (dt, S.ONCE, 1)
-    
+            return (_compute_next_run_for_daily(hhmmss), "daily", -1)
+        return (dt, "once", 1)
+
     s = str(val).strip()
     # 1970-01-01 HH:MM:SS 视为每日固定时间
     if s.startswith('1970-01-01 '):
         hhmmss = s.split(' ')[1]
-        return (_compute_next_run_for_daily(hhmmss), S.DAILY, -1)
+        return (_compute_next_run_for_daily(hhmmss), "daily", -1)
     # HH:MM 或 HH:MM:SS
     if ':' in s and len(s) in (5, 8):
         if len(s) == 5:
             s = s + ':00'
-        return (_compute_next_run_for_daily(s), S.DAILY, -1)
+        return (_compute_next_run_for_daily(s), "daily", -1)
     # 兜底：立即执行一次
-    return (timezone.now() + timedelta(minutes=1), S.ONCE, 1)
+    return (timezone.now() + timedelta(minutes=1), "once", 1)
 
 # 集中存放所有任务对象，便于后续扩展与维护
 from stocks.tasks.incremental_update import IncrementalUpdateTask
@@ -128,90 +129,69 @@ def run_config_job(config_id) -> bool:
 
 
 def build_schedules_from_global_config() -> int:
-    """读取 MongoDB 的 schedule_configs 并在 django-q 中生成/更新定时任务。返回生成/更新的数量。"""
+    """读取 MongoDB 的 schedule_configs，注册到轻量调度器。返回处理的数量。
+
+    原先注册到 django-q；改为写入 ScheduledJob 表，由 stocks/scheduler_light.py
+    的调度线程执行。已停用的配置会被标记 enabled=False 而非删除，便于排查。
+    """
+    from stocks.scheduler_light import register_job
+
     mongo_conn = None
-    Schedule.objects.all().delete()
     try:
-        # 使用MongoDB连接初始化GlobalConfig
         from db import get_mongo_conn, put_mongo_conn
         mongo_conn = get_mongo_conn()
         gc = GlobalConfig(mongo_conn)
         cfgs = getattr(gc, '_schedule_configs', {}) or {}
         count = 0
         disabled_count = 0
+        seen_names = set()
         for cfg_id, cfg in cfgs.items():
             enabled = cfg.get('enabled') in (1, '1', True, 'true', 't', 'yes', 'y')
+            name = f"CFG_{cfg_id}"
+            seen_names.add(name)
             if not enabled:
                 disabled_count += 1
-                # 若存在同名计划，禁用或删除
                 try:
-                    sch = Schedule.objects.filter(name=f"CFG_{cfg_id}").first()
-                    if sch:
-                        sch.delete()
+                    from stocks.models import ScheduledJob
+                    ScheduledJob.objects.filter(name=name).update(enabled=False)
                 except Exception:
-                    pass
+                    logger.exception("[调度器] 停用计划失败 name=%s", name)
                 continue
+
             schedule_time = cfg.get('schedule_time')
             next_run, schedule_type, repeats = _parse_schedule_time(schedule_time)
-            # 创建或更新计划
-            name = f"CFG_{cfg_id}"
-            existing = Schedule.objects.filter(name=name).first()
-            if existing:
-                existing.func = 'stocks.tasks.scheduler.run_config_job'
-                existing.args = str([cfg_id])
-                existing.next_run = next_run
-                existing.schedule_type = schedule_type
-                existing.repeats = repeats
-                try:
-                    existing.save()
-                    logger.debug("[调度器] 已更新 schedule name=%s id=%s", existing.name, existing.id)
-                except Exception as e:
-                    logger.exception("[调度器] 更新 schedule 失败 name=%s error=%s", existing.name, e)
-            else:
-                # 保存schedule函数的返回结果
-                try:
-                    schedule_result = schedule('stocks.tasks.scheduler.run_config_job', cfg_id,
-                             name=name,
-                             schedule_type=schedule_type,
-                             next_run=next_run,
-                             repeats=repeats)
-                    logger.debug("[调度器] 已创建 schedule name=%s result=%s", name, schedule_result)
-                except Exception as e:
-                    logger.exception("[调度器] 创建 schedule 失败 name=%s error=%s", name, e)
+            try:
+                register_job(
+                    name=name,
+                    func="stocks.tasks.scheduler.run_config_job",
+                    schedule_type=schedule_type,
+                    next_run=next_run,
+                    repeats=repeats,
+                    args=[cfg_id],
+                    enabled=True,
+                )
+                logger.debug("[调度器] 已注册计划 name=%s", name)
+            except Exception:
+                logger.exception("[调度器] 注册计划失败 name=%s", name)
             count += 1
-        from django_q.models import Schedule as S
+
+        # 交易日历每日同步
         calendar_name = "TRADING_CALENDAR_SYNC"
-        calendar_schedule = Schedule.objects.filter(name=calendar_name).first()
-        calendar_next_run = _compute_next_run_for_daily("06:00:00")
-        if calendar_schedule:
-            calendar_schedule.func = "stocks.tasks.trading_calendar.sync_trading_calendar_job"
-            calendar_schedule.args = ""
-            calendar_schedule.next_run = calendar_next_run
-            calendar_schedule.schedule_type = S.DAILY
-            calendar_schedule.repeats = -1
-            calendar_schedule.save()
-        else:
-            schedule(
-                "stocks.tasks.trading_calendar.sync_trading_calendar_job",
+        seen_names.add(calendar_name)
+        try:
+            register_job(
                 name=calendar_name,
-                schedule_type=S.DAILY,
-                next_run=calendar_next_run,
+                func="stocks.tasks.trading_calendar.sync_trading_calendar_job",
+                schedule_type="daily",
+                next_run=_compute_next_run_for_daily("06:00:00"),
                 repeats=-1,
+                enabled=True,
             )
-        count += 1
-        schedule_count = Schedule.objects.count()
-        logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d active_schedules=%d", count, disabled_count, schedule_count)
-        for sch in Schedule.objects.all():
-            logger.debug(
-                "[调度器] schedule name=%s func=%s args=%s schedule_type=%s next_run=%s repeats=%s",
-                sch.name,
-                sch.func,
-                sch.args,
-                sch.schedule_type,
-                sch.next_run,
-                sch.repeats,
-            )
-        # run_config_job("STOCK_Update") #此语句测试用，正常情况下由定时任务来触发
+            count += 1
+        except Exception:
+            logger.exception("[调度器] 注册交易日历同步失败")
+
+        logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d", count, disabled_count)
         return count
     finally:
         try:

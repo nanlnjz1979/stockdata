@@ -6,6 +6,5 @@ daphne==4.0.0            # 预留：ASGI服务器（配合channels）
 django-cors-headers==4.3.1
 akshare>=1.11.0
 pandas>=2.0.0
-django-q==1.3.9
 urllib3==1.26.15
 clickhouse-driver>=0.2.7

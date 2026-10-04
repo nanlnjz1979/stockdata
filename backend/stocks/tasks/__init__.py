@@ -10,28 +10,15 @@ from .scheduler import run_config_job
 
 logger = logging.getLogger(__name__)
 
-# 导入任务监控模块
-try:
-    from .task_monitor import (
-        get_all_tasks,
-        get_all_schedules,
-        get_task_statistics,
-        get_recent_tasks
-    )
-    
-    __all__ = [
-        "BaseTask", 
-        "DownloadDailyTask", 
-        "QtasksOrm", 
-        "DTBInstTradingTrackerTask", 
-        "IncrementalUpdateTask",
-        "IndexDownloadTask",
-        "IndexUpdateTask",
-        'get_all_tasks',
-        'get_all_schedules',
-        'get_task_statistics',
-        'get_recent_tasks',
-        'run_config_job',
-    ]
-except Exception as e:
-    logger.exception("导入任务监控模块失败: %s", e)
+# 任务监控函数原先在 task_monitor.py，与 views/taskview.py 是完全重复的实现；
+# 已删除 task_monitor.py，统一以 views/taskview.py 为准（它才是路由实际调用的）。
+__all__ = [
+    "BaseTask",
+    "DownloadDailyTask",
+    "QtasksOrm",
+    "DTBInstTradingTrackerTask",
+    "IncrementalUpdateTask",
+    "IndexDownloadTask",
+    "IndexUpdateTask",
+    'run_config_job',
+]

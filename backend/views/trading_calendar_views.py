@@ -1,12 +1,12 @@
 import logging
 
-from django_q.models import Task
-from django_q.tasks import async_task
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from db.db_pool import get_conn, put_conn
+from stocks.models import TaskRun
+from stocks.scheduler_light import has_active_run, trigger_now
 from stocks.trading_calendar import (
     calendar_error_message,
     get_calendar_snapshot_info,
@@ -15,6 +15,7 @@ from stocks.trading_calendar import (
 
 logger = logging.getLogger(__name__)
 SYNC_FUNCTION = "stocks.tasks.trading_calendar.sync_trading_calendar_job"
+SYNC_TASK_NAME = "手动同步交易日历"
 
 
 class TradingCalendarView(APIView):
@@ -33,7 +34,9 @@ class TradingCalendarView(APIView):
                 put_conn(conn)
 
         task_id = request.query_params.get("task_id")
-        tasks = Task.objects.filter(func=SYNC_FUNCTION)
+        # serialize_calendar_task 依赖 stopped/started/success/id/result 属性，
+        # TaskRun 与 django-q 的 Task 同名同义，可直接复用其序列化逻辑
+        tasks = TaskRun.objects.filter(func=SYNC_FUNCTION)
         task = tasks.filter(id=task_id).first() if task_id else tasks.order_by("-id").first()
         task_status = serialize_calendar_task(task)
         if task_id and task_status is None:
@@ -52,7 +55,7 @@ class TradingCalendarView(APIView):
         })
 
     def post(self, request):
-        active = Task.objects.filter(
+        active = TaskRun.objects.filter(
             func=SYNC_FUNCTION,
             stopped__isnull=True,
         ).order_by("-id").first()
@@ -63,18 +66,16 @@ class TradingCalendarView(APIView):
                 "message": "交易日历同步任务已在运行或排队",
             }, status=status.HTTP_202_ACCEPTED)
 
-        task_id = async_task(
-            SYNC_FUNCTION,
-            task_name="手动同步交易日历",
-            save=True,
-        )
-        if not task_id:
+        try:
+            run = trigger_now(SYNC_TASK_NAME, SYNC_FUNCTION)
+        except Exception as exc:
+            logger.exception("提交交易日历同步任务失败")
             return Response({
                 "success": False,
-                "message": "同步任务未能进入队列",
+                "message": f"同步任务未能提交: {exc}",
             }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response({
             "success": True,
-            "task_id": str(task_id),
+            "task_id": str(run.id),
             "message": "交易日历同步任务已排队",
         }, status=status.HTTP_202_ACCEPTED)

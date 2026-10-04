@@ -12,7 +12,7 @@ class TradingCalendarApiTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = TradingCalendarView.as_view()
 
-    @patch("views.trading_calendar_views.Task.objects.filter")
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
     @patch("views.trading_calendar_views.get_calendar_snapshot_info")
     @patch("views.trading_calendar_views.put_conn")
     @patch("views.trading_calendar_views.get_conn")
@@ -32,24 +32,24 @@ class TradingCalendarApiTests(SimpleTestCase):
         self.assertIsNone(response.data["task"])
         put_conn.assert_called_once()
 
-    @patch("views.trading_calendar_views.async_task", return_value="task-123")
-    @patch("views.trading_calendar_views.Task.objects.filter")
-    def test_sync_request_queues_a_persisted_task(self, task_filter, async_task):
+    @patch("views.trading_calendar_views.trigger_now")
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
+    def test_sync_request_queues_a_persisted_task(self, task_filter, trigger_now):
         query = MagicMock()
         query.order_by.return_value.first.return_value = None
         task_filter.return_value = query
+        trigger_now.return_value = SimpleNamespace(id=123)
 
         response = self.view(self.factory.post("/api/stocks/trading-calendar"))
 
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.data["task_id"], "task-123")
-        async_task.assert_called_once_with(
+        self.assertEqual(response.data["task_id"], "123")
+        trigger_now.assert_called_once_with(
+            "手动同步交易日历",
             "stocks.tasks.trading_calendar.sync_trading_calendar_job",
-            task_name="手动同步交易日历",
-            save=True,
         )
 
-    @patch("views.trading_calendar_views.Task.objects.filter")
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
     def test_sync_request_reuses_an_existing_active_task(self, task_filter):
         active = SimpleNamespace(
             id="task-active",
@@ -67,3 +67,16 @@ class TradingCalendarApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.data["task"]["id"], "task-active")
         self.assertEqual(response.data["task"]["status"], "queued")
+
+    @patch("views.trading_calendar_views.trigger_now")
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
+    def test_sync_failure_returns_503(self, task_filter, trigger_now):
+        query = MagicMock()
+        query.order_by.return_value.first.return_value = None
+        task_filter.return_value = query
+        trigger_now.side_effect = RuntimeError("调度器不可用")
+
+        response = self.view(self.factory.post("/api/stocks/trading-calendar"))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.data["success"])
