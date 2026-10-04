@@ -1,7 +1,31 @@
 """数据库连接池模块"""
 
+import os
+import sys
+
+
+def _ensure_project_root_on_path():
+    """把 backend 目录与项目根加入 sys.path。
+
+    项目内多处使用 `from backend.xxx import ...` 这种带 backend 前缀的绝对
+    导入，需要项目根（stockdata/）在 sys.path 上，否则 `import backend` 会失败。
+
+    原先这段逻辑在 db/import_utils.py 的 add_project_paths()，但该模块除被此处
+    重新导出外无人调用，故内联。**必须在导入 db_pool 之前执行**——db_pool 自身
+    就有 `from backend.global_config.file_config import FileConfig`，晚于导入
+    调用则无效（原实现即存在此顺序问题，直接 `import db.db_pool` 会失败）。
+    """
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    project_root = os.path.dirname(backend_dir)
+    for path in (backend_dir, project_root):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+
+
+_ensure_project_root_on_path()
+
 # 从db_pool导入核心函数以便直接从db包访问
-from .db_pool import (
+from .db_pool import (  # noqa: E402  (需先完成路径设置)
     get_pool,
     get_conn,
     put_conn,
@@ -18,17 +42,6 @@ from .mongodb_pool import (
     close_mongo_pool,
     get_mongo_pool_stats,
     MongoDBConnectionPool
-)
-
-# 从import_utils导入辅助函数
-from .import_utils import (
-    add_project_paths,
-    import_with_fallback,
-    get_db_pool_functions,
-    check_pool_availability,
-    safe_get_conn,
-    safe_put_conn,
-    test_pool_import
 )
 
 # Redis连接池已移除
@@ -50,20 +63,4 @@ __all__ = [
     'close_mongo_pool',
     'get_mongo_pool_stats',
     'MongoDBConnectionPool',
-    # import_utils functions
-    'add_project_paths',
-    'import_with_fallback',
-    'get_db_pool_functions',
-    'check_pool_availability',
-    'safe_get_conn',
-    'safe_put_conn',
-    'test_pool_import',
-    # Redis连接池已移除
 ]
-
-# 初始化时添加项目路径
-try:
-    add_project_paths()
-except Exception:
-    # 静默失败，允许其他模块继续工作
-    pass
