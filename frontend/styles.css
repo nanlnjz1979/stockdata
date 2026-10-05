@@ -18,8 +18,6 @@
   --panel-adjust: #f9f7ff;
   --panel-financial: #f0fff4;
   --panel-index: #fff0f5;
-  --warn-bg: #fff7e6;
-  --warn-border: #faad14;
 }
 
 /* 暗色主题 */
@@ -40,8 +38,6 @@
   --panel-adjust: rgba(156, 39, 176, 0.10);
   --panel-financial: rgba(76, 175, 80, 0.10);
   --panel-index: rgba(233, 30, 99, 0.10);
-  --warn-bg: rgba(250, 173, 20, 0.12);
-  --warn-border: rgba(250, 173, 20, 0.5);
 }
 
 /* 日志列表样式 */
@@ -1298,10 +1294,3 @@ small.muted { color: var(--muted); }
 .restore-panel[data-source="adjustFactor"] { background-color: var(--panel-adjust); }
 .restore-panel[data-source="financial"] { background-color: var(--panel-financial); }
 .restore-panel[data-source="indexComponents"] { background-color: var(--panel-index); }
-
-.restore-warning {
-  background-color: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  padding: 12px;
-  margin: 12px 0 16px;
-}
