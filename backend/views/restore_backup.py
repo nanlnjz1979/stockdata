@@ -955,215 +955,191 @@ class RestoreStockAllData(APIView):
             }, status=500)
 
 
-class MergeStockData(APIView):
+class _MergeCodeListBase(APIView):
+    """合并「主目录 / 追加目录」下的代码文件列表，取追加目录的代码集合。
+
+    原先 MergeStockData 与 SwMergeData 各自复制了一份近 80 行、逐字相同的
+    实现（仅「股票代码 / 申万指数代码」的措辞与响应文案不同）。现共用本基类，
+    子类只需声明如何从文件名识别代码、以及响应文案。
+
+    注意：响应里同时保留 `stock_codes` 与 `formatted_stock_codes` 等字段，
+    两个接口的调用方（前端）依赖这些既有键名，故不做重命名。
+    """
+
+    # 响应字段名沿用历史值，两个接口都返回 stock_codes
+    response_code_key = "stock_codes"
+
+    # 是否输出 main_dir_file_count 等明细计数。
+    # MergeStockData 原本不返回这些字段，SwMergeData 返回——为保持两个接口的
+    # 响应与重构前逐字一致，用开关区分，而不是统一加字段。
+    include_detail_counts = False
+
+    def is_valid_code(self, code: str) -> bool:
+        """从文件名（去扩展名）判断是否为有效代码。默认接受任意非空名称。"""
+        return bool(code)
+
+    # ---- 子类用于拼接日志与响应文案的钩子 ----
+    def read_error_label(self) -> str:
+        return "代码"
+
+    def success_message(self, count: int) -> str:
+        return f"成功获取两个目录的代码列表，共{count}个代码"
+
+    def failure_log(self) -> str:
+        return "合并代码时发生异常"
+
+    def post(self, request):
+        try:
+            data = json.loads(request.body)
+            main_path = data.get('main_path')
+            append_path = data.get('append_path')
+
+            if not main_path or not append_path:
+                return JsonResponse({
+                    'success': False,
+                    'message': '缺少必要的路径参数'
+                }, status=400)
+
+            base_dir = getattr(settings, 'BASE_DIR', os.getcwd())
+            allowed_base = join_path(base_dir, 'data')
+
+            logger.info(f"[路径验证] base_dir: {base_dir}, allowed_base: {allowed_base}")
+
+            try:
+                main_full_path = _normalize_and_validate_path(main_path, allowed_base)
+                append_full_path = _normalize_and_validate_path(append_path, allowed_base)
+            except ValueError as e:
+                return JsonResponse({
+                    'success': False,
+                    'message': str(e)
+                }, status=400)
+
+            def read_codes(dir_path):
+                codes = []
+                try:
+                    for filename in os.listdir(dir_path):
+                        code = os.path.splitext(filename)[0]
+                        if self.is_valid_code(code):
+                            codes.append(code)
+                except Exception as e:
+                    logger.error(f"读取目录 {dir_path} 时发生错误: {str(e)}")
+                    raise ValueError(f"读取目录失败: {str(e)}")
+
+                return sorted(codes)
+
+            main_codes = read_codes(main_full_path)
+            append_codes = read_codes(append_full_path)
+
+            # 历史行为：以追加目录的代码为准（主目录仅用于计数展示）
+            merged_codes = append_codes
+
+            logger.info(
+                f"{self.read_error_label()}列表：追加目录({len(append_codes)}个)"
+            )
+
+            payload = {
+                'success': True,
+                'message': self.success_message(len(merged_codes)),
+                self.response_code_key: merged_codes,
+                'main_path_count': len(main_codes),
+                'append_path_count': len(append_codes),
+                'total_count': len(merged_codes),
+                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            if self.include_detail_counts:
+                payload.update({
+                    'main_dir_file_count': len(main_codes),
+                    'append_dir_file_count': len(append_codes),
+                    'merged_file_count': len(merged_codes),
+                    'formatted_stock_codes': ','.join(merged_codes),
+                })
+            return JsonResponse(payload)
+
+        except json.JSONDecodeError:
+            return JsonResponse({
+                'success': False,
+                'message': '无效的JSON请求体'
+            }, status=400)
+        except ValueError as e:
+            logger.error(f"参数验证错误: {str(e)}")
+            return JsonResponse({
+                'success': False,
+                'message': str(e)
+            }, status=400)
+        except Exception as e:
+            logger.exception(self.failure_log())
+            return JsonResponse({
+                'success': False,
+                'message': f'处理失败: {str(e)}'
+            }, status=500)
+
+
+def _normalize_and_validate_path(path, allowed_base):
+    """把用户传入的相对路径规范化为 allowed_base 下的真实目录路径。
+
+    以 data/ 开头的前缀会被去掉（避免与 allowed_base 重复拼接），随后经
+    safe_join 校验不得越出 allowed_base，最后要求目录真实存在。
+    """
+    logger.info(f"[路径验证] 输入路径: {path}")
+    normalized_input = normalize_path(path)
+    logger.info(f"[路径验证] 规范化后路径: {normalized_input}")
+
+    if normalized_input.startswith('data/'):
+        normalized_input = normalized_input[len('data/'):]
+        logger.info(f"[路径验证] 去掉 data/ 前缀后: {normalized_input}")
+
+    full_path = safe_join(allowed_base, normalized_input)
+    logger.info(f"[路径验证] 安全验证后路径: {full_path}")
+
+    if not os.path.exists(full_path) or not os.path.isdir(full_path):
+        logger.error(f"[路径验证] 路径不存在或不是目录: {full_path}")
+        raise ValueError(f'无效的路径: {path} (完整路径: {full_path})')
+
+    logger.info(f"[路径验证] 路径验证成功: {full_path}")
+    return full_path
+
+
+class MergeStockData(_MergeCodeListBase):
     """
     合并两个目录下的股票代码文件列表
     URL: /api/restore/merge
     方法: POST
     请求体: {"main_path": "data/daily", "append_path": "data/daily_append"}
     """
-    def post(self, request):
-        try:
-            data = json.loads(request.body)
-            main_path = data.get('main_path')
-            append_path = data.get('append_path')
-            
-            if not main_path or not append_path:
-                return JsonResponse({
-                    'success': False,
-                    'message': '缺少必要的路径参数'
-                }, status=400)
-            
-            base_dir = getattr(settings, 'BASE_DIR', os.getcwd())
-            allowed_base = join_path(base_dir, 'data')
-            
-            logger.info(f"[路径验证] base_dir: {base_dir}, allowed_base: {allowed_base}")
-            
-            def normalize_and_validate_path(path):
-                logger.info(f"[路径验证] 输入路径: {path}")
-                normalized_input = normalize_path(path)
-                logger.info(f"[路径验证] 规范化后路径: {normalized_input}")
-                
-                # 如果路径以 'data/' 开头，去掉这个前缀，避免重复
-                if normalized_input.startswith('data/'):
-                    normalized_input = normalized_input[len('data/'):]
-                    logger.info(f"[路径验证] 去掉 data/ 前缀后: {normalized_input}")
-                
-                # 直接在 allowed_base 基础上连接路径
-                # 这样无论输入是 data/daily 还是 daily 都可以正确处理
-                full_path = safe_join(allowed_base, normalized_input)
-                logger.info(f"[路径验证] 安全验证后路径: {full_path}")
-                
-                if not os.path.exists(full_path) or not os.path.isdir(full_path):
-                    logger.error(f"[路径验证] 路径不存在或不是目录: {full_path}")
-                    raise ValueError(f'无效的路径: {path} (完整路径: {full_path})')
-                
-                logger.info(f"[路径验证] 路径验证成功: {full_path}")
-                return full_path
-            
-            try:
-                main_full_path = normalize_and_validate_path(main_path)
-                append_full_path = normalize_and_validate_path(append_path)
-            except ValueError as e:
-                return JsonResponse({
-                    'success': False,
-                    'message': str(e)
-                }, status=400)
-            
-            def get_stock_codes_from_dir(dir_path):
-                stock_codes = []
-                try:
-                    for filename in os.listdir(dir_path):
-                        code = os.path.splitext(filename)[0]
-                        if code.isdigit() and len(code) == 6:
-                            stock_codes.append(code)
-                except Exception as e:
-                    logger.error(f"读取目录 {dir_path} 时发生错误: {str(e)}")
-                    raise ValueError(f"读取目录失败: {str(e)}")
-                
-                return sorted(stock_codes)
-            
-            main_stock_codes = get_stock_codes_from_dir(main_full_path)
-            append_stock_codes = get_stock_codes_from_dir(append_full_path)
-            
-            all_stock_codes = append_stock_codes
-            
-            logger.info(f"使用追加目录的股票代码：追加目录共有({len(all_stock_codes)}个)股票代码")
-            
-            return JsonResponse({
-                'success': True,
-                'message': f'成功获取两个目录的股票代码交集，共{len(all_stock_codes)}个股票代码',
-                'stock_codes': all_stock_codes,
-                'main_path_count': len(main_stock_codes),
-                'append_path_count': len(append_stock_codes),
-                'total_count': len(all_stock_codes),
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            })
-            
-        except json.JSONDecodeError:
-            return JsonResponse({
-                'success': False,
-                'message': '无效的JSON请求体'
-            }, status=400)
-        except ValueError as e:
-            logger.error(f"参数验证错误: {str(e)}")
-            return JsonResponse({
-                'success': False,
-                'message': str(e)
-            }, status=400)
-        except Exception as e:
-            logger.exception("合并股票代码时发生异常")
-            return JsonResponse({
-                'success': False,
-                'message': f'处理失败: {str(e)}'
-            }, status=500)
+
+    def is_valid_code(self, code: str) -> bool:
+        # 股票代码为 6 位数字；指数代码无此约束
+        return code.isdigit() and len(code) == 6
+
+    def read_error_label(self) -> str:
+        return "股票代码"
+
+    def success_message(self, count: int) -> str:
+        return f'成功获取两个目录的股票代码交集，共{count}个股票代码'
+
+    def failure_log(self) -> str:
+        return "合并股票代码时发生异常"
 
 
-class SwMergeData(APIView):
+class SwMergeData(_MergeCodeListBase):
     """
     获取两个目录下申万指数代码的交集
     URL: /api/restore/sw_merge
     方法: POST
     请求体: {"main_path": "data/sw_index", "append_path": "data/sw_index_append"}
     """
-    def post(self, request):
-        try:
-            data = json.loads(request.body)
-            main_path = data.get('main_path')
-            append_path = data.get('append_path')
-            
-            if not main_path or not append_path:
-                return JsonResponse({
-                    'success': False,
-                    'message': '缺少必要的路径参数'
-                }, status=400)
-            
-            base_dir = getattr(settings, 'BASE_DIR', os.getcwd())
-            allowed_base = join_path(base_dir, 'data')
-            
-            logger.info(f"[路径验证] base_dir: {base_dir}, allowed_base: {allowed_base}")
-            
-            def normalize_and_validate_path(path):
-                logger.info(f"[路径验证] 输入路径: {path}")
-                normalized_input = normalize_path(path)
-                logger.info(f"[路径验证] 规范化后路径: {normalized_input}")
-                
-                # 如果路径以 'data/' 开头，去掉这个前缀，避免重复
-                if normalized_input.startswith('data/'):
-                    normalized_input = normalized_input[len('data/'):]
-                    logger.info(f"[路径验证] 去掉 data/ 前缀后: {normalized_input}")
-                
-                # 直接在 allowed_base 基础上连接路径
-                # 这样无论输入是 data/daily 还是 daily 都可以正确处理
-                full_path = safe_join(allowed_base, normalized_input)
-                logger.info(f"[路径验证] 安全验证后路径: {full_path}")
-                
-                if not os.path.exists(full_path) or not os.path.isdir(full_path):
-                    logger.error(f"[路径验证] 路径不存在或不是目录: {full_path}")
-                    raise ValueError(f'无效的路径: {path} (完整路径: {full_path})')
-                
-                logger.info(f"[路径验证] 路径验证成功: {full_path}")
-                return full_path
-            
-            try:
-                main_full_path = normalize_and_validate_path(main_path)
-                append_full_path = normalize_and_validate_path(append_path)
-            except ValueError as e:
-                return JsonResponse({
-                    'success': False,
-                    'message': str(e)
-                }, status=400)
-            
-            def get_sw_codes_from_dir(dir_path):
-                sw_codes = []
-                try:
-                    for filename in os.listdir(dir_path):
-                        code = os.path.splitext(filename)[0]
-                        sw_codes.append(code)
-                except Exception as e:
-                    logger.error(f"读取目录 {dir_path} 时发生错误: {str(e)}")
-                    raise ValueError(f"读取目录失败: {str(e)}")
-                
-                return sorted(sw_codes)
-            
-            main_sw_codes = get_sw_codes_from_dir(main_full_path)
-            append_sw_codes = get_sw_codes_from_dir(append_full_path)
-            
-            all_sw_codes = append_sw_codes
-            
-            logger.info(f"获取申万指数代码列表：追加目录({len(append_sw_codes)}个)")
-            
-            return JsonResponse({
-                'success': True,
-                'message': f'成功获取追加目录的申万指数代码列表，共{len(all_sw_codes)}个指数代码',
-                'stock_codes': all_sw_codes,
-                'main_path_count': len(main_sw_codes),
-                'append_path_count': len(append_sw_codes),
-                'total_count': len(all_sw_codes),
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'main_dir_file_count': len(main_sw_codes),
-                'append_dir_file_count': len(append_sw_codes),
-                'merged_file_count': len(all_sw_codes),
-                'formatted_stock_codes': ','.join(all_sw_codes)
-            })
-            
-        except json.JSONDecodeError:
-            return JsonResponse({
-                'success': False,
-                'message': '无效的JSON请求体'
-            }, status=400)
-        except ValueError as e:
-            logger.error(f"参数验证错误: {str(e)}")
-            return JsonResponse({
-                'success': False,
-                'message': str(e)
-            }, status=400)
-        except Exception as e:
-            logger.exception("合并申万指数代码时发生异常")
-            return JsonResponse({
-                'success': False,
-                'message': f'处理失败: {str(e)}'
-            }, status=500)
+
+    include_detail_counts = True
+
+    def read_error_label(self) -> str:
+        return "申万指数代码"
+
+    def success_message(self, count: int) -> str:
+        return f'成功获取追加目录的申万指数代码列表，共{count}个指数代码'
+
+    def failure_log(self) -> str:
+        return "合并申万指数代码时发生异常"
+
 
 
 # 合并单个股票数据API - 类视图实现
