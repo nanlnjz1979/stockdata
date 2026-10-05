@@ -158,8 +158,10 @@ class TaskListView(APIView):
             
             # 获取所有符合条件的任务
             all_tasks = []
-            for status in status_list:
-                status_value = str(status).strip()
+            # 注意：循环变量不能叫 status，否则整个函数作用域内 status 会被当作
+            # 局部变量，导致上面/下面 `status=status.HTTP_4xx` 抛 UnboundLocalError。
+            for status_value in status_list:
+                status_value = str(status_value).strip()
                 if not status_value:
                     continue
                 task_count = orm.count_tasks(status=status_value)

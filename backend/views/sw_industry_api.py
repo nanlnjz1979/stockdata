@@ -5,8 +5,6 @@ import logging
 import pandas as pd
 from datetime import datetime
 import os
-import psycopg2
-from psycopg2 import OperationalError
 from db.db_pool import get_conn, put_conn
 from global_config.data_fetch import get_sw_industry_first_info, get_sw_industry_second_info, get_sw_industry_third_info, DataFetchError
 
@@ -252,12 +250,6 @@ class SWIndustryDataAPI(APIView):
                 "success": False,
                 "message": f"数据抓取失败: {str(e)}"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except OperationalError as e:
-            logger.error(f"QuestDB连接失败: {str(e)}")
-            return Response({
-                "success": False,
-                "message": f"数据库连接失败: {str(e)}"
-            }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as e:
             logger.error(f"抓取申万行业数据时发生错误: {str(e)}")
             import traceback
@@ -387,12 +379,6 @@ class SWIndustryClassificationAPI(APIView):
                 "data": result
             }, status=status.HTTP_200_OK)
             
-        except OperationalError as e:
-            logger.error(f"数据库连接失败: {str(e)}")
-            return Response({
-                "success": False,
-                "message": f"数据库连接失败: {str(e)}"
-            }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as e:
             logger.error(f"查询申万行业分类数据时发生错误: {str(e)}")
             import traceback
@@ -503,12 +489,6 @@ class SWThirdLevelIndustryCodesAPI(APIView):
                     "data": None
                 }, status=status.HTTP_400_BAD_REQUEST)
            
-        except OperationalError as e:
-            logger.error(f"数据库连接失败: {str(e)}")
-            return Response({
-                "success": False,
-                "message": f"数据库连接失败: {str(e)}"
-            }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as e:
             logger.error(f"查询或保存行业数据时发生错误: {str(e)}")
             import traceback
@@ -643,12 +623,6 @@ class SWIndustryStocksSyncAPI(APIView):
                 }
             }, status=status.HTTP_200_OK)
 
-        except OperationalError as e:
-            logger.error(f"数据库连接失败: {str(e)}")
-            return Response({
-                "success": False,
-                "message": f"数据库连接失败: {str(e)}"
-            }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as e:
             logger.error(f"同步申万三级股票分类时发生错误: {str(e)}")
             import traceback
