@@ -865,7 +865,14 @@
         <button class="tab" data-target="task-monitor"><i class="ri-task-line"></i><span>任务状态</span></button>
         <button class="tab" data-target="tasks"><i class="ri-calendar-check-line"></i><span>计划任务</span></button>
         <button class="tab" data-target="config"><i class="ri-settings-3-line"></i><span>参数配置</span></button>
-        <button class="tab" data-target="database"><i class="ri-save-3-line"></i><span>备份恢复</span></button>
+        <div class="nav-group-title"><i class="ri-save-3-line"></i><span>备份恢复</span></div>
+        <div class="nav-group">
+          <button class="tab sub" data-target="backup"><i class="ri-archive-line"></i><span>数据库备份</span></button>
+          <button class="tab sub" data-target="restore"><i class="ri-arrow-go-back-line"></i><span>数据库恢复</span></button>
+          <button class="tab sub" data-target="stock-sync"><i class="ri-refresh-line"></i><span>股票数据同步</span></button>
+          <button class="tab sub" data-target="trading-calendar"><i class="ri-calendar-check-line"></i><span>交易日历</span></button>
+          <button class="tab sub" data-target="sw-sync"><i class="ri-line-chart-line"></i><span>申万数据同步</span></button>
+        </div>
         <button class="tab" data-target="sw_data"><i class="ri-line-chart-line"></i><span>申万数据</span></button>
       </nav>
     </aside>
@@ -1706,19 +1713,9 @@
             <small class="muted">提示：时间可填"16:30"或"1970-01-01 16:30:00"，保存时自动规范化。</small>
           </div>
         </section>
-        <!-- 备份恢复 -->
-        <section id="database" class="section">
+        <!-- 备份恢复：5 个功能各成一个 section，由侧栏导航切换 -->
+        <section id="backup" class="section">
           <div class="card">
-            <div class="tabs">
-              <button class="tab-btn active" data-tab="backup">数据库备份</button>
-              <button class="tab-btn" data-tab="restore">数据库恢复</button>
-              <button class="tab-btn" data-tab="stock-sync">股票数据同步</button>
-              <button class="tab-btn" data-tab="trading-calendar">交易日历</button>
-              <button class="tab-btn" data-tab="sw-sync">申万数据同步</button>
-            </div>
-            
-            <!-- 数据库备份 -->
-            <div class="tab-content active" id="backup">
               <div class="status">数据库备份管理</div>
               <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
                 <button id="backupBtn" class="btn"><i class="ri-save-line" style="margin-right: 6px;"></i>执行备份</button>
@@ -1732,10 +1729,11 @@
                   <!-- 备份记录将动态显示 -->
                 </tbody>
               </table>
-            </div>
-            
-            <!-- 数据库恢复 -->
-            <div class="tab-content" id="restore">
+          </div>
+        </section>
+
+        <section id="restore" class="section">
+          <div class="card">
               <div class="status">按「选数据源 → 选方式 → 执行」三步操作。一次只显示一个数据源，避免误点。</div>
 
               <!-- 数据源选择：默认只显示一个区块，其余隐藏（见 .restore-panel） -->
@@ -2071,9 +2069,11 @@
                   }
                 </style>
             </div>
-            </div>
-            <!-- 股票数据同步 -->
-            <div class="tab-content" id="stock-sync">
+          </div>
+        </section>
+
+        <section id="stock-sync" class="section">
+          <div class="card">
               <div class="status">股票数据同步状态</div>
               <!-- 新增外层容器 -->
               <div style="margin-top: 16px;">
@@ -2098,9 +2098,11 @@
                   <div id="stockSyncProgressText" style="margin-top: 8px; font-size: 14px;">同步中...</div>
                 </div>
               </div>
-            </div>
+          </div>
+        </section>
 
-            <div class="tab-content" id="trading-calendar">
+        <section id="trading-calendar" class="section">
+          <div class="card">
               <div class="calendar-toolbar">
                 <div>
                   <h3>中国 A 股交易日历</h3>
@@ -2125,10 +2127,11 @@
                 <div><dt>同步任务</dt><dd id="calendarTaskState">-</dd></div>
               </dl>
               <p id="calendarError" class="calendar-error" role="alert" hidden></p>
-            </div>
-            
-            <!-- 申万数据同步 -->
-            <div class="tab-content" id="sw-sync">
+          </div>
+        </section>
+
+        <section id="sw-sync" class="section">
+          <div class="card">
               <div class="status">申万数据同步状态</div>
               
               <div style="margin-top: 20px; padding: 20px; background: #fafafa; border-radius: 8px; border: 1px solid #e8e8e8;">
@@ -2151,9 +2154,9 @@
                   <div id="swSyncProgressText" style="margin-top: 8px; font-size: 14px;">同步中...</div>
                 </div>
               </div>
-            </div>
           </div>
         </section>
+
 
         <!-- 申万数据 -->
         <section id="sw_data" class="section">

@@ -1526,12 +1526,11 @@
 // 标签导航与标题更新
 (function initTabs(){
   const tabs = qsa('.sidebar .tab');
+  const titleMap = { query: '查询', analysis: '分析', profile: '个人中心', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'stock-sync': '股票数据同步', 'trading-calendar': '交易日历', 'sw-sync': '申万数据同步' };
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
-    const titleMap = { query: '查询', analysis: '分析', profile: '个人中心', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据' };
-    const title = titleMap[target] || '模块';
-    qs('#pageTitle').textContent = title;
+    qs('#pageTitle').textContent = titleMap[target] || '模块';
   }
   tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.target)));
   showTab('query');

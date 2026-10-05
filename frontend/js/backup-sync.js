@@ -1,28 +1,9 @@
 (function initDatabaseBackup() {
   console.log('初始化数据库备份恢复功能');
-  
-  // 选项卡切换逻辑
-  const dbTabs = document.querySelectorAll('#database .tab-btn');
-  dbTabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-      const tabId = tab.getAttribute('data-tab');
-      
-      // 移除所有选项卡和内容的active类
-      dbTabs.forEach(t => t.classList.remove('active'));
-      document.querySelectorAll('#database .tab-content').forEach(content => {
-        content.classList.remove('active');
-      });
-      
-      // 添加当前选项卡和内容的active类
-      tab.classList.add('active');
-      const contentEl = document.getElementById(tabId);
-      if (contentEl) {
-        contentEl.classList.add('active');
-        console.log(`切换到选项卡: ${tabId}`);
-      }
-    });
-  });
-  
+
+  // 页内标签条已移除：数据库备份/恢复/股票同步/交易日历/申万同步现在是五个独立的
+  // section，由侧栏导航（data-target）切换，见 market-data.js 的 initTabs。
+
   // 执行备份功能
   const backupBtn = qs('#backupBtn');
   const backupStatus = qs('#backupStatus');
@@ -1224,11 +1205,11 @@
     }
   }
   
-  // 监听侧边栏切换到数据库备份恢复标签
-  const dbTab = document.querySelector('.sidebar .tab[data-target="database"]');
+  // 侧栏切换到数据库备份恢复分组时（无额外初始化动作，保留日志便于排查）
+  const dbTab = document.querySelector('.sidebar .tab[data-target="backup"]');
   if (dbTab) {
     dbTab.addEventListener('click', () => {
-      console.log('切换到数据库备份恢复标签');
+      console.log('切换到数据库备份标签');
     });
   }
 
