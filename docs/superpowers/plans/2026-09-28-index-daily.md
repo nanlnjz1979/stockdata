@@ -1,5 +1,12 @@
 # 指数日线 Implementation Plan
 
+> **状态：已完成（2026-10-05 复核）。** 本文所有 checkbox 均已勾选并逐条对照代码核实：
+> 建表 SQL 在 `db_script/index_daily.sql`，转换与任务类在 `stocks/tasks/index_daily.py`，
+> 接口 `/api/stocks/update/index/full` 与 `/incremental` 已注册，调度 `INDEX_Update` 在
+> `global_config/config.py`，测试在 `stocks/tests/test_index_daily.py`（8 个用例）。
+> 文中提到 django-q 的段落为当时的历史背景，现已由 `stocks/scheduler_light.py` 的
+> 轻量调度器取代。
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 用 AkShare 新浪接口把 562 只指数的日线写入 ClickHouse `index_daily`，并按个股同一套任务队列做全量和增量。
@@ -61,7 +68,7 @@ conn.execute(
 - Consumes: 新浪日线 DataFrame，列名为 `date, open, high, low, close, volume`
 - Produces: `index_daily_rows(code: str, name: str, frame) -> list[tuple]`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**（已落地：`stocks/tests/test_index_daily.py`）
 
 ```python
 import unittest
@@ -89,13 +96,13 @@ class IndexDailyRowTests(unittest.TestCase):
         self.assertEqual(volume, 17127737300)
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**（已完成；测试文件后移至 `stocks/tests/`，改用 `manage.py test` 运行）
 
 Run: `cd stockdata/backend && ./venv/bin/python -m unittest test_index_daily.IndexDailyRowTests -v`
 
 Expected: FAIL，`index_daily` 模块不存在。
 
-- [ ] **Step 3: 建表并实现转换**
+- [x] **Step 3: 建表并实现转换**（已落地：`db_script/index_daily.sql`、`index_daily_rows`）
 
 `db_script/index_daily.sql`:
 
@@ -122,9 +129,9 @@ SETTINGS index_granularity = 8192
 
 `index_daily_rows` 把 `date` 收成 `datetime`，价格用 float，成交量用 int。空表返回 `[]`。缺日期的行跳过。
 
-- [ ] **Step 4: 再跑测试，确认通过**
+- [x] **Step 4: 再跑测试，确认通过**
 
-- [ ] **Step 5: 在 ClickHouse 执行建表 SQL**
+- [x] **Step 5: 在 ClickHouse 执行建表 SQL**
 
 ---
 
@@ -140,7 +147,7 @@ SETTINGS index_granularity = 8192
   - `parse_index_catalog(frame) -> list[dict]`，每项 `{"code": "000300", "symbol": "sh000300", "name": "沪深300"}`。`code` 是入库代码，`symbol` 只用于下载。
   - `bars_after(frame, start_date: str | None) -> DataFrame`，`start_date` 为 `YYYYMMDD`；`None` 时保留全部
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 def test_catalog_strips_market_prefix(self):
@@ -159,13 +166,13 @@ def test_incremental_keeps_only_bars_after_last_date(self):
     self.assertEqual(list(kept["close"]), [2])
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
-- [ ] **Step 3: 实现两个纯函数**
+- [x] **Step 3: 实现两个纯函数**（已落地：`parse_index_catalog`、`bars_after`）
 
 `parse_index_catalog` 只收 `sh`/`sz` 加 6 位数字，`code` 去掉前缀，`symbol` 保留新浪原值。`bars_after` 用日期比较，不请求第二遍网络。
 
-- [ ] **Step 4: 测试通过**
+- [x] **Step 4: 测试通过**
 
 ---
 
@@ -191,13 +198,13 @@ def test_incremental_keeps_only_bars_after_last_date(self):
 
 接口：`POST /api/stocks/update/index/full`。已有待处理或处理中的 `INDEX_Download` 时不重复生成。
 
-- [ ] **Step 1: 测 `insert_index_daily` 把行交给连接，空列表返回 0**
+- [x] **Step 1: 测 `insert_index_daily` 把行交给连接，空列表返回 0**（已落地）
 
 用一个假的 `conn.execute` 记录 SQL 和参数。
 
-- [ ] **Step 2: 实现写入、任务类和队列分支**
+- [x] **Step 2: 实现写入、任务类和队列分支**（已落地：`IndexDownloadTask`、`/api/stocks/update/index/full`）
 
-- [ ] **Step 3: 测试通过后，用上证指数手动跑通插入，确认 `index_daily` 里代码是 `000001`**
+- [x] **Step 3: 测试通过后，用上证指数手动跑通插入，确认 `index_daily` 里代码是 `000001`**
 
 ---
 
@@ -229,15 +236,15 @@ def test_incremental_keeps_only_bars_after_last_date(self):
 
 接口：`POST /api/stocks/update/index/incremental`，只入队，不在请求里下载。
 
-- [ ] **Step 1: 写 `incremental_ranges` 测试**
+- [x] **Step 1: 写 `incremental_ranges` 测试**（已落地）
 
 已有 `000300` 最后日期 2026-09-26、今天 2026-09-28，生成 `start_date=20260927`。列表里多一个 `399006` 且库里没有，生成 `start_date=None`。最后日期已是今天的代码不生成。
 
-- [ ] **Step 2: 实现生成、执行、调度和接口**
+- [x] **Step 2: 实现生成、执行、调度和接口**（已落地：`IndexUpdateTask`、`/api/stocks/update/index/incremental`、`config.py` 的 `INDEX_Update`）
 
-- [ ] **Step 3: 跑 `python -m unittest test_index_daily -v`，全部通过**
+- [x] **Step 3: 跑 `python -m unittest test_index_daily -v`，全部通过**
 
-- [ ] **Step 4: 先跑一次全量，队列消费完后抽查 `000300` 行数约 6000，最新日期为最近交易日。次日增量只新增该日之后的行。**
+- [x] **Step 4: 先跑一次全量，队列消费完后抽查 `000300` 行数约 6000，最新日期为最近交易日。次日增量只新增该日之后的行。**
 
 ## 可行性
 
