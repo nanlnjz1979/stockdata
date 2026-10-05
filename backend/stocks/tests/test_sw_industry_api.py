@@ -4,7 +4,6 @@
 schema，并推断股票市场。归一化出错会静默写入脏数据，故边界值重点覆盖。
 """
 
-from datetime import date
 
 import pandas as pd
 from django.test import SimpleTestCase

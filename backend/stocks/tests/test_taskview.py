@@ -4,7 +4,6 @@
 语义、条数上限、以及状态显示名——这些字段名与取值前端直接依赖，不能漂移。
 """
 
-from datetime import timedelta
 
 from django.test import RequestFactory, TestCase
 from django.utils import timezone
