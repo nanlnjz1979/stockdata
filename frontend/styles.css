@@ -12,12 +12,22 @@
   --inset: rgba(255, 255, 255, 0.55);
   --overlay: rgba(255, 255, 255, 0.6);
   --overlay-text: #333;
+  /* 浅蓝底：给代码 chip / 标签用。暗色主题另赋值，避免浅蓝底配浅色字不可读 */
+  --primary-light: rgba(22, 119, 255, 0.12);
+  /* 代码 chip：浅蓝底上要保证正文级对比度（--primary 在白底够用，
+     但在浅蓝底只有 3.6:1），故单独取更深的蓝 */
+  --chip-fg: #0b5ed7;
   /* 恢复面板按数据源着色；硬编码浅色会让夜间模式的浅色文字不可读 */
   --panel-stock: #f8f9fa;
   --panel-sw: #f0f7ff;
   --panel-adjust: #f9f7ff;
   --panel-financial: #f0fff4;
   --panel-index: #fff0f5;
+  /* 严重度徽标：浅底 + 深字，暗色主题另赋值，避免浅底浅字不可读 */
+  --warn-bg: rgba(255, 193, 7, 0.16);
+  --warn-fg: #8a6100;
+  --danger-bg: rgba(220, 53, 69, 0.14);
+  --danger-fg: #b02a37;
 }
 
 /* 暗色主题 */
@@ -38,6 +48,13 @@
   --panel-adjust: rgba(156, 39, 176, 0.10);
   --panel-financial: rgba(76, 175, 80, 0.10);
   --panel-index: rgba(233, 30, 99, 0.10);
+  --primary-light: rgba(98, 160, 255, 0.18);
+  --chip-fg: #9dc1ff;
+  /* 严重度徽标：暗色下用半透明深底 + 亮字 */
+  --warn-bg: rgba(255, 193, 7, 0.18);
+  --warn-fg: #ffd166;
+  --danger-bg: rgba(220, 53, 69, 0.20);
+  --danger-fg: #ff8a95;
 }
 
 /* 日志列表样式 */
@@ -122,7 +139,7 @@
 .code-tag {
     display: inline-block;
     background-color: var(--primary-light);
-    color: var(--primary);
+    color: var(--chip-fg);
     padding: 2px 8px;
     border-radius: 12px;
     font-size: 11px;
@@ -292,22 +309,6 @@ label:hover {
   .calendar-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.db-status-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 12px;
-}
-.db-status-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid rgba(22, 119, 255, 0.16);
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(22, 119, 255, 0.1), rgba(83, 193, 222, 0.08));
-}
 .db-status-label {
   color: var(--muted);
   font-size: 12px;
@@ -357,10 +358,6 @@ label:hover {
   font-size: 16px;
 }
 @media (max-width: 720px) {
-  .db-status-main {
-    align-items: flex-start;
-    flex-direction: column;
-  }
   .db-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -425,7 +422,7 @@ label:hover {
   padding: 4px 8px;
   border-radius: 999px;
   background: rgba(22, 119, 255, 0.10);
-  color: var(--primary);
+  color: var(--chip-fg);
   font-size: 12px;
   font-weight: 600;
   border: 1px solid rgba(22, 119, 255, 0.18);
@@ -463,6 +460,19 @@ label:hover {
   transition: transform 0.18s ease, background-color 0.18s ease, opacity 0.18s ease;
 }
 
+/* 未启动时的方块区：收起为一条占位提示，不占大块空白 */
+.queue-blocks.queue-blocks-empty {
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  padding: 10px 12px;
+  background: var(--inset);
+}
+.queue-blocks-empty-text {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .queue-block.pending {
   background: #d7dce5;
   opacity: 0.85;
@@ -476,10 +486,6 @@ label:hover {
 
 .queue-block.done {
   background: #16a34a;
-}
-
-.queue-block.hidden {
-  opacity: 0;
 }
 
 .queue-legend {
@@ -496,6 +502,91 @@ label:hover {
   align-items: center;
   gap: 6px;
 }
+
+/* 页面级「状态刷新」工具栏：控制整页状态轮询 */
+.refresh-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+.refresh-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--text);
+}
+.refresh-bar-label i { color: var(--primary); font-size: 18px; }
+.refresh-bar-modes { display: inline-flex; align-items: center; gap: 16px; }
+.refresh-bar-interval,
+.refresh-bar-manual { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.refresh-bar-interval .input { width: auto; padding: 6px 8px; }
+.refresh-bar-manual { margin-left: auto; }
+.refresh-bar-manual .btn { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 640px) {
+  .refresh-bar-manual { margin-left: 0; }
+}
+
+/* 分区小标题：把「独立更新任务」等分组与上方隔开 */
+.section-subhead {
+  margin: 24px 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  color: var(--muted);
+}
+
+/* 三列网格（独立更新任务区）；窄屏回落到两列 / 单列 */
+.grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .grid-3 { grid-template-columns: 1fr; } }
+
+/* 顶部数据库连接条：紧凑单行，指标横向排布 */
+.db-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.db-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.db-strip .db-status-label { margin-bottom: 0; }
+.db-strip .db-status-value { font-size: 18px; }
+.db-metrics-inline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1;
+  min-width: 320px;
+  max-width: 720px;
+}
+@media (max-width: 720px) {
+  .db-metrics-inline { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
+}
+
+/* 数据更新页：窄屏时两列网格回落到单列，避免卡片被压窄 */
+@media (max-width: 900px) {
+  #update .grid { grid-template-columns: 1fr; }
+}
+
+/* 卡片内按钮行：统一间距，避免各卡内联 style 不一致 */
+.task-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.card-head .btn { padding: 7px 12px; font-size: 13px; }
 
 /* 选项卡样式 */
 .tabs {
@@ -709,6 +800,14 @@ small.muted { color: var(--muted); }
   padding: 20px;
   overflow-y: auto;
   max-height: 70vh;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
 }
 
 /* 状态标签样式 */
@@ -1294,3 +1393,139 @@ small.muted { color: var(--muted); }
 .restore-panel[data-source="adjustFactor"] { background-color: var(--panel-adjust); }
 .restore-panel[data-source="financial"] { background-color: var(--panel-financial); }
 .restore-panel[data-source="indexComponents"] { background-color: var(--panel-index); }
+
+/* 数据巡检面板（服务端批量巡检） */
+.scan-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.scan-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.scan-actions .input { width: auto; padding: 6px 8px; }
+.scan-sev {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+/* 严重度徽标走主题变量：浅底浅字在暗色模式会不可读 */
+.scan-sev-warning {
+  background: var(--warn-bg, rgba(255, 193, 7, 0.16));
+  color: var(--warn-fg, #8a6100);
+}
+.scan-sev-failed {
+  background: var(--danger-bg, rgba(220, 53, 69, 0.16));
+  color: var(--danger-fg, #b02a37);
+}
+
+.stock-analysis-nav {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin: -20px -20px 20px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.stock-analysis-nav-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 10px 14px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.stock-analysis-nav-btn:hover,
+.stock-analysis-nav-btn.active { color: var(--primary); }
+.stock-analysis-nav-btn.active { border-bottom-color: var(--primary); font-weight: 600; }
+.stock-analysis-nav-btn:focus-visible,
+.stock-analysis-icon-btn:focus-visible,
+.stock-industry-row:focus-visible,
+.stock-constituent-row:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.stock-analysis-panel { display: none; min-width: 0; }
+.stock-analysis-panel.active { display: block; }
+.stock-analysis-panel[hidden] { display: none !important; }
+.stock-analysis-heading,
+.stock-analysis-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stock-analysis-heading { margin-bottom: 14px; }
+.stock-analysis-heading h3,
+.stock-analysis-section-head h4 { margin: 0; color: var(--text); }
+.stock-analysis-heading h3 { font-size: 19px; }
+.stock-analysis-heading p { margin: 5px 0 0; }
+.stock-analysis-section-head { margin: 20px 0 10px; }
+.stock-analysis-icon-btn { width: 44px; height: 44px; min-width: 44px; padding: 0; }
+.stock-analysis-icon-btn i { font-size: 17px; }
+.stock-analysis-state { min-height: 20px; color: var(--muted); font-size: 13px; }
+.stock-analysis-state.is-error { color: var(--danger-fg, #b02a37); }
+.stock-analysis-state.is-empty { padding: 18px 0; }
+.stock-analysis-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-block: 1px solid var(--border);
+}
+.stock-analysis-metric { min-width: 0; padding: 14px 16px; border-right: 1px solid var(--border); }
+.stock-analysis-metric:first-child { padding-left: 0; }
+.stock-analysis-metric:last-child { border-right: 0; }
+.stock-analysis-metric-label { display: block; color: var(--muted); font-size: 12px; }
+.stock-analysis-metric-value { display: block; margin-top: 6px; color: var(--text); font-size: 21px; font-variant-numeric: tabular-nums; }
+.stock-analysis-metric-detail { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.stock-market-up { color: #d9473f !important; }
+.stock-market-down { color: #16885d !important; }
+.stock-index-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 20px; }
+.stock-index-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 42px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.stock-index-name { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.stock-index-meta { flex: 0 0 auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stock-industry-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr); gap: 24px; }
+.stock-industry-list,
+.stock-constituent-list { min-width: 0; border-top: 1px solid var(--border); }
+.stock-industry-row,
+.stock-constituent-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 40px; padding: 8px 4px; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--border); text-align: left; }
+button.stock-industry-row,
+button.stock-constituent-row { cursor: pointer; font: inherit; }
+button.stock-industry-row:hover,
+button.stock-industry-row[aria-pressed="true"],
+button.stock-constituent-row:hover { background: var(--inset); }
+.stock-industry-rank { width: 28px; flex: 0 0 28px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stock-industry-name,
+.stock-constituent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stock-industry-count,
+.stock-constituent-code { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stock-industry-change { min-width: 76px; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.stock-constituents { min-width: 0; }
+.stock-constituent-row { justify-content: flex-start; }
+.stock-detail-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stock-detail-form label,
+.stock-financial-head label { color: var(--muted); font-size: 13px; }
+.stock-detail-form .input { width: 112px; }
+.stock-detail-form button { display: inline-flex; align-items: center; gap: 6px; }
+.stock-analysis-chart { width: 100%; height: 360px; min-width: 0; }
+.stock-analysis-chart-short { height: 260px; }
+.stock-financial-head { justify-content: flex-start; }
+.stock-financial-head select { width: min(220px, 55vw); }
+@media (max-width: 760px) {
+  .stock-analysis-nav { margin: -16px -15px 16px -16px; padding-inline: 12px; }
+  .stock-analysis-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stock-analysis-metric { border-bottom: 1px solid var(--border); }
+  .stock-analysis-metric:nth-child(2n) { border-right: 0; }
+  .stock-analysis-metric:nth-last-child(-n + 1) { border-bottom: 0; }
+  .stock-analysis-metric:first-child { padding-left: 16px; }
+  .stock-industry-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .stock-analysis-heading { align-items: flex-start; }
+  .stock-detail-form { justify-content: flex-start; }
+  .stock-analysis-chart { height: 300px; }
+  .stock-analysis-chart-short { height: 240px; }
+}
