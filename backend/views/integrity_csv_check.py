@@ -4,13 +4,9 @@
 本视图读 CSV 文件做四项检查：准确性、逻辑性、格式、停牌日。
 """
 
-import os
-import re
 import logging
-from datetime import datetime, timedelta
 
 import pandas as pd
-from django.conf import settings
 from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
