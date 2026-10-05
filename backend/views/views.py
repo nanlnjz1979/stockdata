@@ -1,40 +1,13 @@
-from rest_framework import viewsets, status
-from rest_framework.views import APIView
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from django.conf import settings
-from django.utils import timezone
 from rest_framework import status
-import os
-from pathlib import Path
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.utils import timezone
 import logging
 
-from stocks.models import StockBasic, StockFinance
-from stocks.serializers import StockBasicSerializer, StockFinanceSerializer
-
-
-class StockBasicViewSet(viewsets.ModelViewSet):
-    queryset = StockBasic.objects.all()
-    serializer_class = StockBasicSerializer
-
-    @action(detail=False, methods=['get'])
-    def search(self, request):
-        q = request.query_params.get('q', '')
-        qs = StockBasic.objects.filter(stock_name__icontains=q) | StockBasic.objects.filter(stock_code__icontains=q)
-        return Response(StockBasicSerializer(qs[:50], many=True).data)
-
-
-class StockFinanceViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = StockFinance.objects.all()
-    serializer_class = StockFinanceSerializer
-
-    @action(detail=False, methods=['get'])
-    def by_code(self, request):
-        code = request.query_params.get('code')
-        if not code:
-            return Response({'detail': 'code required'}, status=status.HTTP_400_BAD_REQUEST)
-        qs = StockFinance.objects.filter(stock__stock_code=code).order_by('-report_date')
-        return Response(StockFinanceSerializer(qs, many=True).data)
+# StockBasic / StockFinance 的 ViewSet 与 serializer 已移除（2026-10-05）：
+# 这两个模型对应 SQLite 表，而真实行情数据在 ClickHouse，表始终为空；
+# 全仓无任何调用方（前端与 QWeSDK 均未引用 stocks/basic、stocks/finance）。
+# 保留会让人误以为有可用的股票基础数据接口。
 
 
 # 占位：按时间范围查询历史K线（后续接入TimescaleDB）

@@ -1,25 +1,4 @@
 from django.db import models
-from django.contrib.auth.models import User
-
-
-class StockBasic(models.Model):
-    stock_code = models.CharField(max_length=10, primary_key=True)
-    stock_name = models.CharField(max_length=50)
-    company_name = models.CharField(max_length=100, blank=True)
-    market = models.CharField(max_length=10)
-    listing_date = models.DateField(null=True, blank=True)
-
-    def __str__(self):
-        return f"{self.stock_code} {self.stock_name}"
-
-
-class StockFinance(models.Model):
-    stock = models.ForeignKey(StockBasic, on_delete=models.CASCADE)
-    report_date = models.DateField()
-    revenue = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
-    net_profit = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
-    pe = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
-    pb = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
 
 
 # 已删除（2026-10-04）：StockDaily、StockUpdateStatus、Task
@@ -31,11 +10,15 @@ class StockFinance(models.Model):
 #   - StockUpdateStatus  无任何调用方
 #   - Task        无人导入；任务监控实际用的是 django_q.models.Task
 #
-# 三张 SQLite 表均为 0 行，确认从未被写入。删除模型不影响 migrations 已建的
-# 表结构（表仍在库中，只是不再由 ORM 管理）。
+# 已删除（2026-10-05）：StockBasic、StockFinance
 #
-# 保留 StockBasic / StockFinance：其 ViewSet 已注册路由，可能有外部调用方
-# （见 stocks/urls.py 中「用来给 qweshare 的接口调用」的说明）。
+# 同样对应 SQLite 表，真实行情/基础数据在 ClickHouse。此前保留是因为 ViewSet
+# 注册过路由，担心有外部调用方；核查后确认全仓（含前端与 QWeSDK）无任何地方
+# 访问 stocks/basic、stocks/finance，两表始终为空，遂连同 ViewSet、Serializer
+# 一并移除。股票基础信息现在由 global_config.stock_info.StockInfo 提供。
+#
+# 上述 SQLite 表均为 0 行，确认从未被写入。删除模型不影响 migrations 已建的
+# 表结构（表仍在库中，只是不再由 ORM 管理）。
 
 
 class TaskRun(models.Model):

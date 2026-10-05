@@ -1,6 +1,5 @@
-from django.urls import path, include
-from rest_framework.routers import DefaultRouter
-from views.views import StockBasicViewSet, StockFinanceViewSet, DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView, QueueUpdateStartView
+from django.urls import path
+from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView, QueueUpdateStartView
 from views.task_list_view import TaskListView
 from views.sw_industry_api import SWIndustryDataAPI, SWIndustryClassificationAPI, SWThirdLevelIndustryCodesAPI, SWIndustryStocksSyncAPI
 from views.integrity_views import DataIntegrityCheckView, FullIntegrityCheckView, CSVStdCheck, StockFormatStandardizationView
@@ -21,12 +20,9 @@ from views.dataset_manifest_views import (
     DatasetVersionDetailView,
     DatasetVersionListView,
 )
-router = DefaultRouter()
-router.register(r'stocks/basic', StockBasicViewSet, basename='stocks-basic')
-router.register(r'stocks/finance', StockFinanceViewSet, basename='stocks-finance')
-# UserFollow路由已移除
+# DefaultRouter 已移除：原注册的 stocks/basic、stocks/finance 随 StockBasic /
+# StockFinance 模型一并删除，路由器已无任何注册项。
 urlpatterns = [
-    path('', include(router.urls)),
     # 实时行情API已移除
     path('stocks/status', DataStatusView.as_view()),
     path('stocks/update/status', UpdateStatusView.as_view()),
