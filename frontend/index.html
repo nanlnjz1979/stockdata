@@ -2052,11 +2052,31 @@
 
   <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
   <script>
-    // 确保DOM完全加载后再执行app.js
+    // app.js 已按功能拆分为 js/ 下的多个经典脚本（非 ES module，以保证
+    // core.js 里的 API_BASE / qs / toast 等仍以全局共享）。
+    // 必须严格按此顺序加载：core 提供公共工具，其余模块依赖它。
     document.addEventListener('DOMContentLoaded', function() {
-      var script = document.createElement('script');
-      script.src = 'app.js?v=trading-calendar-20261003';
-      document.body.appendChild(script);
+      var files = [
+        'js/core.js',
+        'js/market-data.js',
+        'js/status-update.js',
+        'js/tasks-config.js',
+        'js/backup-sync.js'
+      ];
+      var v = 'split-20261005';
+      files.reduce(function(chain, src) {
+        return chain.then(function() {
+          return new Promise(function(resolve, reject) {
+            var el = document.createElement('script');
+            el.src = src + '?v=' + v;
+            el.onload = resolve;
+            el.onerror = reject;
+            document.body.appendChild(el);
+          });
+        });
+      }, Promise.resolve()).catch(function(err) {
+        console.error('脚本加载失败', err);
+      });
     });
   </script>
 </body>
