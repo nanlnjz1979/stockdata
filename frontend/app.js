@@ -4520,6 +4520,10 @@ const API_BASE = 'http://127.0.0.1:8000';
     }
   }
 
+  // 暴露到全局：initHeatmap 的「生成增量更新任务」需要调用它刷新进度。
+  // 原先只在本 IIFE 内定义，导致那边的 typeof 守卫恒为 false，进度不刷新。
+  window.pollProgress = pollProgress;
+
   async function pollProgress(){
     try {
       const res = await fetch(`${API_BASE}/api/stocks/update/status`);
@@ -6593,6 +6597,9 @@ function deleteBackup(backupId) {
 
 // 股票数据同步功能实现
 (function initStockSyncButton() {
+    // 暴露到全局：文件末尾的 DOMContentLoaded 通过 window.initStockSyncButton 再次
+    // 初始化该按钮。原先未暴露，该守卫恒为 false，重复初始化从未发生。
+    window.initStockSyncButton = initStockSyncButton;
     console.log('[股票同步] 初始化股票数据同步按钮...');
     const startBtn = document.getElementById('startStockSyncBtn');
     console.log('[股票同步] 按钮元素:', startBtn);
