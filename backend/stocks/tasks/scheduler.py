@@ -130,13 +130,11 @@ def build_schedules_from_global_config() -> int:
         mongo_conn = get_mongo_conn()
         gc = GlobalConfig(mongo_conn)
         cfgs = getattr(gc, '_schedule_configs', {}) or {}
-        count = 0
+        count = 0          # 实际注册（启用）的计划数
         disabled_count = 0
-        seen_names = set()
         for cfg_id, cfg in cfgs.items():
             enabled = cfg.get('enabled') in (1, '1', True, 'true', 't', 'yes', 'y')
             name = f"CFG_{cfg_id}"
-            seen_names.add(name)
             if not enabled:
                 disabled_count += 1
                 try:
@@ -159,13 +157,12 @@ def build_schedules_from_global_config() -> int:
                     enabled=True,
                 )
                 logger.debug("[调度器] 已注册计划 name=%s", name)
+                count += 1
             except Exception:
                 logger.exception("[调度器] 注册计划失败 name=%s", name)
-            count += 1
 
         # 交易日历每日同步
         calendar_name = "TRADING_CALENDAR_SYNC"
-        seen_names.add(calendar_name)
         try:
             register_job(
                 name=calendar_name,
@@ -182,7 +179,6 @@ def build_schedules_from_global_config() -> int:
         # 数据集 Manifest 自动发布。排在日历同步之后，确保日历已更新；
         # 已有同版本时任务自身会跳过，因此重复注册无副作用。
         publish_name = "DATASET_AUTO_PUBLISH"
-        seen_names.add(publish_name)
         try:
             register_job(
                 name=publish_name,

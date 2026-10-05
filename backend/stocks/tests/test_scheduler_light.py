@@ -6,12 +6,15 @@
 """
 
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 from django.utils import timezone
 
 from stocks import scheduler_light
 from stocks.models import ScheduledJob, TaskRun
+from stocks.tasks.scheduler import build_schedules_from_global_config
 
 
 class TaskRunStatusTests(TestCase):
@@ -201,3 +204,47 @@ class LifecycleTests(TestCase):
         self.assertTrue(scheduler_light.start_scheduler())
         # 二次启动不应创建第二个线程
         self.assertFalse(scheduler_light.start_scheduler())
+
+
+class BuildSchedulesTests(TestCase):
+    """从 MongoDB 计划配置构建 ScheduledJob。
+
+    重点：内置的两个每日任务（交易日历同步、Manifest 自动发布）必须被注册，
+    且它们的注册不应受 MongoDB 配置数量影响——否则「自动发布」会静默缺席。
+    """
+
+    BUILTIN = {"TRADING_CALENDAR_SYNC", "DATASET_AUTO_PUBLISH"}
+
+    def _run(self, cfgs):
+        gc = SimpleNamespace(_schedule_configs=cfgs)
+        conn = MagicMock()
+        with patch("stocks.tasks.scheduler.GlobalConfig", return_value=gc), \
+             patch("db.get_mongo_conn", return_value=conn), \
+             patch("db.put_mongo_conn"):
+            return build_schedules_from_global_config()
+
+    def test_builtin_jobs_registered_with_no_configs(self):
+        self._run({})
+        names = set(ScheduledJob.objects.values_list("name", flat=True))
+        self.assertTrue(self.BUILTIN <= names, f"缺少内置任务: {self.BUILTIN - names}")
+
+    def test_returns_only_enabled_registered_count(self):
+        # 停用的配置不计入返回值，且未注册过的配置不会凭空建行
+        count = self._run({
+            "a": {"enabled": 1, "schedule_time": "09:30:00"},
+            "b": {"enabled": 0, "schedule_time": "10:00:00"},
+        })
+        self.assertEqual(count, 3)          # 1 个启用配置 + 2 个内置任务
+        self.assertTrue(ScheduledJob.objects.filter(name="CFG_a").exists())
+        self.assertFalse(ScheduledJob.objects.filter(name="CFG_b").exists())
+
+    def test_failed_registration_is_not_counted(self):
+        # register_job 在函数内导入，故 patch 其真实来源
+        with patch("stocks.scheduler_light.register_job", side_effect=RuntimeError("db down")):
+            count = self._run({"a": {"enabled": 1, "schedule_time": "09:30:00"}})
+        self.assertEqual(count, 0)
+
+    def test_disabled_config_marks_existing_job_disabled(self):
+        ScheduledJob.objects.create(name="CFG_a", func="f", enabled=True)
+        self._run({"a": {"enabled": 0, "schedule_time": "09:30:00"}})
+        self.assertFalse(ScheduledJob.objects.get(name="CFG_a").enabled)

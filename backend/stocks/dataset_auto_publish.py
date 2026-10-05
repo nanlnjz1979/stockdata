@@ -163,19 +163,7 @@ def auto_publish_job():
         return f"failed: {exc}"
     return f"{result['status']}: {result.get('version') or result.get('reason')}"
 
-
-def register_auto_publish_job(hour: str = "07:00:00"):
-    """注册每日自动发布任务。
-
-    排在交易日历同步（06:00）之后，确保日历已更新。
-    """
-    from stocks.scheduler_light import compute_next_run_for_daily, register_job
-
-    return register_job(
-        name="DATASET_AUTO_PUBLISH",
-        func="stocks.dataset_auto_publish:auto_publish_job",
-        schedule_type="daily",
-        next_run=compute_next_run_for_daily(hour),
-        repeats=-1,
-        enabled=True,
-    )
+# 注：本模块只提供「如何发布」，不负责「何时发布」的注册。
+# 每日 07:00 的调度注册统一在 stocks/tasks/scheduler.py 的
+# build_schedules_from_global_config 中（与交易日历同步并列），
+# 避免两处各自注册导致名称/时间漂移。
