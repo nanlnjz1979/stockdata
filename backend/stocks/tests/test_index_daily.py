@@ -1,15 +1,14 @@
-#!/usr/bin/env python3
+"""指数日线：行映射、增量区间计算、分批写入与下载任务。
+
+用 unittest.TestCase（非 Django TestCase），因为全部通过 FakeConn 断言 SQL 与行，
+不触碰真实数据库；django.setup() 仅为支持单独运行本文件。
+"""
 import os
-import sys
 import unittest
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import pandas as pd
 
-BACKEND = Path(__file__).parent
-sys.path.insert(0, str(BACKEND))
-sys.path.insert(0, str(BACKEND.parent))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "stockserver.settings")
 
 import django

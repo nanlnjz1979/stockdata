@@ -1,12 +1,11 @@
-#!/usr/bin/env python3
-import sys
+"""复权尺度判定测试：识别被错误放大的（疑似前复权）日线。
+
+纯函数逻辑，不依赖 Django，故用 unittest.TestCase。
+"""
 import unittest
 from datetime import date
-from pathlib import Path
 
 import pandas as pd
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from stocks.price_scale import repair_ranges, repair_ranges_from_breaks, select_unadjusted_frame
 

@@ -78,17 +78,19 @@ def safe_join(base_path: str, *paths: str) -> str:
     """
     # 规范化基础路径
     base_path = normalize_path(base_path)
-    
+
     # 连接所有路径
     joined = join_path(base_path, *paths)
-    
+
     # 规范化最终路径
     joined = normalize_path(joined)
-    
-    # 确保最终路径在基础路径内
-    if not joined.startswith(base_path):
+
+    # 确保最终路径在基础路径内。
+    # 必须按路径层级比较，不能用 startswith(base_path)：否则同前缀的兄弟目录
+    # （base=/base/data 而 joined=/base/data-other）会被误判为在 base 内。
+    if joined != base_path and not joined.startswith(base_path.rstrip('/') + '/'):
         raise ValueError(f"路径访问受限: {joined} 不在 {base_path} 内")
-    
+
     return joined
 
 

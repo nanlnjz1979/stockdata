@@ -1,14 +1,14 @@
-#!/usr/bin/env python3
+"""交易日历核心逻辑测试（构建行、发布快照、状态序列化）。
+
+原先位于 backend/ 根目录，靠 sys.path 手工拼接才能导入；移入 stocks/tests/ 后
+由 Django 测试运行器负责导入，不再需要路径 hack。
+"""
 import sys
 import unittest
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from types import ModuleType
 from unittest.mock import patch
-BACKEND = Path(__file__).parent
-sys.path.insert(0, str(BACKEND))
-sys.path.insert(0, str(BACKEND.parent))
 
 from stocks.trading_calendar import (
     CalendarSyncError,
