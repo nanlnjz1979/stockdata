@@ -129,7 +129,7 @@ class ScheduleApplyView(APIView):
             
             return Response({
                 'success': True,
-                'message': f'定时任务配置已更新',
+                'message': '定时任务配置已更新',
                 'count': count
             })
         except Exception as e:

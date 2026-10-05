@@ -150,11 +150,7 @@ class DailyDataView(APIView):
             # 设置StockData的数据目录
             StockData.set_data_dir(normalize_path(csv_dir))
             
-            # 使用StockData.GetData获取数据
-            # 将YYYY-MM-DD格式转换为YYYYMMDD格式
-            start_date_str = start_date.replace('-', '')
-            end_date_str = end_date.replace('-', '')
-            
+            # 使用StockData.GetData获取数据（其入参为 YYYY-MM-DD，与请求参数一致）
             df = StockData.GetData(code=symbol, s_time=start_date, e_time=end_date, adjust=adjust)
             
             # 转换为所需的输出格式

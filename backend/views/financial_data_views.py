@@ -106,7 +106,6 @@ class FinancialDataUpdateView(APIView):
                 处理单个股票的金融数据
                 返回处理结果：(成功标志, 记录数, 错误信息)
                 """
-                global financial_update_status
                 try:
                     # 检查是否暂停，如果暂停则等待恢复
                     import time
@@ -247,7 +246,6 @@ class FinancialDataStatusView(APIView):
     """
     
     def get(self, request):
-        global financial_update_status
         try:
             # 返回真实的全局状态
             return Response({
@@ -281,7 +279,6 @@ class FinancialDataPauseView(APIView):
     """
     
     def post(self, request):
-        global financial_update_status
         try:
             # 这里模拟暂停逻辑
             financial_update_status["paused"] = True
@@ -310,7 +307,6 @@ class FinancialDataResumeView(APIView):
     """
     
     def post(self, request):
-        global financial_update_status
         try:
             # 这里模拟恢复逻辑
             financial_update_status["paused"] = False

@@ -10,7 +10,7 @@ import random
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, date as date_type
 from typing import Dict, List, Union, Any
 import pandas as pd
 from global_config.utils import make_symbol
@@ -918,9 +918,7 @@ def _get_and_process_financial_data(stock_financial_abstract_df,
     final_df = pd.DataFrame(new_data)
     
     return final_df
-    
-from datetime import datetime, date as date_type
-from typing import Union
+
 
 def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
     """

@@ -83,7 +83,7 @@ class IndexComponentsUpdateView(APIView):
             
             # 定义处理单个指数的函数
             def process_index(index_info):
-                nonlocal successful_indices, errors
+                nonlocal successful_indices
                 index_code = index_info["code"]
                 index_name = index_info["name"]
                 
@@ -213,7 +213,6 @@ class IndexComponentsStatusView(APIView):
     """
     
     def get(self, request):
-        global index_components_update_status
         try:
             # 返回真实的全局状态
             return Response({
@@ -249,7 +248,6 @@ class IndexComponentsPauseView(APIView):
     def post(self, request):
         try:
             # 这里模拟暂停逻辑
-            global index_components_update_status
             index_components_update_status["paused"] = True
             index_components_update_status["status"] = "paused"
             logger.info("暂停指数成份更新")
@@ -278,7 +276,6 @@ class IndexComponentsResumeView(APIView):
     def post(self, request):
         try:
             # 这里模拟恢复逻辑
-            global index_components_update_status
             index_components_update_status["paused"] = False
             if index_components_update_status.get("running"):
                 index_components_update_status["status"] = "running"

@@ -128,7 +128,7 @@ def _analyze_clickhouse_response(response):
         resp_text = response.text
         
         if not resp_text or resp_text.strip() == '':
-            print(f"✅ ClickHouse导入成功: 数据已成功插入")
+            print("✅ ClickHouse导入成功: 数据已成功插入")
             return True
         
         try:
@@ -142,7 +142,7 @@ def _analyze_clickhouse_response(response):
                     print(f"✅ ClickHouse导入成功: 成功插入 {rows_affected} 行数据")
                     return True
                 else:
-                    print(f"⚠️  警告: ClickHouse没有导入任何数据行")
+                    print("⚠️  警告: ClickHouse没有导入任何数据行")
                     return False
         except json.JSONDecodeError:
             pass
@@ -249,7 +249,7 @@ def import_csv_to_database(csv_file_path, table_name, schema=None, timestamp_col
             logger.info(f"CSV文件 {os.path.basename(csv_file_path)} 导入ClickHouse成功")
             return True, "导入成功", {"response_text": response.text}
         else:
-            error_message = f"导入失败: ClickHouse返回错误"
+            error_message = "导入失败: ClickHouse返回错误"
             try:
                 resp_json = json.loads(response.text)
                 if isinstance(resp_json, dict) and 'error' in resp_json:
@@ -264,21 +264,21 @@ def import_csv_to_database(csv_file_path, table_name, schema=None, timestamp_col
             
     except requests.exceptions.ConnectionError:
         error_message = "无法连接到ClickHouse服务，请检查服务是否运行"
-        logger.exception(f"调用ClickHouse导入服务时发生连接异常")
+        logger.exception("调用ClickHouse导入服务时发生连接异常")
         return False, error_message, None
     except requests.exceptions.Timeout:
         error_message = "连接ClickHouse服务超时，请检查服务响应情况"
-        logger.exception(f"调用ClickHouse导入服务时发生超时异常")
+        logger.exception("调用ClickHouse导入服务时发生超时异常")
         return False, error_message, None
     except requests.exceptions.RequestException as e:
-        logger.exception(f"调用ClickHouse导入服务时发生请求异常")
+        logger.exception("调用ClickHouse导入服务时发生请求异常")
         return False, f"导入服务调用失败: {str(e)}", None
     except FileNotFoundError:
         error_message = f"CSV文件不存在: {csv_file_path}"
-        logger.exception(f"找不到CSV文件")
+        logger.exception("找不到CSV文件")
         return False, error_message, None
     except Exception as e:
-        logger.exception(f"处理CSV文件导入时发生异常")
+        logger.exception("处理CSV文件导入时发生异常")
         return False, f"处理失败: {str(e)}", None
 
 
@@ -855,7 +855,7 @@ class RestoreStockData(APIView):
                 'message': '无效的JSON请求体'
             }, status=400)
         except Exception as e:
-            logger.exception(f"处理股票代码时发生异常")
+            logger.exception("处理股票代码时发生异常")
             return JsonResponse({
                 'success': False,
                 'message': f'处理失败: {str(e)}'

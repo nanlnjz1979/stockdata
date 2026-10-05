@@ -676,7 +676,7 @@ class CSVStdCheck(APIView):
                         if outstanding_mean > 0:
                             cv = outstanding_std / outstanding_mean  # 变异系数
                             if cv > 0.5:  # 变异系数超过50%视为异常波动
-                                issues.append(f'流通股本存在异常波动')
+                                issues.append('流通股本存在异常波动')
                                 details['流通股本变异系数'] = round(cv, 4)
                 except Exception as e:
                     issues.append(f'流通股本检查失败: {str(e)}')

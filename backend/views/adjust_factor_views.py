@@ -70,10 +70,6 @@ class AdjustFactorUpdateView(APIView):
             adjust_factor_dir = os.path.join(settings.BASE_DIR, 'data', 'adjust_factors')
             os.makedirs(adjust_factor_dir, exist_ok=True)
             
-            # 定义线程池结果
-            total_files_saved = 0
-            total_records = 0
-            
             status_lock = threading.Lock()
 
             def process_stock(code):
@@ -81,8 +77,6 @@ class AdjustFactorUpdateView(APIView):
                 处理单个股票的复权因子数据
                 返回处理结果：(成功标志, 记录数, 错误信息)
                 """
-                nonlocal total_files_saved, total_records
-                
                 try:
                     # 检查是否暂停，如果暂停则等待恢复
                     import time
@@ -243,7 +237,6 @@ class AdjustFactorPauseView(APIView):
     """
 
     def post(self, request):
-        global adjust_factor_update_status
         try:
             with adjust_factor_status_lock:
                 adjust_factor_update_status["paused"] = True
@@ -271,7 +264,6 @@ class AdjustFactorResumeView(APIView):
     """
 
     def post(self, request):
-        global adjust_factor_update_status
         try:
             with adjust_factor_status_lock:
                 adjust_factor_update_status["paused"] = False

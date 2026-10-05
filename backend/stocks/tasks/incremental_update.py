@@ -468,7 +468,7 @@ class IncrementalUpdateTask(BaseTask):
 
     @classmethod
     def taskID(cls) -> str:
-        return f"STOCK_Update"
+        return "STOCK_Update"
     def run(self, conn=None, params_str: str = None) -> bool:
         # 检查参数
         if params_str:
