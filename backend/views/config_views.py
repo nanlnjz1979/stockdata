@@ -1,8 +1,6 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from pathlib import Path
-from django.conf import settings
 
 class ScheduleConfigView(APIView):
     """参数配置：读取与保存 MongoDB 中的 schedule_configs。"""
@@ -53,7 +51,6 @@ class ScheduleConfigView(APIView):
         try:
             # 导入MongoDB连接函数
             from db import get_mongo_conn, put_mongo_conn
-            from global_config.config import GlobalConfig
         except Exception as e:
             return Response({'error': f'导入模块失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 

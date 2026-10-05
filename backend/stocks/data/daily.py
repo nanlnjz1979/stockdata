@@ -4,13 +4,12 @@ from rest_framework import status
 import os
 import re
 from datetime import datetime
-import pandas as pd
 # 导入文件配置类
 from global_config.file_config import FileConfig
 # 导入股票数据读取类
 from db.stock_data import StockData
 # 导入全局路径工具
-from stocks.utils import normalize_path, join_path, safe_join
+from stocks.utils import normalize_path, join_path
 
 class DailyDataView(APIView):
     def _get_data_from_database(self, code, start_date, end_date, adjust):

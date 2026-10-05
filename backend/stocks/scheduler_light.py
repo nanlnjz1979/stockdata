@@ -30,10 +30,8 @@ run_config_job 只是往 MongoDB 写一条待处理记录）。为一个定时�
 import json
 import logging
 import threading
-import time
 import traceback
-import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from django.db import close_old_connections
 from django.utils import timezone

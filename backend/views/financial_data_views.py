@@ -3,11 +3,10 @@ from rest_framework.response import Response
 from rest_framework import status
 import logging
 import traceback
-from datetime import datetime, timedelta
-import pandas as pd
+from datetime import datetime
 import os
 from django.conf import settings
-from global_config.data_fetch import AkshareFetcher, DataFetchError
+from global_config.data_fetch import AkshareFetcher
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +151,6 @@ class FinancialDataUpdateView(APIView):
             successful_stocks = 0
             total_processed_records = 0
             errors = []
-            import time
             # 创建线程池并处理股票
             with concurrent.futures.ThreadPoolExecutor(max_workers=thread_count) as executor:
                 # 提交所有任务，中间间隔1秒钟

@@ -1,11 +1,7 @@
 from datetime import datetime, timedelta
-from typing import Optional
 
 from django.utils import timezone
 
-from pathlib import Path
-from django.conf import settings
-import sys
 import logging
 from db.db_pool import get_conn, put_conn
 
@@ -76,7 +72,7 @@ def run_config_job(config_id) -> bool:
     import json
     try:
         # 避免循环依赖，按需导入具体任务实现
-        from stocks.tasks import DownloadDailyTask, QtasksOrm, DTBInstTradingTrackerTask
+        from stocks.tasks import QtasksOrm
         from db import get_mongo_conn, put_mongo_conn
     except Exception as e:
         logger.exception("[调度任务] 导入任务失败 config_id=%s error=%s", config_id, e)

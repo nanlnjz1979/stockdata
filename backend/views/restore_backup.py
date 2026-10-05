@@ -12,7 +12,7 @@ from django.conf import settings
 import requests
 
 # 导入全局路径处理工具
-from stocks.utils import normalize_path, join_path, safe_join, get_backup_dir
+from stocks.utils import normalize_path, join_path, safe_join
 
 # 配置日志记录器
 logger = logging.getLogger(__name__)

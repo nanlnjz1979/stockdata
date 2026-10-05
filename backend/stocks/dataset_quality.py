@@ -23,7 +23,7 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from stocks.ddl_introspection import SAFE_IDENTIFIER, DdlIntrospectionError
 

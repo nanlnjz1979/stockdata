@@ -1,14 +1,12 @@
 import json
 import logging
 import threading
-import os
 import time
-import pandas as pd
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 from global_config.utils import save_to_csv
 from global_config import norm_date
-from global_config.utils import _num, _int, make_symbol
+from global_config.utils import _num, _int
 from global_config.data_fetch import AkshareFetcher
 from global_config.file_config import FileConfig
 from .base import BaseTask

@@ -1,5 +1,6 @@
 from django.urls import path
-from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView, QueueUpdateStartView
+from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView
+from stocks.tasks.QueueUpdateTask import QueueUpdateStartView
 from views.task_list_view import TaskListView
 from views.sw_industry_api import SWIndustryDataAPI, SWIndustryClassificationAPI, SWThirdLevelIndustryCodesAPI, SWIndustryStocksSyncAPI
 from views.integrity_views import DataIntegrityCheckView, FullIntegrityCheckView, CSVStdCheck, StockFormatStandardizationView

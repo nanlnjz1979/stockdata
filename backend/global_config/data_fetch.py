@@ -11,10 +11,9 @@ import re
 import threading
 import time
 from datetime import datetime
-from typing import Dict, List,  Optional, Union, Any
+from typing import Dict, List, Union, Any
 import pandas as pd
 from global_config.utils import make_symbol
-import akshare as ak
 logger = logging.getLogger(__name__)
 _REQUESTS_TIMEOUT_PATCH_LOCK = threading.Lock()
 _SOURCE_LOG_NAMES = {
@@ -29,7 +28,6 @@ _SOURCE_FIRST_WEIGHTS = {
 
 class DataFetchError(Exception):
     """数据抓取异常类"""
-    pass
 
 
 def format_fetch_error(exc: Exception, max_length: int = 240) -> str:

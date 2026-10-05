@@ -4,7 +4,7 @@ from typing import Optional, Any
 from datetime import date, timedelta
 from typing import Optional, Union
 # 导入全局路径工具
-from stocks.utils import normalize_path, join_path, safe_join
+from stocks.utils import normalize_path, join_path
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def is_all_holiday(start: Union[str, date], end: Union[str, date]) -> bool:
         return False
 
     try:
-        from stocks.trading_calendar import CalendarSyncError, get_published_calendar
+        from stocks.trading_calendar import get_published_calendar
 
         calendar = get_published_calendar()
     except Exception as exc:

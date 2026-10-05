@@ -5,12 +5,11 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.utils import timezone
 from db import get_conn, put_conn
-from django.db import connection
 from datetime import datetime, timedelta
 from global_config.data_fetch import is_trading_day, DataFetchError
 from global_config.stock_info import StockInfo
 # 导入全局路径工具
-from stocks.utils import normalize_path, join_path, safe_join
+from stocks.utils import join_path
 class DataIntegrityCheckView(APIView):
     def get(self, request):
         """获取数据完整性的统计信息 - 从ClickHouse数据库中获取数据，使用数据库连接池"""
@@ -155,7 +154,7 @@ class DataIntegrityCheckView(APIView):
         
         if latest_date:
             # 计算与当前日期的天数差
-            from datetime import datetime, date
+            from datetime import date
             try:
                 # 尝试解析日期，处理可能的格式变化
                 latest_date_obj = latest_date.date()
@@ -427,7 +426,7 @@ class FullIntegrityCheckView(APIView):
         
         if latest_date:
             # 计算与当前日期的天数差
-            from datetime import datetime, date
+            from datetime import date
             try:
                 # 尝试解析日期，处理可能的格式变化
                 latest_date_obj = latest_date.date()

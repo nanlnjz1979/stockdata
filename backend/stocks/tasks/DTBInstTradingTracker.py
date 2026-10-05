@@ -1,7 +1,7 @@
 import logging
 import json
 from typing import Any, Dict, List, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime
 from .base import BaseTask
 from db.db_pool import get_conn, put_conn
 from global_config.utils import _num

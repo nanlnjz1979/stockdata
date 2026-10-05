@@ -15,7 +15,6 @@ from django.test import SimpleTestCase
 from stocks.dataset_manifest import DatasetSpec, build_manifest
 from stocks.dataset_publish import (
     MANIFEST_FILENAME,
-    PublishedVersion,
     PublishError,
     VersionAlreadyPublished,
     find_published,

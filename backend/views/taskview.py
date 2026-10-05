@@ -15,7 +15,6 @@ import logging
 import traceback
 from stocks.models import ScheduledJob, TaskRun
 from typing import List, Dict, Any
-from datetime import datetime
 
 
 def get_task_status_display(task: TaskRun) -> str:

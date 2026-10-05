@@ -6,7 +6,6 @@
 重点覆盖 safe_join 的路径遍历防护——它是拼接用户可控路径片段时的安全边界。
 """
 
-import os
 import unittest
 
 from django.test import SimpleTestCase, override_settings

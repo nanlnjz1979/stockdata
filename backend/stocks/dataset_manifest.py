@@ -25,7 +25,6 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional
 
 from stocks.dataset_quality import (
-    QualityCheckError,
     QualityReport,
     check_dataset_quality,
     to_helix_quality_status,

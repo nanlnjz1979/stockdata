@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from django.conf import settings
 
 from stocks.dataset_manifest import verify_manifest
-from stocks.manifest_hash import ManifestError, manifest_sha256
+from stocks.manifest_hash import ManifestError
 
 logger = logging.getLogger(__name__)
 

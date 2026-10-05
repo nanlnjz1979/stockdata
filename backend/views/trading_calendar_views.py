@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 
 from db.db_pool import get_conn, put_conn
 from stocks.models import TaskRun
-from stocks.scheduler_light import has_active_run, trigger_now
+from stocks.scheduler_light import trigger_now
 from stocks.trading_calendar import (
     calendar_error_message,
     get_calendar_snapshot_info,

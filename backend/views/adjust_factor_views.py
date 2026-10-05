@@ -3,14 +3,11 @@ from rest_framework.response import Response
 from rest_framework import status
 import logging
 import traceback
-from datetime import datetime, timedelta
-import pandas as pd
+from datetime import datetime
 import os
 import threading
 from django.conf import settings
-from db import get_conn, put_conn
-from global_config.data_fetch import AkshareFetcher, DataFetchError
-from global_config.file_config import FileConfig
+from global_config.data_fetch import AkshareFetcher
 
 logger = logging.getLogger(__name__)
 

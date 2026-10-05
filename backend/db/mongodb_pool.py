@@ -1,8 +1,6 @@
 import threading
 import logging
 import time
-import json
-import os
 from typing import Optional, Dict, Any
 
 # 配置日志
@@ -12,7 +10,6 @@ logger = logging.getLogger(__name__)
 # 尝试导入MongoDB驱动
 try:
     from pymongo import MongoClient
-    from pymongo.errors import ConnectionFailure
     MONGO_AVAILABLE = True
     logger.info("MongoDB驱动加载成功")
 except ImportError:

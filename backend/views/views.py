@@ -163,7 +163,6 @@ def _start_full_update_thread():
 
 # 队列更新 API：从任务列表取任务执行
 # 从QueueUpdateTask导入队列更新视图
-from stocks.tasks.QueueUpdateTask import QueueUpdateStartView
 
 class UpdateStatusView(APIView):
     

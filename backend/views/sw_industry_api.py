@@ -4,7 +4,6 @@ from rest_framework import status
 import logging
 import pandas as pd
 from datetime import datetime
-import os
 from db.db_pool import get_conn, put_conn
 from global_config.data_fetch import get_sw_industry_first_info, get_sw_industry_second_info, get_sw_industry_third_info, DataFetchError
 

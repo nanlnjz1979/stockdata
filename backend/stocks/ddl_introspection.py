@@ -19,9 +19,9 @@
 import hashlib
 import logging
 import re
-from typing import Dict, Iterable, Mapping
+from typing import Dict, Mapping
 
-from stocks.manifest_hash import ManifestError, canonical_json
+from stocks.manifest_hash import canonical_json
 
 logger = logging.getLogger(__name__)
 

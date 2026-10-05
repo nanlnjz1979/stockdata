@@ -1,7 +1,7 @@
 import os
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from datetime import datetime, timedelta
 
 from .base import BaseTask
@@ -11,7 +11,7 @@ from stocks.price_scale import frame_first_close, is_amplified, select_unadjuste
 from global_config.utils import is_all_holiday, norm_date, save_to_csv
 from global_config.file_config import FileConfig
 # 导入全局路径工具
-from stocks.utils import normalize_path, join_path, safe_join
+from stocks.utils import join_path
 # 依赖：Akshare 数据源
 try:
     from global_config.data_fetch import AkshareFetcher, format_fetch_error
