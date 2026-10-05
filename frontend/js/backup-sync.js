@@ -1231,6 +1231,72 @@
       console.log('切换到数据库备份恢复标签');
     });
   }
+
+  // ---- 引导式流程桥接层 ----
+  // 界面已改为「选数据源 -> 选方式 -> 开始恢复」。这里只负责把用户的两次选择
+  // 翻译成对既有按钮的 click()，恢复逻辑本身（上面那一千多行）完全不动。
+  // 每个数据源的「开始恢复」映射到它的原按钮：
+  //   方式 all / pipeline -> 全量恢复 / 一键装载；方式 perFile -> 执行恢复。
+  const RESTORE_BRIDGE = {
+    stock: {
+      run: '#stockRestoreRun',
+      modeInput: 'input[name="stockMode"]',
+      actions: { pipeline: '#pipelineBtn', all: '#restoreAllBtn', perFile: '#restoreBtn' },
+    },
+    sw: {
+      run: '#swRestoreRun',
+      modeInput: 'input[name="swMode"]',
+      actions: { all: '#swRestoreAllBtn', perFile: '#swRestoreBtn' },
+    },
+    adjustFactor: {
+      run: '#adjustFactorRestoreRun',
+      modeInput: 'input[name="adjustFactorMode"]',
+      actions: { all: '#adjustFactorRestoreAllBtn', perFile: '#adjustFactorRestoreBtn' },
+    },
+    financial: {
+      run: '#financialRestoreRun',
+      modeInput: 'input[name="financialMode"]',
+      actions: { all: '#financialRestoreAllBtn', perFile: '#financialRestoreBtn' },
+    },
+    indexComponents: {
+      run: '#indexComponentsRestoreRun',
+      modeInput: 'input[name="indexComponentsMode"]',
+      actions: { all: '#indexComponentsRestoreAllBtn', perFile: '#indexComponentsRestoreBtn' },
+    },
+  };
+
+  // 数据源切换：一次只显示一个面板
+  const restoreChips = document.querySelectorAll('.restore-chip');
+  const restorePanels = document.querySelectorAll('.restore-panel');
+  restoreChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const source = chip.dataset.source;
+      restoreChips.forEach((c) => {
+        const on = c === chip;
+        c.classList.toggle('active', on);
+        c.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      restorePanels.forEach((panel) => {
+        panel.classList.toggle('active', panel.dataset.source === source);
+      });
+    });
+  });
+
+  // 「开始恢复」-> 触发对应方式的原按钮
+  Object.entries(RESTORE_BRIDGE).forEach(([source, cfg]) => {
+    const runBtn = document.querySelector(cfg.run);
+    if (!runBtn) return;
+    runBtn.addEventListener('click', () => {
+      const checked = document.querySelector(`${cfg.modeInput}:checked`);
+      const mode = checked ? checked.value : Object.keys(cfg.actions)[0];
+      const target = document.querySelector(cfg.actions[mode] || cfg.actions.all);
+      if (!target) {
+        toast('未找到对应的恢复操作');
+        return;
+      }
+      target.click();
+    });
+  });
 })();
 
 // 全局函数 - 下载备份文件（功能待实现）

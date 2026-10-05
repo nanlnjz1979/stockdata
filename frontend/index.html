@@ -1736,28 +1736,73 @@
             
             <!-- 数据库恢复 -->
             <div class="tab-content" id="restore">
-            <div class="status">数据库恢复管理</div>
-                
-                <!-- 恢复区域容器 - 并排显示 -->
-                <div style="display: flex; gap: 16px; margin-bottom: 24px; flex-wrap: wrap;">
+              <div class="status">按「选数据源 → 选方式 → 执行」三步操作。一次只显示一个数据源，避免误点。</div>
+
+              <!-- 数据源选择：默认只显示一个区块，其余隐藏（见 .restore-panel） -->
+              <div class="restore-picker" role="tablist" aria-label="选择要恢复的数据源">
+                <button class="restore-chip active" data-source="stock" role="tab" aria-selected="true">股票数据</button>
+                <button class="restore-chip" data-source="sw" role="tab" aria-selected="false">申万数据</button>
+                <button class="restore-chip" data-source="adjustFactor" role="tab" aria-selected="false">复权因子</button>
+                <button class="restore-chip" data-source="financial" role="tab" aria-selected="false">财务数据</button>
+                <button class="restore-chip" data-source="indexComponents" role="tab" aria-selected="false">指数成份</button>
+              </div>
+
+              <!-- 恢复区域容器 - 一次只显示一个面板 -->
+              <div class="restore-panels">
                 
                 <!-- 股票数据恢复 -->
-                <div style="flex: 1; min-width: 400px; padding: 16px; background-color: #f8f9fa; border-radius: 6px;">
-                  <h4 style="margin-top: 0; margin-bottom: 12px; font-weight: 500;">股票数据恢复</h4>
-                  <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                    <input id="backupFileName" type="text" class="input" style="width: 300px;" value="data\daily" placeholder="data\daily" />
-                    <button id="restoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
-                    <button id="restoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
-                    <button id="pipelineBtn" class="btn" style="background-color: #52c41a; border-color: #52c41a;"><i class="ri-flashlight-line" style="margin-right: 6px;"></i>一键装载</button>
-                    <span id="restoreStatus" style="color: #666;">就绪</span>
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                      <input type="checkbox" id="useCluster" name="useCluster" />
-                      <label for="useCluster" style="color: #666; font-size: 14px;">是否加入集群</label>
-                    </div>
+                <div class="restore-panel active" data-source="stock">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">股票数据恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复个股行情到 stock_daily</div>
+
+                  <!-- 步骤 2：选恢复方式。三个原按钮保留在 DOM 中（JS 仍绑定它们），
+                       由选择器代为触发，用户只面对一个「开始恢复」。 -->
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="stockMode" value="pipeline" checked />
+                      <span class="mode-name">合并后导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并主目录与追加目录，打包 all.csv 后导入。日常增量装载用这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="stockMode" value="all" />
+                      <span class="mode-name">整目录导入</span>
+                      <span class="mode-desc">把目录下所有 CSV 合并成 all.csv 再整体导入。首次全量恢复用这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="stockMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个 CSV 单独导入，进度最细但最慢。仅排查个别股票时用。</span>
+                    </label>
                   </div>
-                  <div class="warning-box" style="background-color: #fff7e6; border: 1px solid #faad14; border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+
+                  <!-- 路径是后端默认值，通常无需改动，收进高级选项 -->
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="backupFileName" type="text" class="input" style="width: 300px;" value="data/daily" placeholder="data/daily" />
+                      <label class="adv-check">
+                        <input type="checkbox" id="useCluster" name="useCluster" />
+                        是否加入集群
+                      </label>
+                    </div>
+                  </details>
+
+                  <!-- 原按钮：保留供既有 JS 绑定，视觉上隐藏，由上面的选择器触发 -->
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="restoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="restoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                    <button id="pipelineBtn" class="btn" type="button">一键装载</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="stockRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
+                    <span id="restoreStatus" style="color: #666;">就绪</span>
+                  </div>
+
+                  <div class="warning-box restore-warning" style="border-radius: 6px; padding: 12px; margin: 12px 0 16px;">
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
-                    警告：数据库恢复操作将覆盖当前数据库内容，请确保已做好必要的备份！
+                    警告：恢复操作会覆盖当前数据，请先确认已有备份。
                   </div>
 
                   <div id="pipelineProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
@@ -1783,15 +1828,41 @@
                 </div>
                 
                 <!-- 申万数据恢复 -->
-                <div style="flex: 1; min-width: 400px; padding: 16px; background-color: #f0f7ff; border-radius: 6px;">
-                  <h4 style="margin-top: 0; margin-bottom: 12px; font-weight: 500;">申万数据恢复</h4>
-                  <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                    <input id="swBackupFileName" type="text" class="input" style="width: 300px;" value="data\sw_index" placeholder="data\sw_index" />
-                    <button id="swRestoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
-                    <button id="swRestoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
+                <div class="restore-panel" data-source="sw">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">申万数据恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复申万数据</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="swMode" value="all" checked />
+                      <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="swMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="swBackupFileName" type="text" class="input" style="width: 300px;" value="data/sw_index" placeholder="data/sw_index" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="swRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="swRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="swRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
                     <span id="swRestoreStatus" style="color: #666;">就绪</span>
                   </div>
-                  <div class="warning-box" style="background-color: #fff7e6; border: 1px solid #faad14; border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+                  <div class="warning-box restore-warning" style="border-radius: 6px; padding: 12px; margin-bottom: 16px;">
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
                     警告：申万数据恢复操作将覆盖当前申万数据，请确保已做好必要的备份！
                   </div>
@@ -1808,15 +1879,41 @@
                 </div>
                 
                 <!-- 复权因子数据恢复 -->
-                <div style="flex: 1; min-width: 400px; padding: 16px; background-color: #f9f7ff; border-radius: 6px;">
-                  <h4 style="margin-top: 0; margin-bottom: 12px; font-weight: 500;">复权因子数据恢复</h4>
-                  <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                    <input id="adjustFactorBackupFileName" type="text" class="input" style="width: 300px;" value="data\adjust_factors" placeholder="data\adjust_factors" />
-                    <button id="adjustFactorRestoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
-                    <button id="adjustFactorRestoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
+                <div class="restore-panel" data-source="adjustFactor">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">复权因子数据恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复复权因子数据</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="adjustFactorMode" value="all" checked />
+                      <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="adjustFactorMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="adjustFactorBackupFileName" type="text" class="input" style="width: 300px;" value="data/adjust_factors" placeholder="data/adjust_factors" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="adjustFactorRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="adjustFactorRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="adjustFactorRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
                     <span id="adjustFactorRestoreStatus" style="color: #666;">就绪</span>
                   </div>
-                  <div class="warning-box" style="background-color: #fff7e6; border: 1px solid #faad14; border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+                  <div class="warning-box restore-warning" style="border-radius: 6px; padding: 12px; margin-bottom: 16px;">
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
                     警告：复权因子数据恢复操作将覆盖当前复权因子数据，请确保已做好必要的备份！
                   </div>
@@ -1833,15 +1930,41 @@
                 </div>
                 
                 <!-- 财务数据恢复 -->
-                <div style="flex: 1; min-width: 400px; padding: 16px; background-color: #f0fff4; border-radius: 6px;">
-                  <h4 style="margin-top: 0; margin-bottom: 12px; font-weight: 500;">财务数据恢复</h4>
-                  <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                    <input id="financialBackupFileName" type="text" class="input" style="width: 300px;" value="data\financial_data" placeholder="data\financial_data" />
-                    <button id="financialRestoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
-                    <button id="financialRestoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
+                <div class="restore-panel" data-source="financial">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">财务数据恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复财务数据数据</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="financialMode" value="all" checked />
+                      <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="financialMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="financialBackupFileName" type="text" class="input" style="width: 300px;" value="data/financial_data" placeholder="data/financial_data" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="financialRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="financialRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="financialRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
                     <span id="financialRestoreStatus" style="color: #666;">就绪</span>
                   </div>
-                  <div class="warning-box" style="background-color: #fff7e6; border: 1px solid #faad14; border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+                  <div class="warning-box restore-warning" style="border-radius: 6px; padding: 12px; margin-bottom: 16px;">
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
                     警告：财务数据恢复操作将覆盖当前财务数据，请确保已做好必要的备份！
                   </div>
@@ -1858,15 +1981,41 @@
                 </div>
                 
                 <!-- 指数成份恢复 -->
-                <div style="flex: 1; min-width: 400px; padding: 16px; background-color: #fff0f5; border-radius: 6px;">
-                  <h4 style="margin-top: 0; margin-bottom: 12px; font-weight: 500;">指数成份恢复</h4>
-                  <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                    <input id="indexComponentsFileName" type="text" class="input" style="width: 300px;" value="data\index_components" placeholder="data\index_components" />
-                    <button id="indexComponentsRestoreBtn" class="btn"><i class="ri-refresh-line" style="margin-right: 6px;"></i>执行恢复</button>
-                    <button id="indexComponentsRestoreAllBtn" class="btn outline"><i class="ri-database-2-line" style="margin-right: 6px;"></i>全量恢复</button>
+                <div class="restore-panel" data-source="indexComponents">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">指数成份恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复指数成份数据</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="indexComponentsMode" value="all" checked />
+                      <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="indexComponentsMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="indexComponentsFileName" type="text" class="input" style="width: 300px;" value="data/index_components" placeholder="data/index_components" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="indexComponentsRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="indexComponentsRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="indexComponentsRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
                     <span id="indexComponentsRestoreStatus" style="color: #666;">就绪</span>
                   </div>
-                  <div class="warning-box" style="background-color: #fff7e6; border: 1px solid #faad14; border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+                  <div class="warning-box restore-warning" style="border-radius: 6px; padding: 12px; margin-bottom: 16px;">
                     <i class="ri-error-warning-line" style="color: #faad14; margin-right: 8px;"></i>
                     警告：指数成份恢复操作将覆盖当前指数成份数据，请确保已做好必要的备份！
                   </div>
