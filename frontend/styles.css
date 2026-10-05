@@ -8,6 +8,10 @@
   --border: #e6e8ef;
   --text: #1f2328;
   --muted: #6b7280;
+  /* 内嵌浅底（如指标卡）。用变量而非硬编码白色，否则夜间模式下白底配浅灰字不可读 */
+  --inset: rgba(255, 255, 255, 0.55);
+  --overlay: rgba(255, 255, 255, 0.6);
+  --overlay-text: #333;
 }
 
 /* 暗色主题 */
@@ -20,6 +24,9 @@
   --border: #1f2937;
   --text: #e5e7eb;
   --muted: #9ca3af;
+  --inset: rgba(255, 255, 255, 0.04);
+  --overlay: rgba(15, 23, 42, 0.72);
+  --overlay-text: #cbd5e1;
 }
 
 /* 日志列表样式 */
@@ -306,7 +313,7 @@ label:hover {
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--inset);
 }
 .db-metric span {
   display: block;
@@ -597,9 +604,9 @@ small.muted { color: var(--muted); }
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(255,255,255,0.6);
+  background: var(--overlay);
   backdrop-filter: blur(2px);
-  color: #333;
+  color: var(--overlay-text);
   font-size: 14px;
 }
 .card.loading .loader-overlay { display: flex; }
@@ -1062,4 +1069,70 @@ small.muted { color: var(--muted); }
 .error {
   color: #ef4444;
   font-weight: 500;
+}
+
+/* ===== 指数日线页面 ===== */
+.query-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.query-bar .input[type="date"] { width: auto; }
+.range-sep { color: var(--muted); font-size: 12px; }
+
+/* 数字列右对齐：等宽字体 + tabular-nums，便于按位对齐扫读 */
+.table th.num, .table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 长表格滚动容器：限制高度，避免整页被数千行撑到几万像素 */
+.table-wrap { max-height: 420px; overflow: auto; }
+.table-wrap-tall { max-height: 520px; }
+.table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.card-head h3 { margin: 0; }
+.card-head .input { width: 240px; }
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pager button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.pager button:disabled { opacity: .45; cursor: not-allowed; }
+.pager .pager-info { margin-left: auto; }
+
+.mini-chart {
+  width: 100%;
+  height: 260px;
+  margin: 4px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }

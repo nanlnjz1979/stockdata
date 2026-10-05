@@ -1374,57 +1374,68 @@
         </section>
 
         <section id="index-daily" class="section">
-          <div class="grid">
-            <div class="card">
-              <h3>指数日线</h3>
-              <div class="status">新浪指数行情写入 index_daily，代码为 6 位数字</div>
-              <div class="db-metrics">
-                <div class="db-metric">
-                  <span>已入库指数</span>
-                  <strong id="indexDailyCount">-</strong>
-                </div>
-                <div class="db-metric">
-                  <span>日线行数</span>
-                  <strong id="indexDailyRows">-</strong>
-                </div>
-                <div class="db-metric">
-                  <span>最新日期</span>
-                  <strong id="indexDailyLatest">-</strong>
-                </div>
+          <div class="card">
+            <h3>入库概况</h3>
+            <div class="status">新浪指数行情写入 index_daily，代码为 6 位数字</div>
+            <div class="db-metrics">
+              <div class="db-metric">
+                <span>已入库指数</span>
+                <strong id="indexDailyCount">-</strong>
               </div>
-              <div id="indexDailySummaryStatus" class="status" style="margin-top:12px;">尚未刷新</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
-                <button class="btn" id="indexDailyRefresh">刷新概况</button>
-                <button class="btn outline" id="indexDailyFull">生成全量任务</button>
-                <button class="btn outline" id="indexDailyIncremental">生成增量任务</button>
+              <div class="db-metric">
+                <span>日线行数</span>
+                <strong id="indexDailyRows">-</strong>
               </div>
-              <div id="indexDailyActionStatus" class="status" style="margin-top:8px;">任务会进入现有队列，到「数据更新」里启动。</div>
+              <div class="db-metric">
+                <span>最新日期</span>
+                <strong id="indexDailyLatest">-</strong>
+              </div>
             </div>
+            <div id="indexDailySummaryStatus" class="status" style="margin-top:12px;">尚未刷新</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
+              <button class="btn" id="indexDailyRefresh">刷新概况</button>
+              <button class="btn outline" id="indexDailyFull">生成全量任务</button>
+              <button class="btn outline" id="indexDailyIncremental">生成增量任务</button>
+            </div>
+            <div id="indexDailyActionStatus" class="status" style="margin-top:8px;">任务会进入现有队列，到「数据更新」里启动。</div>
           </div>
+
           <div class="card" style="margin-top:16px;">
             <h3>查询指数日线</h3>
-            <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
+            <div class="query-bar">
               <input id="indexDailyCode" class="input" placeholder="指数代码，如 000001" value="000001" />
-              <input id="indexDailyStart" type="date" class="input" value="2026-09-01" />
-              <input id="indexDailyEnd" type="date" class="input" value="2026-09-29" />
+              <input id="indexDailyStart" type="date" class="input" />
+              <span class="range-sep">至</span>
+              <input id="indexDailyEnd" type="date" class="input" />
               <button id="indexDailyQuery" class="btn">查询</button>
             </div>
             <div id="indexDailyQueryStatus" class="status">输入 6 位代码后查询</div>
-            <table class="table">
-              <thead>
-                <tr><th>日期</th><th>名称</th><th>开盘</th><th>收盘</th><th>最高</th><th>最低</th><th>成交量</th></tr>
-              </thead>
-              <tbody id="indexDailyTable"></tbody>
-            </table>
+            <div id="indexDailyChart" class="mini-chart" style="display:none;"></div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>日期</th><th>名称</th><th class="num">开盘</th><th class="num">收盘</th><th class="num">最高</th><th class="num">最低</th><th class="num">成交量</th></tr>
+                </thead>
+                <tbody id="indexDailyTable"></tbody>
+              </table>
+            </div>
+            <div class="pager" id="indexDailyQueryPager" style="display:none;"></div>
           </div>
+
           <div class="card" style="margin-top:16px;">
-            <h3>已入库指数</h3>
-            <table class="table">
-              <thead>
-                <tr><th>代码</th><th>名称</th><th>最新日期</th><th>收盘</th></tr>
-              </thead>
-              <tbody id="indexDailyCatalog"></tbody>
-            </table>
+            <div class="card-head">
+              <h3>已入库指数</h3>
+              <input id="indexDailyFilter" class="input" placeholder="按代码或名称筛选" />
+            </div>
+            <div class="table-wrap table-wrap-tall">
+              <table class="table">
+                <thead>
+                  <tr><th>代码</th><th>名称</th><th>最新日期</th><th class="num">收盘</th></tr>
+                </thead>
+                <tbody id="indexDailyCatalog"></tbody>
+              </table>
+            </div>
+            <div class="pager" id="indexDailyCatalogPager" style="display:none;"></div>
           </div>
         </section>
 

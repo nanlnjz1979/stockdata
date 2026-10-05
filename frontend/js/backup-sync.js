@@ -2050,6 +2050,17 @@ if (document.readyState === 'loading') {
   const codeEl = qs('#indexDailyCode');
   const startEl = qs('#indexDailyStart');
   const endEl = qs('#indexDailyEnd');
+  const filterEl = qs('#indexDailyFilter');
+  const chartEl = qs('#indexDailyChart');
+  const queryPagerEl = qs('#indexDailyQueryPager');
+  const catalogPagerEl = qs('#indexDailyCatalogPager');
+
+  const PAGE_SIZE = 50;
+
+  // 两个表格各自的分页与数据状态
+  const queryState = { rows: [], page: 1 };
+  const catalogState = { all: [], filtered: [], page: 1 };
+  let queryChart = null;
 
   function formatNumber(value) {
     const number = Number(value);
@@ -2057,15 +2068,63 @@ if (document.readyState === 'loading') {
     return number.toLocaleString('zh-CN', { maximumFractionDigits: 3 });
   }
 
-  function renderCatalog(indices) {
-    catalogBody.innerHTML = '';
-    if (!indices || !indices.length) {
-      catalogBody.innerHTML = '<tr><td colspan="4" style="text-align:center;">还没有指数日线</td></tr>';
+  // 成交量动辄百亿，全量数字既长又难读，按亿/万压缩
+  function formatVolume(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '-';
+    if (Math.abs(number) >= 1e8) return `${(number / 1e8).toFixed(2)} 亿`;
+    if (Math.abs(number) >= 1e4) return `${(number / 1e4).toFixed(2)} 万`;
+    return String(number);
+  }
+
+  function formatPrice(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '-';
+    return number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  // 分页控件：上一页/下一页 + 第 x/y 页。总页数 <= 1 时隐藏。
+  function renderPager(el, total, page, onChange) {
+    if (!el) return;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (total <= PAGE_SIZE) {
+      el.style.display = 'none';
+      el.innerHTML = '';
       return;
     }
-    indices.forEach((item) => {
+    el.style.display = 'flex';
+    el.innerHTML = '';
+    const prev = document.createElement('button');
+    prev.textContent = '上一页';
+    prev.disabled = page <= 1;
+    prev.addEventListener('click', () => onChange(page - 1));
+    const next = document.createElement('button');
+    next.textContent = '下一页';
+    next.disabled = page >= pages;
+    next.addEventListener('click', () => onChange(page + 1));
+    const info = document.createElement('span');
+    info.className = 'pager-info';
+    info.textContent = `第 ${page} / ${pages} 页，共 ${total} 条`;
+    el.append(prev, next, info);
+  }
+
+  function pageSlice(rows, page) {
+    const from = (page - 1) * PAGE_SIZE;
+    return rows.slice(from, from + PAGE_SIZE);
+  }
+
+  function renderCatalogPage() {
+    const rows = catalogState.filtered;
+    catalogBody.innerHTML = '';
+    if (!rows.length) {
+      const hint = catalogState.all.length ? '没有匹配的指数' : '还没有指数日线';
+      catalogBody.innerHTML = `<tr><td colspan="4" style="text-align:center;">${hint}</td></tr>`;
+      renderPager(catalogPagerEl, 0, 1, () => {});
+      return;
+    }
+    pageSlice(rows, catalogState.page).forEach((item) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${item.code}</td><td>${item.name || ''}</td><td>${item.last_date || ''}</td><td>${formatNumber(item.close)}</td>`;
+      tr.innerHTML = `<td>${item.code}</td><td>${item.name || ''}</td><td>${item.last_date || ''}</td><td class="num">${formatPrice(item.close)}</td>`;
       tr.style.cursor = 'pointer';
       tr.addEventListener('click', () => {
         codeEl.value = item.code;
@@ -2073,6 +2132,26 @@ if (document.readyState === 'loading') {
       });
       catalogBody.appendChild(tr);
     });
+    renderPager(catalogPagerEl, rows.length, catalogState.page, (p) => {
+      catalogState.page = p;
+      renderCatalogPage();
+    });
+  }
+
+  function applyCatalogFilter() {
+    const keyword = (filterEl?.value || '').trim().toLowerCase();
+    catalogState.filtered = keyword
+      ? catalogState.all.filter((it) =>
+          String(it.code).toLowerCase().includes(keyword) ||
+          String(it.name || '').toLowerCase().includes(keyword))
+      : catalogState.all.slice();
+    catalogState.page = 1;
+    renderCatalogPage();
+  }
+
+  function renderCatalog(indices) {
+    catalogState.all = indices || [];
+    applyCatalogFilter();
   }
 
   async function refreshSummary() {
@@ -2114,17 +2193,56 @@ if (document.readyState === 'loading') {
     }
   }
 
-  function renderBars(rows) {
+  function renderBarsPage() {
+    const rows = queryState.rows;
     tableBody.innerHTML = '';
     if (!rows.length) {
       tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">这个区间没有指数日线</td></tr>';
+      renderPager(queryPagerEl, 0, 1, () => {});
       return;
     }
-    rows.forEach((row) => {
+    pageSlice(rows, queryState.page).forEach((row) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${row.date}</td><td>${row.name || ''}</td><td>${formatNumber(row.open)}</td><td>${formatNumber(row.close)}</td><td>${formatNumber(row.high)}</td><td>${formatNumber(row.low)}</td><td>${formatNumber(row.volume)}</td>`;
+      tr.innerHTML = `<td>${row.date}</td><td>${row.name || ''}</td><td class="num">${formatPrice(row.open)}</td><td class="num">${formatPrice(row.close)}</td><td class="num">${formatPrice(row.high)}</td><td class="num">${formatPrice(row.low)}</td><td class="num">${formatVolume(row.volume)}</td>`;
       tableBody.appendChild(tr);
     });
+    renderPager(queryPagerEl, rows.length, queryState.page, (p) => {
+      queryState.page = p;
+      renderBarsPage();
+    });
+  }
+
+  // 收盘价走势图。接口按日期倒序返回，画图前反转为时间正序。
+  function renderChart(rows) {
+    if (!chartEl || typeof echarts === 'undefined') return;
+    if (!rows.length) {
+      chartEl.style.display = 'none';
+      if (queryChart) { queryChart.dispose(); queryChart = null; }
+      return;
+    }
+    chartEl.style.display = 'block';
+    if (!queryChart) queryChart = echarts.init(chartEl);
+    const ordered = rows.slice().reverse();
+    queryChart.setOption({
+      grid: { left: 56, right: 16, top: 24, bottom: 28 },
+      tooltip: { trigger: 'axis' },
+      xAxis: {
+        type: 'category',
+        data: ordered.map((r) => r.date),
+        axisLabel: { fontSize: 10 },
+      },
+      yAxis: { type: 'value', scale: true, axisLabel: { fontSize: 10 } },
+      series: [{
+        name: '收盘',
+        type: 'line',
+        showSymbol: false,
+        smooth: false,
+        data: ordered.map((r) => r.close),
+        lineStyle: { width: 1.5, color: '#1677ff' },
+        areaStyle: { opacity: 0.08, color: '#1677ff' },
+      }],
+    }, true);
+    queryChart.resize();
   }
 
   async function queryIndexDaily() {
@@ -2146,10 +2264,16 @@ if (document.readyState === 'loading') {
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
       const rows = data.rows || [];
-      renderBars(rows);
+      queryState.rows = rows;
+      queryState.page = 1;
+      renderBarsPage();
+      renderChart(rows);
       queryStatusEl.textContent = `${code} 共 ${data.count || rows.length} 条`;
     } catch (error) {
+      queryState.rows = [];
       tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">查询失败</td></tr>';
+      renderChart([]);
+      renderPager(queryPagerEl, 0, 1, () => {});
       queryStatusEl.textContent = `查询失败：${error.message || error}`;
       toast(queryStatusEl.textContent);
     } finally {
@@ -2157,10 +2281,24 @@ if (document.readyState === 'loading') {
     }
   }
 
+  // 默认区间取最近 30 天，而不是写死日期——写死的日期会随时间失效。
+  function setDefaultRange() {
+    if (!startEl || !endEl) return;
+    const today = new Date();
+    const from = new Date(today.getTime() - 30 * 24 * 3600 * 1000);
+    const iso = (d) => d.toISOString().slice(0, 10);
+    if (!startEl.value) startEl.value = iso(from);
+    if (!endEl.value) endEl.value = iso(today);
+  }
+
   refreshBtn.addEventListener('click', refreshSummary);
   queryBtn.addEventListener('click', queryIndexDaily);
   fullBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/full`, fullBtn, '正在生成全量任务...'));
   incrementalBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/incremental`, incrementalBtn, '正在生成增量任务...'));
+  filterEl?.addEventListener('input', applyCatalogFilter);
+  window.addEventListener('resize', () => queryChart?.resize());
+
+  setDefaultRange();
 
   const indexTab = document.querySelector('.sidebar .tab[data-target="index-daily"]');
   indexTab?.addEventListener('click', () => {
