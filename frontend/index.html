@@ -4,19 +4,29 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stock Data - 前端控制台</title>
+  <!-- 资源缓存：每次加载给 CSS/JS 打当前时间戳，改完文件浏览器立刻生效，无需手动 bump 版本或硬刷新。
+       即使 index.html 本身被缓存，这段内联脚本也会重新执行，故仍能刷新资源。 -->
   <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function () {
+      var v = String(Date.now());
+      window.__ASSET_V = v;
+      var link = document.querySelector('link[href^="styles.css"]');
+      if (link) link.href = 'styles.css?v=' + v;
+    })();
+  </script>
   <link href="https://cdn.jsdelivr.net/npm/remixicon@4.3.0/fonts/remixicon.css" rel="stylesheet" />
   <style>
   /* 选项卡样式 */
   .tabs {
     display: flex;
     gap: 1px;
-    background: #e8e8e8;
+    background: var(--seg-track, #e8e8e8);
     border-radius: 6px 6px 0 0;
     padding: 2px;
     margin: -20px -20px 20px -20px;
   }
-  
+
   .tab-btn {
     flex: 1;
     padding: 12px 16px;
@@ -24,19 +34,19 @@
     background: transparent;
     cursor: pointer;
     font-size: 14px;
-    color: #666;
+    color: var(--muted);
     transition: all 0.3s;
     border-radius: 4px;
   }
-  
+
   .tab-btn:hover {
-    color: #1890ff;
-    background: #f0f0f0;
+    color: var(--primary);
+    background: rgba(22, 119, 255, 0.08);
   }
-  
+
   .tab-btn.active {
-    background: white;
-    color: #1890ff;
+    background: var(--seg-active, var(--surface));
+    color: var(--primary);
     font-weight: 500;
   }
   
@@ -51,59 +61,59 @@
   
   /* 统计卡片样式 */
   .stat-card {
-    background: #fafafa;
+    background: var(--surface);
     padding: 20px;
     border-radius: 8px;
     text-align: center;
-    border: 1px solid #e8e8e8;
+    border: 1px solid var(--border);
   }
-  
+
   .stat-number {
     font-size: 28px;
     font-weight: 600;
-    color: #1890ff;
+    color: var(--primary);
     margin-bottom: 8px;
   }
-  
+
   .stat-label {
     font-size: 14px;
-    color: #666;
+    color: var(--muted);
   }
   
   /* 进度条样式 */
   .progress-container {
     width: 100%;
     height: 20px;
-    background: #f0f0f0;
+    background: var(--panel-2);
     border-radius: 10px;
     overflow: hidden;
     position: relative;
   }
-  
+
   .progress-bar {
     height: 100%;
     background: linear-gradient(90deg, #1890ff, #52c41a);
     transition: width 0.3s ease;
     border-radius: 10px;
   }
-  
+
   /* 状态文本样式 */
   .status {
     font-size: 16px;
     font-weight: 500;
-    color: #333;
+    color: var(--text);
     margin-bottom: 16px;
   }
-  
-  /* 按钮样式增强 */
+
+  /* 按钮样式增强：描边按钮底色跟随主题，避免夜间模式下白底 */
   .btn.outline {
-    background: white;
-    border: 1px solid #1890ff;
-    color: #1890ff;
+    background: transparent;
+    border: 1px solid var(--primary);
+    color: var(--primary);
   }
-  
+
   .btn.outline:hover {
-    background: #e6f7ff;
+    background: rgba(22, 119, 255, 0.12);
   }
 
   .heatmap-shell {
@@ -117,26 +127,28 @@
     justify-content: space-between;
     align-items: flex-start;
     gap: 16px;
-    padding: 18px 20px;
-    border: 1px solid #dbe6ea;
-    border-radius: 14px;
-    background:
-      radial-gradient(circle at top right, rgba(25, 144, 255, 0.12), transparent 30%),
-      linear-gradient(135deg, #f7fbff 0%, #fdfefe 100%);
+    padding: 6px 0;
+    border: 0;
+    background: var(--surface);
+    margin-bottom: 14px;
+    /* 头部吸顶，滚动长表格时标题/基准日/控件始终可见 */
+    position: sticky;
+    top: 0;
+    z-index: 2;
   }
 
   .heatmap-title {
-    margin: 0 0 6px;
-    font-size: 20px;
+    margin: 0;
+    font-size: 19px;
     font-weight: 600;
-    color: #183b56;
+    color: var(--text);
   }
 
   .heatmap-caption {
-    margin: 0;
+    margin: 5px 0 0;
     font-size: 14px;
     line-height: 1.6;
-    color: #5b7083;
+    color: var(--muted);
   }
 
   .heatmap-controls {
@@ -150,51 +162,47 @@
   .heatmap-note {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 10px;
-    padding: 8px 12px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.75);
-    color: #51697c;
-    font-size: 12px;
-    border: 1px solid rgba(24, 59, 86, 0.08);
+    gap: 6px;
+    margin-top: 6px;
+    color: var(--muted);
+    font-size: 13px;
   }
 
   .heatmap-insights {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
   }
 
   .heatmap-kpi {
-    padding: 16px 18px;
-    border-radius: 14px;
-    border: 1px solid #e4ecef;
-    background: #fff;
-    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+    padding: 14px 16px;
+    background: var(--surface);
   }
 
   .heatmap-kpi-label {
     display: block;
-    margin-bottom: 10px;
     font-size: 12px;
-    color: #6b7f90;
-    letter-spacing: 0.02em;
+    color: var(--muted);
   }
 
   .heatmap-kpi-value {
     display: block;
-    font-size: 28px;
-    line-height: 1;
-    font-weight: 700;
-    color: #16324a;
+    margin-top: 6px;
+    font-size: 21px;
+    line-height: 1.2;
+    font-weight: 600;
+    color: var(--text);
   }
 
   .heatmap-kpi-subtext {
     display: block;
-    margin-top: 10px;
-    font-size: 12px;
-    color: #7a8d9c;
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--muted);
     line-height: 1.5;
   }
 
@@ -202,18 +210,17 @@
     display: grid;
     grid-template-columns: minmax(0, 1.8fr) minmax(280px, 0.9fr);
     gap: 16px;
-    align-items: stretch;
+    align-items: start;
   }
 
   .heatmap-panel {
-    border: 1px solid #e3eaee;
-    border-radius: 16px;
-    background: #fff;
-    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.05);
+    border: 0;
+    border-radius: 0;
+    background: none;
   }
 
   .heatmap-chart-panel {
-    padding: 18px;
+    padding: 0;
   }
 
   .heatmap-panel-head {
@@ -229,7 +236,7 @@
     margin: 0 0 6px;
     font-size: 16px;
     font-weight: 600;
-    color: #17324a;
+    color: var(--text);
   }
 
   .heatmap-panel-head p,
@@ -237,7 +244,7 @@
     margin: 0;
     font-size: 13px;
     line-height: 1.6;
-    color: #6f8190;
+    color: var(--muted);
   }
 
   .heatmap-pager {
@@ -251,8 +258,8 @@
   .heatmap-pageinfo {
     padding: 8px 12px;
     border-radius: 999px;
-    background: #f4f7f8;
-    color: #556878;
+    background: var(--inset);
+    color: var(--muted);
     font-size: 12px;
     white-space: nowrap;
   }
@@ -270,7 +277,7 @@
     gap: 8px;
     padding: 7px 10px;
     border-radius: 999px;
-    background: #f7fafb;
+    background: var(--panel);
     color: #5c7182;
     font-size: 12px;
     border: 1px solid #e7eef2;
@@ -285,25 +292,17 @@
 
   .heatmap-chart-frame {
     position: relative;
-    height: 62vh;
-    min-height: 460px;
-    border-radius: 14px;
-    overflow: hidden;
-    border: 1px solid #dce5ea;
-    background:
-      linear-gradient(180deg, rgba(244, 248, 249, 0.9) 0%, rgba(255, 255, 255, 0.98) 100%);
+    max-height: 62vh;
   }
 
 	  .heatmap-chart {
 	    width: 100%;
-	    height: 100%;
-	    min-height: 460px;
 	    box-sizing: border-box;
 	  }
 
 	  .health-table-wrap {
 	    width: 100%;
-	    height: 100%;
+	    max-height: 62vh;
 	    overflow: auto;
 	    padding: 8px;
 	    box-sizing: border-box;
@@ -311,37 +310,28 @@
 
 	  .health-table {
 	    width: 100%;
-	    border-collapse: separate;
-	    border-spacing: 0 8px;
+	    border-collapse: collapse;
 	    font-size: 13px;
 	  }
 
 	  .health-table th {
-	    padding: 0 12px 6px;
-	    color: #6c8192;
+	    padding: 0 12px 8px;
+	    color: var(--muted);
 	    font-weight: 600;
 	    text-align: left;
 	    white-space: nowrap;
+	    border-bottom: 1px solid var(--border);
 	  }
 
 	  .health-table td {
 	    padding: 12px;
-	    background: #f8fbfd;
-	    border-top: 1px solid #e5edf2;
-	    border-bottom: 1px solid #e5edf2;
-	    color: #244156;
+	    border-bottom: 1px solid var(--border);
+	    color: var(--text);
 	  }
 
 	  .health-table td:first-child {
-	    border-left: 1px solid #e5edf2;
-	    border-radius: 12px 0 0 12px;
 	    font-weight: 700;
-	    color: #14314a;
-	  }
-
-	  .health-table td:last-child {
-	    border-right: 1px solid #e5edf2;
-	    border-radius: 0 12px 12px 0;
+	    color: var(--text);
 	  }
 
 	  .health-status-pill {
@@ -363,24 +353,74 @@
 	    background: currentColor;
 	  }
 
-	  .health-status-fresh { color: #2f9e44; background: #edf9f1; }
-	  .health-status-good { color: #2f9e7d; background: #eefaf5; }
-	  .health-status-recent { color: #b78300; background: #fff7df; }
-	  .health-status-stale { color: #c96b20; background: #fff1e7; }
-	  .health-status-lagged { color: #cf4f36; background: #fff0ec; }
+	  /* 状态胶囊：浅色模式下用加深的文字色保证 WCAG AA（>=4.5:1） */
+	  .health-status-fresh { color: #1f7a34; background: #edf9f1; }
+	  .health-status-good { color: #1a6b56; background: #eefaf5; }
+	  .health-status-recent { color: #8a6200; background: #fff7df; }
+	  .health-status-stale { color: #a04f10; background: #fff1e7; }
+	  .health-status-lagged { color: #a83a22; background: #fff0ec; }
+	  /* 夜间模式改用亮色文字 + 半透明底，避免浅底浅字 */
+	  :root[data-theme="dark"] .health-status-fresh { color: #5ee6a8; background: rgba(47, 158, 68, 0.20); }
+	  :root[data-theme="dark"] .health-status-good { color: #5ee6c4; background: rgba(47, 158, 125, 0.20); }
+	  :root[data-theme="dark"] .health-status-recent { color: #f0cf5e; background: rgba(183, 131, 0, 0.20); }
+	  :root[data-theme="dark"] .health-status-stale { color: #f5b06a; background: rgba(201, 107, 32, 0.20); }
+	  :root[data-theme="dark"] .health-status-lagged { color: #ff8f75; background: rgba(207, 79, 54, 0.20); }
+
+	  .health-empty {
+	    min-height: 260px;
+	    display: grid;
+	    place-items: center;
+	    text-align: center;
+	    color: var(--muted);
+	  }
+
+	  .health-empty-title {
+	    font-size: 22px;
+	    font-weight: 700;
+	    color: var(--text);
+	    margin-bottom: 8px;
+	  }
+
+	  .heatmap-spinner {
+	    position: absolute;
+	    top: 50%;
+	    left: 50%;
+	    transform: translate(-50%, -50%);
+	    width: 50px;
+	    height: 50px;
+	    border: 4px solid var(--border);
+	    border-top: 4px solid #3498db;
+	    border-radius: 50%;
+	    animation: spin 1s linear infinite;
+	    z-index: 1000;
+	    display: none;
+	  }
+
+	  @keyframes spin {
+	    0% { transform: translate(-50%, -50%) rotate(0deg); }
+	    100% { transform: translate(-50%, -50%) rotate(360deg); }
+	  }
+
+	  /* 健康看板已全面改用主题变量（--surface/--border/--text/--muted/--inset），
+	     不再需要单独的暗色覆盖；仅状态胶囊在下方单独赋暗色值。 */
 
   .heatmap-side-panel {
     display: flex;
     flex-direction: column;
     gap: 16px;
-    padding: 18px;
+    padding: 0;
   }
 
   .heatmap-side-section {
-    padding: 16px;
-    border-radius: 14px;
-    background: #f8fbfc;
-    border: 1px solid #e4edf1;
+    padding: 16px 0 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: none;
+  }
+
+  .heatmap-side-section:first-child {
+    padding-top: 0;
+    border-top: 0;
   }
 
   .heatmap-stat-list {
@@ -402,12 +442,12 @@
     align-items: center;
     gap: 12px;
     font-size: 13px;
-    color: #42596b;
+    color: var(--muted);
   }
 
   .heatmap-stat-value {
     font-weight: 600;
-    color: #17324a;
+    color: var(--text);
   }
 
   .heatmap-progress {
@@ -415,7 +455,7 @@
     height: 8px;
     border-radius: 999px;
     overflow: hidden;
-    background: #eaf0f3;
+    background: var(--inset);
   }
 
   .heatmap-progress-fill {
@@ -426,12 +466,12 @@
   .heatmap-narrative {
     margin-top: 14px;
     padding: 12px 14px;
-    border-radius: 12px;
-    background: #fff;
-    color: #506676;
+    border-radius: 10px;
+    background: var(--inset);
+    color: var(--muted);
     font-size: 13px;
     line-height: 1.7;
-    border: 1px solid #e2eaee;
+    border: 1px solid var(--border);
   }
 
   .heatmap-guide {
@@ -486,8 +526,7 @@
     }
 
     .heatmap-chart-frame {
-      min-height: 360px;
-      height: 52vh;
+      max-height: 52vh;
     }
   }
   
@@ -496,9 +535,9 @@
     max-height: 600px;
     overflow-y: auto;
     padding: 16px;
-    background: #fafafa;
+    background: var(--panel);
     border-radius: 8px;
-    border: 1px solid #e8e8e8;
+    border: 1px solid var(--border);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
   
@@ -509,7 +548,7 @@
   }
   
   .tree-node:hover {
-    background-color: #f0f0f0;
+    background-color: var(--panel-2);
   }
   
   .tree-node-content {
@@ -519,27 +558,27 @@
     cursor: pointer;
     border-radius: 4px;
     font-weight: 500;
-    color: #333;
+    color: var(--text);
     transition: background-color 0.2s;
   }
   
   .tree-node-content:hover {
-    background-color: #e6f7ff;
+    background-color: var(--tint-blue);
   }
   
   /* 一级节点特殊样式 */
   .tree-node.level-0 > .tree-node-content {
-    background-color: #f6ffed;
+    background-color: var(--tint-green);
     border-left: 3px solid #52c41a;
   }
   
   .tree-node.level-0 > .tree-node-content:hover {
-    background-color: #f0f9ff;
+    background-color: var(--tint-blue);
   }
   
   /* 二级节点特殊样式 */
   .tree-node.level-1 > .tree-node-content {
-    background-color: #f0f9ff;
+    background-color: var(--tint-blue);
     border-left: 3px solid #1890ff;
   }
   
@@ -571,7 +610,7 @@
     display: flex;
     gap: 16px;
     font-size: 12px;
-    color: #666;
+    color: var(--muted);
     margin-left: 24px;
     padding: 4px 0 8px 0;
   }
@@ -597,18 +636,18 @@
     padding: 2px 6px;
     border-radius: 3px;
     font-size: 11px;
-    background: #f0f0f0;
-    color: #666;
+    background: var(--panel-2);
+    color: var(--muted);
     margin-left: 4px;
   }
   
   .node-metric.positive {
-    background: #f6ffed;
+    background: var(--tint-green);
     color: #52c41a;
   }
   
   .node-metric.negative {
-    background: #fff2f0;
+    background: var(--tint-red);
     color: #ff4d4f;
   }
   
@@ -616,7 +655,7 @@
   .tree-empty {
     text-align: center;
     padding: 40px 20px;
-    color: #999;
+    color: var(--muted);
     font-size: 14px;
   }
   
@@ -624,7 +663,7 @@
   .tree-loading {
     text-align: center;
     padding: 40px 20px;
-    color: #666;
+    color: var(--muted);
     font-size: 14px;
   }
   
@@ -635,7 +674,7 @@
   }
   
   .sw-classification-tree::-webkit-scrollbar-track {
-    background: #f1f1f1;
+    background: var(--panel-2);
     border-radius: 4px;
   }
   
@@ -654,13 +693,13 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.4;
-    color: #333;
-    background: #fafafa;
+    color: var(--text);
+    background: var(--panel);
     border-radius: 8px;
     padding: 12px;
     max-height: 600px;
     overflow-y: auto;
-    border: 1px solid #e0e0e0;
+    border: 1px solid var(--border);
   }
   
   /* 结果容器样式 */
@@ -670,9 +709,9 @@
   }
 
   .sw-classification-result-card {
-    border: 1px solid #e0e7ef;
+    border: 1px solid var(--border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--surface);
     overflow: hidden;
   }
 
@@ -682,14 +721,14 @@
     justify-content: space-between;
     gap: 12px;
     padding: 14px 16px;
-    background: #f7fbff;
-    border-bottom: 1px solid #e0e7ef;
+    background: var(--tint-blue);
+    border-bottom: 1px solid var(--border);
   }
 
   .sw-classification-result-header span {
     display: block;
     margin-top: 4px;
-    color: #66788a;
+    color: var(--muted);
     font-size: 13px;
   }
 
@@ -699,7 +738,7 @@
 
   .third-level-industries-hint {
     margin: -4px 0 10px;
-    color: #66788a;
+    color: var(--muted);
     font-size: 13px;
   }
 
@@ -715,10 +754,10 @@
     align-items: center;
     padding: 3px 8px;
     border-radius: 999px;
-    background: #eef6ff;
-    color: #1f5f99;
+    background: var(--tint-blue);
+    color: var(--chip-fg);
     font-size: 12px;
-    border: 1px solid #d7e8fa;
+    border: 1px solid var(--border);
   }
 
   @media (max-width: 720px) {
@@ -736,7 +775,7 @@
   }
   
   .tree-node:hover {
-    background-color: #f0f7ff;
+    background-color: var(--tint-blue);
   }
   
   /* 节点内容样式 */
@@ -749,7 +788,7 @@
   }
   
   .tree-node-content:hover {
-    background-color: #e3f2fd;
+    background-color: var(--tint-blue);
   }
   
   /* 展开/折叠按钮样式 */
@@ -762,21 +801,21 @@
     margin-right: 8px;
     cursor: pointer;
     font-size: 12px;
-    color: #666;
+    color: var(--muted);
     user-select: none;
     border-radius: 4px;
     transition: all 0.2s;
   }
   
   .tree-toggle-btn:hover {
-    background-color: #ccc;
-    color: #333;
+    background-color: var(--panel-2);
+    color: var(--text);
   }
   
   /* 节点文本样式 */
   .tree-node-text {
     font-weight: 500;
-    color: #333;
+    color: var(--text);
     margin-right: 8px;
   }
   
@@ -785,18 +824,18 @@
     font-size: 12px;
     padding: 2px 6px;
     border-radius: 12px;
-    background-color: #e0e0e0;
-    color: #666;
+    background-color: var(--panel-2);
+    color: var(--muted);
     margin-left: 4px;
   }
   
   .node-metric.positive {
-    background-color: #e8f5e9;
+    background-color: var(--tint-green);
     color: #2e7d32;
   }
   
   .node-metric.negative {
-    background-color: #ffebee;
+    background-color: var(--tint-red);
     color: #c62828;
   }
   
@@ -807,10 +846,10 @@
     gap: 12px;
     padding: 4px 8px 4px 32px;
     font-size: 12px;
-    color: #666;
-    background-color: #f5f5f5;
+    color: var(--muted);
+    background-color: var(--panel-2);
     border-radius: 0 0 4px 4px;
-    border-top: 1px solid #e0e0e0;
+    border-top: 1px solid var(--border);
   }
   
   /* 子节点容器样式 */
@@ -823,7 +862,7 @@
   .tree-empty {
     text-align: center;
     padding: 40px;
-    color: #999;
+    color: var(--muted);
     font-style: italic;
   }
   
@@ -833,12 +872,12 @@
   }
   
   .sw-classification-tree::-webkit-scrollbar-track {
-    background: #f1f1f1;
+    background: var(--panel-2);
     border-radius: 4px;
   }
   
   .sw-classification-tree::-webkit-scrollbar-thumb {
-    background: #ccc;
+    background: var(--panel-2);
     border-radius: 4px;
     transition: background 0.2s;
   }
@@ -856,9 +895,8 @@
       <div class="user" id="userStatus">未登录</div>
       <nav>
         <!-- 行情按钮已移除 -->
-        <button class="tab" data-target="query"><i class="ri-search-line"></i><span>查询</span></button>
+        <button class="tab" data-target="query"><i class="ri-bar-chart-grouped-line"></i><span>龙虎榜</span></button>
         <button class="tab" data-target="analysis"><i class="ri-pulse-line"></i><span>分析</span></button>
-        <button class="tab" data-target="profile"><i class="ri-user-3-line"></i><span>个人中心</span></button>
         <button class="tab" data-target="status"><i class="ri-database-2-line"></i><span>数据状态</span></button>
         <button class="tab" data-target="update"><i class="ri-refresh-line"></i><span>数据更新</span></button>
         <button class="tab" data-target="index-daily"><i class="ri-line-chart-line"></i><span>指数日线</span></button>
@@ -869,9 +907,7 @@
         <div class="nav-group">
           <button class="tab sub" data-target="backup"><i class="ri-archive-line"></i><span>数据库备份</span></button>
           <button class="tab sub" data-target="restore"><i class="ri-arrow-go-back-line"></i><span>数据库恢复</span></button>
-          <button class="tab sub" data-target="stock-sync"><i class="ri-refresh-line"></i><span>股票数据同步</span></button>
           <button class="tab sub" data-target="trading-calendar"><i class="ri-calendar-check-line"></i><span>交易日历</span></button>
-          <button class="tab sub" data-target="sw-sync"><i class="ri-line-chart-line"></i><span>申万数据同步</span></button>
         </div>
         <button class="tab" data-target="sw_data"><i class="ri-line-chart-line"></i><span>申万数据</span></button>
       </nav>
@@ -889,75 +925,11 @@
       <div class="container">
         <!-- 行情section已移除 -->
 
-        <!-- 查询 -->
+        <!-- 龙虎榜机构追踪（历史行情查询已并入「分析 → 个股详情」） -->
         <section id="query" class="section">
           <div class="card">
-            <div class="tabs">
-              <button class="tab-btn active" data-tab="historical">历史行情查询</button>
-              <button class="tab-btn" data-tab="lhb">龙虎榜机构追踪</button>
-            </div>
-            
-            <!-- 历史行情查询 -->
-            <div class="tab-content active" id="historical">
-              <div class="status" id="historicalDataSourceStatus">数据来源：CSV 文件</div>
-              <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                <input id="queryCode" class="input" placeholder="股票代码，如 TEST" />
-                <input id="startDate" type="date" class="input" placeholder="开始时间" />
-                <input id="endDate" type="date" class="input" placeholder="结束时间" />
-
-                <div style="display:flex; gap:12px; align-items:center;">
-                  <span style="font-size:14px;">数据来源：</span>
-                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
-                    <input type="radio" name="dailyDataSource" value="csv" checked />
-                    <span>CSV</span>
-                  </label>
-                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
-                    <input type="radio" name="dailyDataSource" value="database" />
-                    <span>后端数据库</span>
-                  </label>
-                </div>
-                
-                <!-- 复权类型选择 -->
-                <div style="display:flex; gap:12px; align-items:center;">
-                  <span style="font-size:14px;">复权方式：</span>
-                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
-                    <input type="radio" name="adjustType" value="qfq" checked />
-                    <span>前复权</span>
-                  </label>
-                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
-                    <input type="radio" name="adjustType" value="hfq" />
-                    <span>后复权</span>
-                  </label>
-                  <label style="display:flex; align-items:center; gap:4px; font-size:14px;">
-                    <input type="radio" name="adjustType" value="none" />
-                    <span>不复权</span>
-                  </label>
-                </div>
-                
-                <button id="queryBtn" class="btn">查询</button>
-              </div>
-              <table class="table">
-                <thead>
-                  <tr><th>日期</th><th>开盘</th><th>收盘</th><th>最高</th><th>最低</th><th>成交量</th><th>成交额</th><th>换手率</th><th>流通股本</th></tr>
-                </thead>
-                <tbody id="queryTable"></tbody>
-              </table>
-              <!-- 分页控件 -->
-              <div class="pagination" style="display: flex; justify-content: center; margin-top: 16px; align-items: center; gap: 8px;">
-                <button id="prevPage" class="btn outline" disabled>上一页</button>
-                <span>第 <span id="currentPage">1</span>/<span id="totalPages">1</span> 页</span>
-                <button id="nextPage" class="btn outline" disabled>下一页</button>
-                <select id="pageSize" class="input" style="width: auto;">
-                  <option value="20">20条/页</option>
-                  <option value="50">50条/页</option>
-                  <option value="100">100条/页</option>
-                </select>
-              </div>
-            </div>
-            
-            <!-- 龙虎榜机构追踪 -->
-            <div class="tab-content" id="lhb">
-              <div class="status">龙虎榜机构交易数据</div>
+            <h3>龙虎榜机构追踪</h3>
+            <div id="lhb">
               <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
                 <div style="display:flex; align-items:center; gap:4px;">
                   <span>日期：</span>
@@ -988,126 +960,82 @@
 
         <!-- 数据状态 -->
         <section id="status" class="section">
+          <!-- 巡检总览（服务端批量巡检） -->
+          <div class="card">
+            <div class="scan-header">
+              <h3 style="margin: 0;">数据巡检</h3>
+              <div class="scan-actions">
+                <button class="btn" id="scanStartBtn">立即巡检</button>
+                <button class="btn outline danger" id="scanStopBtn" disabled>停止</button>
+              </div>
+            </div>
+            <div class="status" id="scanMessage">尚未巡检</div>
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-top: 12px;">
+              <div class="stat-card">
+                <div class="stat-number" id="scanTotal">—</div>
+                <div class="stat-label">股票总数</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-number" id="scanPassed">—</div>
+                <div class="stat-label">通过</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-number" id="scanWarning">—</div>
+                <div class="stat-label">警告</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-number" id="scanFailed">—</div>
+                <div class="stat-label">失败</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-number" id="scanPassRate">—</div>
+                <div class="stat-label">通过率</div>
+              </div>
+            </div>
+            <div id="scanProgress" style="margin-top: 14px; display: none;">
+              <div class="progress-container">
+                <div class="progress-bar" id="scanProgressBar" style="width: 0%"></div>
+              </div>
+              <div id="scanProgressText" style="margin-top: 8px; font-size: 14px; color: var(--muted);">巡检中...</div>
+            </div>
+
+            <!-- 问题明细 -->
+            <div style="margin-top: 18px;">
+              <div class="scan-header">
+                <h4 style="margin: 0; font-size: 15px;">问题明细</h4>
+                <div class="scan-actions">
+                  <select id="scanRunSelect" class="input" style="width: auto;"></select>
+                  <button class="btn outline" id="scanExportBtn" disabled>导出 CSV</button>
+                  <button class="btn outline" id="scanRepairBtn" disabled title="为问题股票生成补数任务（走既有下载链路，不直接改库）">生成补数任务</button>
+                </div>
+              </div>
+              <div id="scanFindingsEmpty" class="status">暂无问题记录</div>
+              <div style="max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; display: none;" id="scanFindingsContainer">
+                <table class="table" style="width: 100%; border-collapse: collapse;">
+                  <thead>
+                    <tr>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">代码</th>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">名称</th>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">状态</th>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">严重度</th>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">记录数</th>
+                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">问题</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scanFindingsTable"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="tabs">
-              <button class="tab-btn active" data-tab="data-integrity">数据完整性检查</button>
-              <button class="tab-btn" data-tab="data-format">数据格式标准化</button>
+              <button class="tab-btn active" data-tab="data-format">数据格式标准化</button>
               <button class="tab-btn" data-tab="outlier-handling">CSV异常值处理</button>
             </div>
-            
-            <!-- 数据完整性检查 -->
-            <div class="tab-content active" id="data-integrity">
-              <div class="status">数据完整性检查状态</div>
-              <div id="integrityStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
-                <div class="stat-card">
-                  <div class="stat-number" id="integrityTotal">0</div>
-                  <div class="stat-label">总记录数</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="integrityMissing">0</div>
-                  <div class="stat-label">缺失记录</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="integrityComplete">0%</div>
-                  <div class="stat-label">完整性百分比</div>
-                </div>
-              </div>
-              <div style="margin-top: 20px;">
-                <button class="btn" id="checkIntegrityBtn">执行完整性检查</button>
-                <div id="integrityProgress" style="margin-top: 16px; display: none;">
-                  <div class="progress-container">
-                    <div class="progress-bar" id="integrityProgressBar" style="width: 0%"></div>
-                  </div>
-                  <div id="integrityProgressText" style="margin-top: 8px; font-size: 14px;">检查中...</div>
-                </div>
-                <!-- 完整性检查结果容器 -->
-                <div id="integrityResultsContainer" style="margin-top: 20px; max-height: 500px; overflow-y: auto; border: 1px solid #e0e0e0; border-radius: 4px; display: none;">
-                  <style>
-                    .status-badge {
-                      display: inline-block;
-                      padding: 4px 8px;
-                      border-radius: 4px;
-                      font-size: 12px;
-                      font-weight: 500;
-                    }
-                    .status-complete {
-                      background-color: #d4edda;
-                      color: #155724;
-                    }
-                    .status-partial {
-                      background-color: #fff3cd;
-                      color: #856404;
-                    }
-                    .status-missing {
-                      background-color: #f8d7da;
-                      color: #721c24;
-                    }
-                    #integrityResultsTable tr {
-                      border-bottom: 1px solid #e0e0e0;
-                    }
-                    #integrityResultsTable tr:nth-child(even) {
-                      background-color: #f8f9fa;
-                    }
-                    #integrityResultsTable tr:hover {
-                      background-color: #e9ecef;
-                    }
-                    #integrityResultsTable td {
-                      padding: 10px;
-                      text-align: left;
-                    }
-                    #integrityResultsTable td:nth-child(1) { min-width: 100px; }
-                    #integrityResultsTable td:nth-child(2) { min-width: 150px; }
-                    #integrityResultsTable td:nth-child(3) { min-width: 80px; }
-                    #integrityResultsTable td:nth-child(4) { min-width: 100px; }
-                    #integrityResultsTable td:nth-child(5) { min-width: 200px; }
-                    /* 调整容器最大高度，为表头留出空间 */
-                    #integrityResultsContainer {
-                      max-height: 500px;
-                    }
-                  </style>
-                  <div style="padding: 12px; background: #f8f9fa; border-bottom: 1px solid #e0e0e0;">
-                    <h4 style="margin: 0 0 10px 0; font-size: 16px; color: #333;">数据完整性检查结果</h4>
-                    <div style="display: flex; align-items: center; gap: 16px; font-size: 14px;">
-                      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                        <input type="radio" name="showComplete" value="all" checked style="cursor: pointer;">
-                        显示所有记录
-                      </label>
-                      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                        <input type="radio" name="showComplete" value="onlyProblem" style="cursor: pointer;">
-                        仅显示问题记录
-                      </label>
-                    </div>
-                  </div>
-                  <div style="padding: 0 12px;">
-                    <div style="overflow-x: auto;">
-                      <!-- 使用单一表格，通过容器实现滚动，保持列宽一致 -->
-                      <div style="max-height: 400px; overflow-y: auto; border: 1px solid #e0e0e0;">
-                        <table class="table" style="width: 100%; border-collapse: collapse;">
-                          <!-- 表头部分，设置sticky定位 -->
-                          <thead>
-                            <tr>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 100px;">股票代码</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 150px;">股票名称</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 80px;">记录数</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 100px;">状态</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 200px;">问题</th>
-                            </tr>
-                          </thead>
-                          <!-- 内容部分 -->
-                          <tbody id="integrityResultsTable">
-                            <!-- 检查结果将通过JavaScript动态填充 -->
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                </div><!-- 闭合恢复区域容器 -->
-              </div>
-            </div>
-            
+
             <!-- 数据格式标准化 -->
-            <div class="tab-content" id="data-format">
+            <div class="tab-content active" id="data-format">
               <div class="status">数据格式标准化状态</div>
               <div id="formatStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
                 <div class="stat-card">
@@ -1133,23 +1061,23 @@
                 </div>
                 
                 <!-- 格式标准化检查结果列表 -->
-                <div id="formatResultsContainer" style="margin-top: 20px; max-height: 500px; overflow-y: auto; border: 1px solid #e0e0e0; border-radius: 4px; display: none;">
-                  <div style="padding: 12px; background: #f8f9fa; border-bottom: 1px solid #e0e0e0;">
-                    <h4 style="margin: 0 0 10px 0; font-size: 16px; color: #333;">格式标准化检查结果</h4>
+                <div id="formatResultsContainer" style="margin-top: 20px; max-height: 500px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; display: none;">
+                  <div style="padding: 12px; background: var(--inset); border-bottom: 1px solid var(--border);">
+                    <h4 style="margin: 0 0 10px 0; font-size: 16px; color: var(--text);">格式标准化检查结果</h4>
                   </div>
                   <div style="padding: 0 12px;">
                     <div style="overflow-x: auto;">
-                      <div style="max-height: 400px; overflow-y: auto; border: 1px solid #e0e0e0;">
+                      <div style="max-height: 400px; overflow-y: auto; border: 1px solid var(--border);">
                         <table class="table" style="width: 100%; border-collapse: collapse;">
                           <!-- 表头部分，设置sticky定位 -->
                           <thead>
                             <tr>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 100px;">检查时间</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 100px;">股票代码</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 150px;">股票名称</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 80px;">状态</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 400px;">检查详情</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0; position: sticky; top: 0; background: #fafafa; min-width: 200px;">问题</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 100px;">检查时间</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 100px;">股票代码</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 150px;">股票名称</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 80px;">状态</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 400px;">检查详情</th>
+                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 200px;">问题</th>
                             </tr>
                           </thead>
                           <!-- 内容部分 -->
@@ -1183,7 +1111,8 @@
               </div>
               <div style="margin-top: 20px;">
                 <button class="btn" id="detectOutliersBtn">检测异常值</button>
-                <button class="btn outline" id="handleOutliersBtn" style="margin-left: 8px;">处理异常值</button>
+                <!-- 处理异常值按钮暂无真实实现（自动修复待立项），先隐藏以免误导操作 -->
+                <button class="btn outline" id="handleOutliersBtn" style="margin-left: 8px; display: none;" aria-hidden="true">处理异常值</button>
                 <div id="outlierProgress" style="margin-top: 16px; display: none;">
                   <div class="progress-container">
                     <div class="progress-bar" id="outlierProgressBar" style="width: 0%"></div>
@@ -1191,9 +1120,9 @@
                   <div id="outlierProgressText" style="margin-top: 8px; font-size: 14px;">处理中...</div>
                 </div>
                 <!-- 股票列表容器 -->
-                <div id="stockListContainer" style="margin-top: 16px; max-height: 400px; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; padding: 16px; display: none; background-color: #fafafa;">
-                  <h4 style="margin-top: 0; margin-bottom: 16px; color: #333;">检测结果列表</h4>
-                  <div style="display: flex; align-items: center; font-weight: bold; padding: 8px 0; border-bottom: 2px solid #ddd; margin-bottom: 8px; font-size: 12px;">
+                <div id="stockListContainer" style="margin-top: 16px; max-height: 400px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; padding: 16px; display: none; background-color: var(--panel-stock);">
+                  <h4 style="margin-top: 0; margin-bottom: 16px; color: var(--text);">检测结果列表</h4>
+                  <div style="display: flex; align-items: center; font-weight: bold; padding: 8px 0; border-bottom: 2px solid var(--border); margin-bottom: 8px; font-size: 12px;">
                     <div style="width: 10%;">股票代码</div>
                     <div style="width: 15%;">股票名字</div>
                     <div style="width: 10%; text-align: center;">准确性</div>
@@ -1213,7 +1142,7 @@
                     transition: background-color 0.2s;
                   }
                   .stock-result-item:hover {
-                    background-color: rgba(240, 240, 240, 0.6);
+                    background-color: var(--inset);
                   }
                 </style>
               </div>
@@ -1227,101 +1156,99 @@
 
         <!-- 数据更新 -->
         <section id="update" class="section">
-          <div class="grid">
-            <div class="card">
-              <h3>数据库连接</h3>
-              <div class="status">后端数据库与连接池状态</div>
-              <div class="db-status-panel">
-                <div class="db-status-main">
-                  <div>
-                    <div class="db-status-label">连接状态</div>
-                    <div class="db-status-value" id="updateQdb">-</div>
-                  </div>
-                  <span class="db-status-pill" id="updateQdbParams">检测中</span>
-                </div>
-                <div class="db-metrics">
-                  <div class="db-metric">
-                    <span>基础股票</span>
-                    <strong id="updateBasicCount">-</strong>
-                  </div>
-                  <div class="db-metric">
-                    <span>可用连接</span>
-                    <strong id="poolAvailableConnections">-</strong>
-                  </div>
-                  <div class="db-metric">
-                    <span>当前连接</span>
-                    <strong id="poolTotalConnections">-</strong>
-                  </div>
-                  <div class="db-metric">
-                    <span>连接范围</span>
-                    <strong id="poolConnectionRange">-</strong>
-                  </div>
-                </div>
+          <!-- 状态刷新：控制整页状态轮询，页面级工具栏 -->
+          <div class="card refresh-bar">
+            <div class="refresh-bar-label">
+              <i class="ri-loop-right-line"></i>
+              <span>状态刷新</span>
+            </div>
+            <div class="refresh-bar-modes">
+              <label class="refresh-option">
+                <input type="radio" name="refreshMode" value="auto">
+                <span>自动刷新</span>
+              </label>
+              <label class="refresh-option">
+                <input type="radio" name="refreshMode" value="manual" checked>
+                <span>手动刷新</span>
+              </label>
+            </div>
+            <div id="autoRefreshSettings" class="refresh-bar-interval" style="display:none;">
+              <span>间隔</span>
+              <select id="refreshInterval" class="input">
+                <option value="1000">1 秒</option>
+                <option value="3000" selected>3 秒</option>
+                <option value="5000">5 秒</option>
+                <option value="10000">10 秒</option>
+                <option value="30000">30 秒</option>
+              </select>
+            </div>
+            <div id="manualRefreshSettings" class="refresh-bar-manual">
+              <button class="btn outline" id="manualRefreshBtn"><i class="ri-refresh-line"></i>立即刷新</button>
+            </div>
+          </div>
+
+          <div class="card db-strip">
+            <div class="db-strip-head">
+              <span class="db-status-label">数据库连接</span>
+              <span class="db-status-value" id="updateQdb">-</span>
+              <span class="db-status-pill" id="updateQdbParams">检测中</span>
+            </div>
+            <div class="db-metrics db-metrics-inline">
+              <div class="db-metric">
+                <span>基础股票</span>
+                <strong id="updateBasicCount">-</strong>
               </div>
-              
-              <!-- 刷新模式控制 -->
-              <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e0e0e0;">
-                <h4 style="margin: 0 0 12px 0; font-size: 14px; color: #333;">刷新模式</h4>
-                <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 12px;">
-                  <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                    <input type="radio" name="refreshMode" value="auto" style="cursor: pointer;">
-                    <span>自动刷新</span>
-                  </label>
-                  <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                    <input type="radio" name="refreshMode" value="manual" checked style="cursor: pointer;">
-                    <span>手动刷新</span>
-                  </label>
-                </div>
-                <div id="autoRefreshSettings" style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
-                  <span>刷新间隔：</span>
-                  <select id="refreshInterval" class="input" style="width: auto;">
-                    <option value="1000">1秒</option>
-                    <option value="3000" selected>3秒</option>
-                    <option value="5000">5秒</option>
-                    <option value="10000">10秒</option>
-                    <option value="30000">30秒</option>
-                  </select>
-                </div>
-                <div id="manualRefreshSettings" style="display: none;">
-                  <button class="btn" id="manualRefreshBtn">手动刷新</button>
-                </div>
+              <div class="db-metric">
+                <span>可用连接</span>
+                <strong id="poolAvailableConnections">-</strong>
+              </div>
+              <div class="db-metric">
+                <span>当前连接</span>
+                <strong id="poolTotalConnections">-</strong>
+              </div>
+              <div class="db-metric">
+                <span>连接范围</span>
+                <strong id="poolConnectionRange">-</strong>
               </div>
             </div>
-            <div class="card">
-              <h3>触发更新</h3>
-              <div class="status">后台执行采集脚本</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn outline" id="updateFull">生成全量更新任务</button>
-              </div>
-              <div id="updateFullStatus" class="status" style="margin-top:8px;">未触发</div>
-            </div>
-            <div class="card">
+          </div>
+
+          <div class="card">
+            <div class="card-head queue-head">
               <h3>任务队列更新</h3>
-              <div class="status">按队列执行任务</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn" id="queueUpdateStart">启动</button>
-                <button class="btn outline" id="queueUpdateToggle" disabled>暂停</button>
-                <button class="btn outline danger" id="queueUpdateStop" disabled>结束</button>
-              </div>
-              <div id="queueUpdateStatus" class="status" style="margin-top:8px;">空闲</div>
-              <div id="queueUpdateSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
-              <div id="queueUpdateEstimate" class="queue-estimate" aria-live="polite">
-                <span><small>当前速度</small><strong id="queueUpdateSpeed">--</strong></span>
-                <span><small>预计剩余</small><strong id="queueUpdateEta">--</strong></span>
-                <span><small>预计完成</small><strong id="queueUpdateFinish">--</strong></span>
-              </div>
-              <div id="queueUpdateCurrentCodes" class="queue-current-codes"></div>
-              <div id="queueUpdateBlocks" class="queue-blocks" aria-label="任务下载进度小方块"></div>
-              <div class="queue-legend">
-                <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
-                <span class="queue-legend-item"><i class="queue-block active"></i>下载中</span>
-                <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
+              <div class="gen-block">
+                <button class="btn outline" id="updateFull">生成全量更新任务</button>
+                <div id="updateFullStatus" class="status">未触发</div>
               </div>
             </div>
+            <div class="status">按队列执行已生成的任务；「生成全量更新任务」把全部股票日线加入队列</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+              <button class="btn" id="queueUpdateStart">启动</button>
+              <button class="btn outline" id="queueUpdateToggle" disabled>暂停</button>
+              <button class="btn outline danger" id="queueUpdateStop" disabled>结束</button>
+            </div>
+            <div id="queueUpdateStatus" class="status" style="margin-top:8px;">空闲</div>
+            <div id="queueUpdateSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
+            <div id="queueUpdateEstimate" class="queue-estimate" aria-live="polite">
+              <span><small>当前速度</small><strong id="queueUpdateSpeed">--</strong></span>
+              <span><small>预计剩余</small><strong id="queueUpdateEta">--</strong></span>
+              <span><small>预计完成</small><strong id="queueUpdateFinish">--</strong></span>
+            </div>
+            <div id="queueUpdateCurrentCodes" class="queue-current-codes"></div>
+            <div id="queueUpdateBlocks" class="queue-blocks" aria-label="任务下载进度小方块"></div>
+            <div class="queue-legend">
+              <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
+              <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
+              <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
+            </div>
+          </div>
+
+          <div class="section-subhead">独立更新任务</div>
+          <div class="grid grid-3">
             <div class="card">
               <h3>复权因子更新</h3>
-              <div class="status">更新股票复权因子数据</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <div class="status">更新股票复权因子数据，每次重下全部股票</div>
+              <div class="task-actions">
                 <button class="btn" id="updateAdjustFactor">更新复权因子</button>
                 <button class="btn outline" id="updateAdjustFactorToggle" disabled>暂停</button>
               </div>
@@ -1337,8 +1264,8 @@
             </div>
             <div class="card">
               <h3>金融数据更新</h3>
-              <div class="status">更新股票财务数据</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <div class="status">更新股票财务数据，默认只补缺失股票</div>
+              <div class="task-actions">
                 <button class="btn" id="updateFinancialData">更新金融数据</button>
                 <button class="btn outline" id="updateFinancialDataToggle" disabled>暂停</button>
                 <label class="refresh-option" title="默认只补缺失的股票；勾选后重新下载全部股票（耗时更长）">
@@ -1357,10 +1284,10 @@
               </div>
             </div>
             <div class="card">
-              <h3>更新指数成份</h3>
-              <div class="status">更新指数成份股数据</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn" id="updateIndexComponents" style="z-index: 100; position: relative;">更新指数成份</button>
+              <h3>指数成份更新</h3>
+              <div class="status">更新指数成份股数据，默认只补缺失指数</div>
+              <div class="task-actions">
+                <button class="btn" id="updateIndexComponents">更新指数成份</button>
                 <button class="btn outline" id="updateIndexComponentsToggle" disabled>暂停</button>
                 <label class="refresh-option" title="默认只补缺失的指数；勾选后重新抓取全部指数（耗时更长）">
                   <input type="checkbox" id="indexComponentsRefresh" />
@@ -1490,22 +1417,34 @@
           
           <div class="card">
             <h3>最近任务</h3>
-            <table class="table">
-              <thead>
-                <tr><th>名称</th><th>函数</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>结果</th></tr>
-              </thead>
-              <tbody id="recentTasksTable"></tbody>
-            </table>
+            <div class="table-wrap">
+              <table class="table task-table">
+                <colgroup>
+                  <col style="width:18%"><col style="width:22%"><col style="width:7%">
+                  <col style="width:12%"><col style="width:12%"><col style="width:29%">
+                </colgroup>
+                <thead>
+                  <tr><th>名称</th><th>函数</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>结果</th></tr>
+                </thead>
+                <tbody id="recentTasksTable"></tbody>
+              </table>
+            </div>
           </div>
-          
+
           <div class="card">
             <h3>调度任务列表</h3>
-            <table class="table">
-              <thead>
-                <tr><th>名称</th><th>类型</th><th>函数</th><th>下次运行</th><th>状态</th></tr>
-              </thead>
-              <tbody id="schedulesTable"></tbody>
-            </table>
+            <div class="table-wrap">
+              <table class="table task-table">
+                <colgroup>
+                  <col style="width:20%"><col style="width:7%"><col style="width:36%">
+                  <col style="width:16%"><col style="width:21%">
+                </colgroup>
+                <thead>
+                  <tr><th>名称</th><th>类型</th><th>函数</th><th>下次运行</th><th>状态</th></tr>
+                </thead>
+                <tbody id="schedulesTable"></tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -1523,15 +1462,27 @@
 
           <div class="card">
             <h3>过滤</h3>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content: space-between; align-items: center;">
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <select id="taskTypeFilter" class="input"><option value="">全部类型</option></select>
-                <select id="taskStatusFilter" class="input"><option value="">全部状态</option></select>
-                <input id="taskParamSearch" class="input" placeholder="参数包含..." />
-                <button class="btn" id="taskApply">应用筛选</button>
-                <button class="btn" id="taskRetryFailed">失败重试</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="taskTypeFilter" class="input"><option value="">全部类型</option></select>
+              <select id="taskStatusFilter" class="input"><option value="">全部状态</option></select>
+              <input id="taskParamSearch" class="input" placeholder="参数包含..." />
+              <button class="btn" id="taskApply">应用筛选</button>
+              <button class="btn" id="taskRetryFailed">失败重试</button>
+              <label class="task-auto-refresh" title="仅当存在待处理/处理中任务时每 5 秒自动刷新"><input type="checkbox" id="taskAutoRefresh" checked /> 自动刷新</label>
+            </div>
+          </div>
+
+          <div class="card task-danger-card">
+            <h3>危险操作</h3>
+            <div class="task-danger-actions">
+              <div class="task-danger-item">
+                <button class="btn outline danger" id="taskDeleteFiltered" disabled>删除当前筛选结果</button>
+                <span class="muted" id="taskDeleteFilteredHint">需先设置筛选条件</span>
               </div>
-              <button class="btn" id="taskDeleteAll">删除所有任务</button>
+              <div class="task-danger-item">
+                <button class="btn outline danger" id="taskDeleteAll">删除所有任务</button>
+                <span class="muted">清空全部任务，不可恢复</span>
+              </div>
             </div>
           </div>
           <div class="card" id="taskListCard">
@@ -1547,7 +1498,7 @@
                 left: 0;
                 right: 0;
                 bottom: 0;
-                background-color: rgba(255, 255, 255, 0.8);
+                background-color: var(--overlay);
                 display: flex;
                 flex-direction: column;
                 justify-content: center;
@@ -1573,14 +1524,28 @@
             </style>
             <table class="table">
               <thead>
-                <tr><th>类型</th><th>描述</th><th>参数</th><th>状态</th><th>优先级</th><th>创建时间</th><th>开始时间</th><th>结束时间</th></tr>
+                <tr><th>类型</th><th>描述</th><th>参数</th><th>状态</th><th>优先级</th><th>创建时间</th><th>开始时间</th><th>结束时间</th><th>操作</th></tr>
               </thead>
               <tbody id="taskListTable"></tbody>
             </table>
-            <div id="taskPager" style="display:flex; align-items:center; gap:8px; margin-top:8px;">
+            <div id="taskPager" class="pager-bar">
+              <span id="taskListTotal" class="muted">共 0 条</span>
+              <span class="pager-spacer"></span>
+              <label class="page-size">每页
+                <select id="taskPageSize" class="input">
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                  <option value="200">200</option>
+                  <option value="500">500</option>
+                </select>
+              </label>
               <button class="btn outline" id="taskPrev">上一页</button>
               <span id="taskPageInfo" class="muted">第 1 / 1 页</span>
               <button class="btn outline" id="taskNext">下一页</button>
+              <label class="page-jump">跳至
+                <input id="taskPageJump" class="input" type="number" min="1" value="1" />
+              </label>
+              <button class="btn outline" id="taskPageJumpBtn">跳转</button>
             </div>
           </div>
         </section>
@@ -1588,33 +1553,139 @@
         <!-- 分析 -->
         <section id="analysis" class="section">
           <div class="card">
-            <div class="tabs">
-              <button class="tab-btn active" data-tab="heatmap">热力图分析</button>
+            <nav class="stock-analysis-nav" role="tablist" aria-label="分析视图">
+              <button class="stock-analysis-nav-btn active" id="stockAnalysisTabMarket" role="tab" aria-controls="stockAnalysisPanelMarket" type="button" data-analysis-view="market" aria-selected="true">市场概览</button>
+              <button class="stock-analysis-nav-btn" id="stockAnalysisTabIndustries" role="tab" aria-controls="stockAnalysisPanelIndustries" type="button" data-analysis-view="industries" aria-selected="false" tabindex="-1">行业热度</button>
+              <button class="stock-analysis-nav-btn" id="stockAnalysisTabStock" role="tab" aria-controls="stockAnalysisPanelStock" type="button" data-analysis-view="stock" aria-selected="false" tabindex="-1">个股详情</button>
+              <button class="stock-analysis-nav-btn" id="stockAnalysisTabHealth" role="tab" aria-controls="stockAnalysisPanelHealth" type="button" data-analysis-view="health" aria-selected="false" tabindex="-1">数据健康</button>
+            </nav>
+
+            <div class="stock-analysis-panel active" id="stockAnalysisPanelMarket" data-analysis-panel="market" role="tabpanel" aria-labelledby="stockAnalysisTabMarket">
+              <div class="stock-analysis-heading">
+                <div>
+                  <h3>市场概览</h3>
+                  <p id="stockMarketDate" class="muted">等待加载</p>
+                </div>
+                <button class="btn outline stock-analysis-icon-btn" id="stockMarketRefresh" type="button" title="刷新市场概览" aria-label="刷新市场概览"><i class="ri-refresh-line"></i></button>
+              </div>
+              <div id="stockMarketState" class="stock-analysis-state" aria-live="polite">加载中...</div>
+              <div id="stockMarketMetrics" class="stock-analysis-metrics"></div>
+              <div class="stock-analysis-section-head" id="stockIndexSectionHead"><h4>指数概况</h4></div>
+              <div id="stockIndexList" class="stock-index-list"></div>
             </div>
-            
-            <!-- 热力图分析 -->
-            <div class="tab-content active" id="heatmap">
+
+            <div class="stock-analysis-panel" id="stockAnalysisPanelIndustries" data-analysis-panel="industries" role="tabpanel" aria-labelledby="stockAnalysisTabIndustries" hidden>
+              <div class="stock-analysis-heading">
+                <div>
+                  <h3>申万行业热度</h3>
+                  <p id="stockIndustryDate" class="muted">按最近有效交易日涨跌幅排序</p>
+                </div>
+                <button class="btn outline stock-analysis-icon-btn" id="stockIndustryRefresh" type="button" title="刷新行业排行" aria-label="刷新行业排行"><i class="ri-refresh-line"></i></button>
+              </div>
+              <div id="stockIndustryState" class="stock-analysis-state" aria-live="polite">加载中...</div>
+              <div class="stock-industry-layout">
+                <div id="stockIndustryList" class="stock-industry-list" aria-label="行业涨跌排行"></div>
+                <section class="stock-constituents" aria-label="行业成分股">
+                  <div class="stock-analysis-section-head">
+                    <h4 id="stockConstituentTitle">选择行业查看成分股</h4>
+                    <button class="btn outline stock-analysis-icon-btn" id="stockConstituentRefresh" type="button" title="刷新成分股" aria-label="刷新成分股" disabled><i class="ri-refresh-line"></i></button>
+                  </div>
+                  <div id="stockConstituentState" class="stock-analysis-state">尚未选择行业</div>
+                  <div id="stockConstituentList" class="stock-constituent-list"></div>
+                </section>
+              </div>
+            </div>
+
+            <div class="stock-analysis-panel" id="stockAnalysisPanelStock" data-analysis-panel="stock" role="tabpanel" aria-labelledby="stockAnalysisTabStock" hidden>
+              <div class="stock-analysis-heading">
+                <div>
+                  <h3>个股详情</h3>
+                  <p id="stockDetailSubtitle" class="muted">查看复权日线、财务指标与历史行情明细</p>
+                </div>
+                <form id="stockDetailForm" class="stock-detail-form" novalidate>
+                  <label for="stockDetailCode">股票代码</label>
+                  <input id="stockDetailCode" class="input" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6 位代码" required />
+                  <button class="btn" type="submit"><i class="ri-search-line"></i> 查询</button>
+                </form>
+              </div>
+              <div id="stockDetailState" class="stock-analysis-state" aria-live="polite"></div>
+              <div class="stock-analysis-section-head"><h4>复权日线</h4></div>
+              <div id="stockPriceChart" class="stock-analysis-chart" role="img" aria-label="个股复权收盘价和成交量走势"></div>
+              <div class="stock-analysis-section-head stock-financial-head">
+                <h4>财务指标历史</h4>
+                <label for="stockFinancialMetric">指标</label>
+                <select id="stockFinancialMetric" class="input">
+                  <option value="CM_NPAS">净利润</option>
+                  <option value="CM_TOR">营业收入</option>
+                  <option value="CM_ROE">净资产收益率</option>
+                  <option value="GCP_TORGR">营业收入增长率</option>
+                  <option value="CM_PER">市盈率</option>
+                </select>
+              </div>
+              <div id="stockFinancialState" class="stock-analysis-state"></div>
+              <div id="stockFinancialChart" class="stock-analysis-chart stock-analysis-chart-short" role="img" aria-label="个股财务指标历史趋势"></div>
+
+              <div class="stock-analysis-section-head stock-detail-table-head">
+                <h4>行情明细</h4>
+                <div class="stock-detail-form">
+                  <input id="stockDetailStartDate" type="date" class="input" aria-label="开始日期" />
+                  <input id="stockDetailEndDate" type="date" class="input" aria-label="结束日期" />
+                  <select id="stockDetailAdjust" class="input" aria-label="复权方式">
+                    <option value="qfq">前复权</option>
+                    <option value="hfq">后复权</option>
+                    <option value="none">不复权</option>
+                  </select>
+                  <button id="stockDetailTableQuery" class="btn outline" type="button">查询明细</button>
+                </div>
+              </div>
+              <div id="stockDetailTableState" class="stock-analysis-state" aria-live="polite"></div>
+              <div class="stock-detail-table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量</th><th>成交额</th><th>换手率</th><th>流通股本</th></tr>
+                  </thead>
+                  <tbody id="stockDetailTable"></tbody>
+                </table>
+              </div>
+              <div id="stockDetailPager" class="pager-bar">
+                <span id="stockDetailListTotal" class="muted">共 0 条</span>
+                <span class="pager-spacer"></span>
+                <label class="page-size">每页
+                  <select id="stockDetailPageSize" class="input">
+                    <option value="20">20</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                  </select>
+                </label>
+                <button class="btn outline" id="stockDetailPrev">上一页</button>
+                <span id="stockDetailPageInfo" class="muted">第 1 / 1 页</span>
+                <button class="btn outline" id="stockDetailNext">下一页</button>
+              </div>
+            </div>
+
+            <div class="stock-analysis-panel" id="stockAnalysisPanelHealth" data-analysis-panel="health" role="tabpanel" aria-labelledby="stockAnalysisTabHealth" hidden>
               <div class="heatmap-shell">
                 <div class="heatmap-toolbar">
                   <div>
-                    <h3 class="heatmap-title">股票数据更新健康看板</h3>
-                    <p class="heatmap-caption">按数据新鲜度排序，优先展示最需要处理的股票。先看待更新列表，再生成增量任务补齐缺口。</p>
-                    <div class="heatmap-note" id="heatmapUpdatedAt">
+                    <h3 class="heatmap-title">数据健康</h3>
+                    <p class="heatmap-caption">按滞后程度排序，优先展示最需要处理的股票。判定基准日与交易日差由后端依据交易日历计算，先看待更新列表，再生成增量任务补齐缺口。</p>
+                    <div class="heatmap-note">
                       <i class="ri-information-line"></i>
-                      15:00 前按上一交易日判断，15:00 后按当日判断
+                      <span id="heatmapUpdatedAt">加载中…</span>
                     </div>
                   </div>
                   <div class="heatmap-controls">
                     <div style="display:flex; align-items:center; gap:6px;">
-                      <span>周期：</span>
+                      <span>滞后阈值：</span>
                       <select id="heatmapPeriod" class="input">
-                        <option value="7">最近7天</option>
-                        <option value="30" selected>最近30天</option>
-                        <option value="90">最近90天</option>
+                        <option value="5">5 个交易日</option>
+                        <option value="10" selected>10 个交易日</option>
+                        <option value="20">20 个交易日</option>
+                        <option value="60">60 个交易日</option>
                       </select>
                     </div>
                     <button id="generateIncrementalTasks" class="btn outline">生成增量更新任务</button>
-                    <button id="heatmapRefresh" class="btn">刷新</button>
+                    <button id="heatmapRefresh" class="btn outline stock-analysis-icon-btn" title="刷新" aria-label="刷新"><i class="ri-refresh-line"></i></button>
                   </div>
                 </div>
 
@@ -1627,7 +1698,7 @@
                   <div class="heatmap-kpi">
                     <span class="heatmap-kpi-label">及时更新</span>
                     <span class="heatmap-kpi-value">0%</span>
-                    <span class="heatmap-kpi-subtext">今日与昨日更新占比</span>
+                    <span class="heatmap-kpi-subtext">最新与滞后1日占比</span>
                   </div>
                   <div class="heatmap-kpi">
                     <span class="heatmap-kpi-label">待关注</span>
@@ -1635,9 +1706,9 @@
                     <span class="heatmap-kpi-subtext">需要更新与严重滞后</span>
                   </div>
                   <div class="heatmap-kpi">
-                    <span class="heatmap-kpi-label">当前页覆盖</span>
+                    <span class="heatmap-kpi-label">当前页</span>
                     <span class="heatmap-kpi-value">0 / 0</span>
-                    <span class="heatmap-kpi-subtext">便于快速定位区间</span>
+                    <span class="heatmap-kpi-subtext">按滞后优先排序</span>
                   </div>
                 </div>
 
@@ -1719,7 +1790,7 @@
               <div class="status">数据库备份管理</div>
               <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
                 <button id="backupBtn" class="btn"><i class="ri-save-line" style="margin-right: 6px;"></i>执行备份</button>
-                <span id="backupStatus" style="color: #666;">就绪</span>
+                <span id="backupStatus" style="color: var(--muted);">就绪</span>
               </div>
               <table class="table">
                 <thead>
@@ -1739,7 +1810,6 @@
               <!-- 数据源选择：默认只显示一个区块，其余隐藏（见 .restore-panel） -->
               <div class="restore-picker" role="tablist" aria-label="选择要恢复的数据源">
                 <button class="restore-chip active" data-source="stock" role="tab" aria-selected="true">股票数据</button>
-                <button class="restore-chip" data-source="sw" role="tab" aria-selected="false">申万数据</button>
                 <button class="restore-chip" data-source="adjustFactor" role="tab" aria-selected="false">复权因子</button>
                 <button class="restore-chip" data-source="financial" role="tab" aria-selected="false">财务数据</button>
                 <button class="restore-chip" data-source="indexComponents" role="tab" aria-selected="false">指数成份</button>
@@ -1795,7 +1865,7 @@
 
                   <div class="restore-actions">
                     <button id="stockRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
-                    <span id="restoreStatus" style="color: #666;">就绪</span>
+                    <span id="restoreStatus" style="color: var(--muted);">就绪</span>
                   </div>
 
                   <div id="pipelineProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
@@ -1803,10 +1873,10 @@
                       <span id="pipelineStageText">准备中…</span>
                       <span id="pipelineProgressText">0%</span>
                     </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
                       <div id="pipelineProgressBar" style="width: 0%; height: 20px; background-color: #52c41a; transition: width 0.3s ease;"></div>
                     </div>
-                    <div id="pipelineLog" style="margin-top: 8px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.6; color: #555;"></div>
+                    <div id="pipelineLog" style="margin-top: 8px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.6; color: var(--muted);"></div>
                   </div>
 
                   <div id="restoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
@@ -1814,54 +1884,8 @@
                       <span>恢复进度：</span>
                       <span id="restoreProgressText">0%</span>
                     </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
                       <div id="restoreProgressBar" style="width: 0%; height: 20px; background-color: #2196F3; transition: width 0.3s ease;"></div>
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- 申万数据恢复 -->
-                <div class="restore-panel" data-source="sw">
-                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">申万数据恢复</h4>
-                  <div class="status" style="margin-bottom:12px;">从备份目录恢复申万数据</div>
-
-                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
-                      <input type="radio" name="swMode" value="all" checked />
-                      <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
-                      <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
-                    </label>
-                    <label class="restore-mode">
-                      <input type="radio" name="swMode" value="perFile" />
-                      <span class="mode-name">逐文件恢复</span>
-                      <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
-                    </label>
-                  </div>
-
-                  <details class="restore-advanced">
-                    <summary>高级选项</summary>
-                    <div class="restore-adv-body">
-                      <label class="adv-label">数据目录</label>
-                      <input id="swBackupFileName" type="text" class="input" style="width: 300px;" value="data/sw_index" placeholder="data/sw_index" />
-                    </div>
-                  </details>
-
-                  <div class="restore-hidden-actions" aria-hidden="true">
-                    <button id="swRestoreBtn" class="btn" type="button">执行恢复</button>
-                    <button id="swRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
-                  </div>
-
-                  <div class="restore-actions">
-                    <button id="swRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
-                    <span id="swRestoreStatus" style="color: #666;">就绪</span>
-                  </div>
-                  <div id="swRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-                      <span>恢复进度：</span>
-                      <span id="swRestoreProgressText">0%</span>
-                    </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
-                      <div id="swRestoreProgressBar" style="width: 0%; height: 20px; background-color: #4CAF50; transition: width 0.3s ease;"></div>
                     </div>
                   </div>
                 </div>
@@ -1899,14 +1923,14 @@
 
                   <div class="restore-actions">
                     <button id="adjustFactorRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
-                    <span id="adjustFactorRestoreStatus" style="color: #666;">就绪</span>
+                    <span id="adjustFactorRestoreStatus" style="color: var(--muted);">就绪</span>
                   </div>
                   <div id="adjustFactorRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                       <span>恢复进度：</span>
                       <span id="adjustFactorRestoreProgressText">0%</span>
                     </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
                       <div id="adjustFactorRestoreProgressBar" style="width: 0%; height: 20px; background-color: #9C27B0; transition: width 0.3s ease;"></div>
                     </div>
                   </div>
@@ -1945,14 +1969,14 @@
 
                   <div class="restore-actions">
                     <button id="financialRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
-                    <span id="financialRestoreStatus" style="color: #666;">就绪</span>
+                    <span id="financialRestoreStatus" style="color: var(--muted);">就绪</span>
                   </div>
                   <div id="financialRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                       <span>恢复进度：</span>
                       <span id="financialRestoreProgressText">0%</span>
                     </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
                       <div id="financialRestoreProgressBar" style="width: 0%; height: 20px; background-color: #4CAF50; transition: width 0.3s ease;"></div>
                     </div>
                   </div>
@@ -1991,26 +2015,26 @@
 
                   <div class="restore-actions">
                     <button id="indexComponentsRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
-                    <span id="indexComponentsRestoreStatus" style="color: #666;">就绪</span>
+                    <span id="indexComponentsRestoreStatus" style="color: var(--muted);">就绪</span>
                   </div>
                   <div id="indexComponentsRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                       <span>恢复进度：</span>
                       <span id="indexComponentsRestoreProgressText">0%</span>
                     </div>
-                    <div class="progress-container" style="width: 100%; background-color: #f0f0f0; border-radius: 4px; overflow: hidden; position: relative;">
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
                       <div id="indexComponentsRestoreProgressBar" style="width: 0%; height: 20px; background-color: #e91e63; transition: width 0.3s ease;"></div>
                     </div>
                   </div>
                 </div>
                 
                 <!-- RESULTING AREA -->
-                <div style="margin-top: 16px; margin-bottom: 16px; padding: 16px; background-color: #f5f7fa; border-radius: 6px; width: 100%;">
+                <div style="margin-top: 16px; margin-bottom: 16px; padding: 16px; background-color: var(--panel); border-radius: 6px; width: 100%;">
                 
                 <!-- STOCK LIST -->
                 <div style="margin-bottom: 16px;">
                   <h4 style="margin-bottom: 8px; font-weight: 500;">股票列表</h4>
-                  <div id="stockListContainer" style="max-height: 150px; overflow-y: auto; border: 1px solid #ddd; border-radius: 6px; padding: 8px; background-color: #fff;">
+                  <div id="stockListContainer" style="max-height: 150px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; background-color: var(--surface);">
                     <div id="stockList" style="display: flex; flex-wrap: wrap; gap: 4px;">
                       <!-- 股票代码将动态显示 -->
                       <div class="stock-item placeholder">请点击执行恢复按钮获取股票列表</div>
@@ -2052,35 +2076,6 @@
           </div>
         </section>
 
-        <section id="stock-sync" class="section">
-          <div class="card">
-              <div class="status">股票数据同步状态</div>
-              <!-- 新增外层容器 -->
-              <div style="margin-top: 16px;">
-                <div style="margin-bottom: 16px; padding: 16px; background-color: #f8f9fa; border-radius: 6px;">
-                  <div style="margin-bottom: 12px;">
-                    <label style="display: block; margin-bottom: 4px; font-weight: 500;">主目录：</label>
-                    <input type="text" id="stockMainDir" class="input" style="width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;" placeholder="请输入主目录路径" value="data\daily">
-                  </div>
-                  <div>
-                    <label style="display: block; margin-bottom: 4px; font-weight: 500;">追加目录：</label>
-                    <input type="text" id="stockAdditionalDir" class="input" style="width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;" placeholder="请输入追加目录路径" value="data\daily_append">
-                  </div>
-                </div>
-                <button class="btn" id="startStockSyncBtn">开始同步</button>
-              </div>
-              <!-- 移除了统计卡片 -->
-              <div style="margin-top: 20px;">
-                <div id="stockSyncProgress" style="margin-top: 16px; display: none;">
-                  <div class="progress-container">
-                    <div class="progress-bar" id="stockSyncProgressBar" style="width: 0%"></div>
-                  </div>
-                  <div id="stockSyncProgressText" style="margin-top: 8px; font-size: 14px;">同步中...</div>
-                </div>
-              </div>
-          </div>
-        </section>
-
         <section id="trading-calendar" class="section">
           <div class="card">
               <div class="calendar-toolbar">
@@ -2110,66 +2105,50 @@
           </div>
         </section>
 
-        <section id="sw-sync" class="section">
-          <div class="card">
-              <div class="status">申万数据同步状态</div>
-              
-              <div style="margin-top: 20px; padding: 20px; background: #fafafa; border-radius: 8px; border: 1px solid #e8e8e8;">
-                <div style="margin-bottom: 16px;">
-                  <label style="display: block; margin-bottom: 8px; font-weight: 500;">主目录</label>
-                  <input type="text" id="mainDirectoryInput" style="width: 100%; padding: 8px 12px; border: 1px solid #d9d9d9; border-radius: 4px; font-size: 14px;" placeholder="输入主目录路径" value="data\sw_index">
-                </div>
-                <div style="margin-bottom: 16px;">
-                  <label style="display: block; margin-bottom: 8px; font-weight: 500;">追加目录</label>
-                  <input type="text" id="appendDirectoryInput" style="width: 100%; padding: 8px 12px; border: 1px solid #d9d9d9; border-radius: 4px; font-size: 14px;" placeholder="输入追加目录路径" value="data\sw_index_append">
-                </div>
-              </div>
-
-              <div style="margin-top: 20px;">
-                <button class="btn" id="startSwSyncBtn">开始同步</button>
-                <div id="swSyncProgress" style="margin-top: 16px; display: none;">
-                  <div class="progress-container">
-                    <div class="progress-bar" id="swSyncProgressBar" style="width: 0%"></div>
-                  </div>
-                  <div id="swSyncProgressText" style="margin-top: 8px; font-size: 14px;">同步中...</div>
-                </div>
-              </div>
-          </div>
-        </section>
-
-
         <!-- 申万数据 -->
         <section id="sw_data" class="section">
           <div class="card">
             <div class="tabs">
-              <button class="tab-btn active" data-tab="sw_classification">生成申万分类数据</button>
-              <button class="tab-btn" data-tab="sw_update">申万数据更新</button>
+              <button class="tab-btn active" data-tab="sw_classification">行业分类</button>
+              <button class="tab-btn" data-tab="sw_update">指数行情</button>
             </div>
-            
-            <!-- 生成申万分类数据 -->
-            <div class="tab-content active" id="sw_classification">
-              <div class="status">生成和查询申万行业分类数据</div>
-              <div class="form-group">
-                <label>操作类型</label>
-                <div style="display:flex; gap:8px; margin-bottom:16px;">
-                  <button class="btn" id="generateSwClassification">生成分类数据</button>
-                  <button class="btn outline" id="querySwClassification">查询分类数据</button>
-                </div>
-              </div>
 
+            <!-- 行业分类：行业清单 + 股票归属（横截面，变化慢） -->
+            <div class="tab-content active" id="sw_classification">
+              <h3>行业分类与股票归属</h3>
+              <p class="sw-desc">申万一级/二级/三级行业的清单与行业估值，以及每只股票归属的三级行业。<strong>横截面数据，变化慢</strong>（成分调整、新股归类时才变）。</p>
+              <div class="sw-action-row">
+                <button class="btn" id="generateSwClassification">更新分类与成分</button>
+                <span>更新行业清单与估值，随后同步股票行业归属 → <code>sw_industry_data</code>、<code>sw_industry_stocks</code></span>
+              </div>
+              <div class="sw-action-row">
+                <button class="btn outline" id="querySwClassification">查询分类数据</button>
+                <span>只查看已入库的分类，不抓取</span>
+              </div>
               <div id="swClassificationResult" class="result">
                 <!-- 分类数据结果将在这里显示 -->
               </div>
             </div>
-            
-            <!-- 申万数据更新 -->
+
+            <!-- 指数行情：行业指数日频序列（时间序列，每日更新） -->
             <div class="tab-content" id="sw_update">
-              <div class="status">更新申万行业相关数据</div>
-              <div class="form-group">
-                <label>更新选项</label>
-
+              <h3>行业指数日频行情</h3>
+              <p class="sw-desc">每个行业指数每天的行情与估值（收盘指数、涨跌幅、市盈率、市净率、换手率等）→ 写入 <code>sw_index</code>。<strong>时间序列，每日更新</strong>，已挂定时任务每天 18:00 自动跑。</p>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0;">
+                <button class="btn" id="swIndexStartBtn">开始更新</button>
+                <button class="btn outline danger" id="swIndexStopBtn" disabled>停止</button>
+                <button class="btn outline" id="swIndexRefreshBtn">刷新状态</button>
               </div>
-
+              <div id="swIndexMessage" class="status">空闲</div>
+              <div id="swIndexProgress" style="margin-top:12px; display:none;">
+                <div class="progress-container">
+                  <div class="progress-bar" id="swIndexProgressBar" style="width:0%"></div>
+                </div>
+                <div id="swIndexProgressText" style="margin-top:8px; font-size:14px; color:var(--muted);"></div>
+              </div>
+              <div class="status" style="margin-top:8px; font-size:12px;">
+                增量区间为「表内最新日期 + 1 ~ 今天」；表为空时从 2021-01-01 全量回填。重跑幂等。
+              </div>
             </div>
           </div>
         </section>
@@ -2197,11 +2176,12 @@
       var files = [
         'js/core.js',
         'js/market-data.js',
+        'js/analysis-dashboard.js',
         'js/status-update.js',
         'js/tasks-config.js',
         'js/backup-sync.js'
       ];
-      var v = 'split-20261005';
+      var v = window.__ASSET_V || String(Date.now());
       files.reduce(function(chain, src) {
         return chain.then(function() {
           return new Promise(function(resolve, reject) {
