@@ -3,10 +3,28 @@ import threading
 import logging
 import datetime
 import re
+import time
 
 # 导入 MongoDB 连接池和配置工具
 from db import get_mongo_conn, put_mongo_conn
 from global_config import FileConfig
+
+# 任务状态：单一真值源（后端常量）。前端从 /tasks/list 的 options.statuses 拉取，
+# 不再各自硬编码，避免「UI 有列但库无值」一类漂移。
+TASK_STATUSES = ["待处理", "处理中", "成功", "失败"]
+# 任务总览 / 类型选项的短 TTL 缓存：避免每次 GET 都全集合 $group / distinct。
+SUMMARY_CACHE_TTL = 5.0
+# 常用查询字段的 MongoDB 索引（幂等创建，见 ensure_indexes）：
+#   status / task_type 用于过滤与队列取任务，created_at 用于列表排序，task_id 用于单任务查询。
+# 注意：param_contains 是对 task_params 的子串正则，普通索引无法加速——要索引化需把参数改存为
+# 结构化对象并给常用键（如 code）建索引，属存储迁移，暂未做。
+_TASK_INDEXES = [
+    [('task_id', 1)],
+    [('status', 1)],
+    [('task_type', 1)],
+    [('created_at', -1)],
+    [('status', 1), ('created_at', -1)],
+]
 
 
 class QtasksOrm:
@@ -76,7 +94,23 @@ class QtasksOrm:
         # 添加任务级别的锁字典，用于细粒度控制
         self._task_locks = {}
         self._task_locks_lock = threading.RLock()
-    
+
+        # 建常用查询索引（幂等）
+        self.ensure_indexes()
+
+    def ensure_indexes(self, force: bool = False) -> None:
+        """幂等地为常用查询字段建索引；每个实例只跑一次（失败则下次初始化重试）。"""
+        if getattr(self, '_indexes_ensured', False) and not force:
+            return
+        if not hasattr(self, '_tasks_col') or self._tasks_col is None:
+            return
+        try:
+            for spec in _TASK_INDEXES:
+                self._tasks_col.create_index(spec)
+            self._indexes_ensured = True
+        except Exception as e:
+            logging.warning(f"创建任务索引失败: {e}")
+
     def __init__(self) -> None:
         # 重写__init__避免重复初始化
         pass
@@ -126,6 +160,7 @@ class QtasksOrm:
                 
                 # 插入到 MongoDB 集合
                 self._tasks_col.insert_one(task_data)
+                self._invalidate_caches()
                 logging.debug(f"任务 {task_id} 已插入到 MongoDB")
             except Exception as e:
                 logging.error(f"插入任务 {task_id} 失败: {str(e)}")
@@ -278,33 +313,81 @@ class QtasksOrm:
                     }
                 }
             )
-            return int(getattr(result, 'modified_count', 0) or 0)
+            modified = int(getattr(result, 'modified_count', 0) or 0)
+            if modified:
+                self._invalidate_caches()
+            return modified
         except Exception as e:
             logging.error(f"回收处理中任务失败: query={query}, error={str(e)}")
             return 0
 
-    def list_task_types(self) -> List[str]:
+    def bulk_reset_to_pending(self, statuses: List[str]) -> int:
+        """
+        把处于给定状态的任务批量改回「待处理」（清空 started_at/ended_at），返回修改条数。
+        用于「失败重试」等批量操作，替代逐条 update_one。
+        """
+        wanted = [str(s).strip() for s in (statuses or []) if str(s).strip()]
+        if not wanted:
+            return 0
+        if not hasattr(self, '_conn') or not self._conn:
+            self._initialize()
+        try:
+            result = self._tasks_col.update_many(
+                {'status': {'$in': wanted}},
+                {'$set': {'status': '待处理', 'started_at': None, 'ended_at': None}},
+            )
+            modified = int(getattr(result, 'modified_count', 0) or 0)
+            self._invalidate_caches()
+            logging.info(f"批量重置为待处理: {wanted} -> {modified} 条")
+            return modified
+        except Exception as e:
+            logging.error(f"批量重置任务失败: statuses={wanted}, error={str(e)}")
+            return 0
+
+    def _invalidate_caches(self) -> None:
+        """写操作后清掉聚合/类型缓存，保证总览与筛选项及时更新。"""
+        self._summary_cache = None
+        self._summary_cache_at = 0.0
+        self._types_cache = None
+        self._types_cache_at = 0.0
+
+    def list_task_types(self, ttl: float = SUMMARY_CACHE_TTL) -> List[str]:
         """
         返回全部任务类型，用于前端筛选项，不受任务列表分页限制。
+        带短 TTL 缓存（distinct 扫全集合）。
         """
+        now = time.monotonic()
+        cached = getattr(self, '_types_cache', None)
+        if cached is not None and (now - getattr(self, '_types_cache_at', 0.0)) < ttl:
+            return cached
+
         if not hasattr(self, '_conn') or not self._conn:
             self._initialize()
 
         try:
             task_types = self._tasks_col.distinct('task_type', {'task_type': {'$nin': [None, '']}})
-            return sorted(str(task_type) for task_type in task_types if str(task_type).strip())
+            result = sorted(str(task_type) for task_type in task_types if str(task_type).strip())
+            self._types_cache = result
+            self._types_cache_at = now
+            return result
         except Exception as e:
             logging.error(f"获取任务类型失败: {str(e)}")
             return []
 
-    def get_summary(self) -> Dict[str, Any]:
+    def get_summary(self, ttl: float = SUMMARY_CACHE_TTL) -> Dict[str, Any]:
         """
         按 task_type + status 聚合统计，返回总览数据。
         返回: {"total": N, "types": {type_name: {total, 待处理, 处理中, ...}}, "status_total": {...}}
+        带短 TTL 缓存（$group 扫全集合）；写操作通过 _invalidate_caches 失效。
         """
+        now = time.monotonic()
+        cached = getattr(self, '_summary_cache', None)
+        if cached is not None and (now - getattr(self, '_summary_cache_at', 0.0)) < ttl:
+            return cached
+
         if not hasattr(self, '_conn') or not self._conn:
             self._initialize()
-        STATUSES = ["待处理", "处理中", "成功", "失败", "重试中", "已取消"]
+        STATUSES = TASK_STATUSES
         try:
             pipeline = [{"$group": {"_id": {"task_type": "$task_type", "status": "$status"}, "count": {"$sum": 1}}}]
             results = list(self._tasks_col.aggregate(pipeline))
@@ -321,6 +404,8 @@ class QtasksOrm:
                 if st in summary["status_total"]:
                     summary["status_total"][st] += cnt
                 summary["total"] += cnt
+            self._summary_cache = summary
+            self._summary_cache_at = now
             return summary
         except Exception as e:
             logging.error(f"获取任务总览失败: {str(e)}")
@@ -393,6 +478,7 @@ class QtasksOrm:
             if result.deleted_count == 0:
                 logging.warning(f"未找到任务 {task_id} 或删除失败")
             else:
+                self._invalidate_caches()
                 logging.debug(f"任务 {task_id} 已删除")
                 
             # 删除任务后清理对应的任务锁
@@ -411,12 +497,34 @@ class QtasksOrm:
 
             result = self._tasks_col.delete_many({})
             deleted_count = int(getattr(result, 'deleted_count', 0) or 0)
+            self._invalidate_caches()
 
             if hasattr(self, '_task_locks_lock') and hasattr(self, '_task_locks'):
                 with self._task_locks_lock:
                     self._task_locks.clear()
 
             logging.info(f"已删除所有任务，数量: {deleted_count}")
+            return deleted_count
+
+    def delete_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None, param_contains: Optional[str] = None) -> int:
+        """
+        按筛选条件删除任务，返回删除数量。
+
+        至少需要一个筛选条件：无条件删除会清空整表，属于高危操作，必须显式走
+        delete_all_tasks；这里直接拒绝空条件，避免调用方误传导致误删。
+        """
+        with self._lock:
+            if not hasattr(self, '_conn') or not self._conn:
+                self._initialize()
+
+            query = self._build_task_query(status=status, task_type=task_type, param_contains=param_contains)
+            if not query:
+                raise ValueError("delete_tasks 需要至少一个筛选条件；删除全部请使用 delete_all_tasks")
+
+            result = self._tasks_col.delete_many(query)
+            deleted_count = int(getattr(result, 'deleted_count', 0) or 0)
+            self._invalidate_caches()
+            logging.info(f"按条件删除任务 {query}，数量: {deleted_count}")
             return deleted_count
 
     # 选择与认领/完成

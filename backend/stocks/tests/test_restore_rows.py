@@ -266,3 +266,22 @@ class RewriteHeaderTests(SimpleTestCase):
         self.addCleanup(lambda: os.path.exists(out_path) and os.remove(out_path))
 
         self.assertEqual(open(path, encoding="utf-8").read(), before)
+
+
+class SwIndexLoadGuardTests(SimpleTestCase):
+    """sw_index 已从可装载表白名单移除。
+
+    该表 2026-10-06 重建为 14 列（akshare 源），旧 44 列 CSV 的导入路径会把新表
+    写脏，故从 LOADABLE_TABLES 摘除；申万指数改由 sw_akshare_update 定时更新。
+    """
+
+    def test_sw_index_not_loadable(self):
+        from views.restore_backup import LOADABLE_TABLES
+
+        self.assertNotIn("sw_index", LOADABLE_TABLES)
+
+    def test_start_load_pipeline_rejects_sw_index(self):
+        from views import restore_backup
+
+        with self.assertRaises(ValueError):
+            restore_backup.start_load_pipeline("data/daily", "data/daily_append", "sw_index")

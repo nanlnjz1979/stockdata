@@ -4,13 +4,18 @@ from rest_framework import status
 import logging
 import traceback
 import json
-from stocks.tasks.tasksOrm import QtasksOrm
+from stocks.tasks.tasksOrm import QtasksOrm, TASK_STATUSES
 logger = logging.getLogger(__name__)
+
 
 class TaskListView(APIView):
     """
-    任务列表视图，支持分页、类型和状态过滤
+    任务列表与批量操作：
+      - GET    /api/stocks/tasks/list   分页列表 + 总览 + 筛选项
+      - POST   /api/stocks/tasks/retry  按状态批量重置为「待处理」（重试）
+      - DELETE /api/stocks/tasks        删除全部，或按查询参数筛选删除
     """
+
     def get(self, request):
         try:
             # 获取查询参数
@@ -19,10 +24,10 @@ class TaskListView(APIView):
             param_contains = request.GET.get('param_contains', '').strip()
             page = max(1, int(request.GET.get('page', 1)))
             page_size = min(500, max(1, int(request.GET.get('page_size', 50))))
-            
+
             # 计算偏移量
             offset = (page - 1) * page_size
-            
+
             # 实例化QtasksOrm
             orm = QtasksOrm()
 
@@ -49,7 +54,7 @@ class TaskListView(APIView):
                 param_contains=param_arg,
                 sort_order=[('created_at', -1), ('priority', -1)],
             )
-            
+
             # 转换task_params为JSON对象
             for item in items:
                 task_params = item.get('task_params')
@@ -60,16 +65,16 @@ class TaskListView(APIView):
                         item['task_params'] = task_params
                 else:
                     item['task_params'] = task_params if task_params else None
-            
-            # 获取可选的任务类型
+
+            # 获取可选的任务类型与状态（状态取自后端单一常量，前端不再硬编码）
             types = orm.list_task_types()
             # 获取任务总览（按类型+状态聚合）
             summary = orm.get_summary()
-            
+
             # 计算分页信息
             has_prev = page > 1
             has_next = page < total_pages
-            
+
             return Response({
                 'success': True,
                 'items': items,
@@ -80,11 +85,12 @@ class TaskListView(APIView):
                 'has_prev': has_prev,
                 'has_next': has_next,
                 'options': {
-                    'types': types
+                    'types': types,
+                    'statuses': list(TASK_STATUSES),
                 },
                 'summary': summary
             })
-            
+
         except Exception as e:
             logger.error(f"获取任务列表失败: {str(e)}")
             logger.error(traceback.format_exc())
@@ -92,107 +98,126 @@ class TaskListView(APIView):
                 'success': False,
                 'error': str(e)
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-    
+
     def post(self, request):
+        """批量重试：把给定状态的任务批量改回「待处理」。"""
         try:
-            # 实例化QtasksOrm
             orm = QtasksOrm()
-            
-            # 首先检查URL中是否包含delete_all参数，或者请求体中是否有action=delete_all
-            # 这样可以处理多种请求格式
-            is_delete_all = False
-            
-            # 检查request.query_params
-            if request.query_params.get('action') == 'delete_all':
-                is_delete_all = True
-            
-            # 检查request.data
-            elif hasattr(request, 'data'):
-                data = request.data
-                if data:
-                    if isinstance(data, dict) and data.get('action') == 'delete_all':
-                        is_delete_all = True
-                    elif isinstance(data, list):
-                        # 旧格式：直接传递status列表
-                        pass
-            
-            # 检查是否是删除所有任务请求
-            if is_delete_all:
-                # 直接全量删除，不受 list_tasks 默认 limit=10000 限制
-                before_count = orm.count_tasks()
-                deleted_count = orm.delete_all_tasks()
-                after_count = orm.count_tasks()
-                
-                return Response({
-                    'success': True,
-                    'count': deleted_count,
-                    'deleted_count': deleted_count,
-                    'before_count': before_count,
-                    'after_count': after_count
-                })
-            
-            # 否则执行原有任务重试逻辑
-            # 获取请求体中的状态列表
-            status_list = []
-            
-            # 处理不同格式的请求体
-            data = request.data
+            data = getattr(request, 'data', None)
+
             if isinstance(data, dict):
                 status_list = data.get('status', [])
             elif isinstance(data, list):
-                # 直接传递status列表的旧格式
+                # 旧格式：直接传 status 列表
                 status_list = data
             else:
-                # 尝试从URL参数获取status
                 status_param = request.GET.get('status', '')
-                if status_param:
-                    status_list = [status_param]
-                else:
+                if not status_param:
                     return Response({
                         'success': False,
                         'error': '请求体格式错误，需要包含status字段'
                     }, status=status.HTTP_400_BAD_REQUEST)
-            
+                status_list = [status_param]
+
             if not isinstance(status_list, list):
                 status_list = [status_list]
-            
-            # 获取所有符合条件的任务
-            all_tasks = []
-            # 注意：循环变量不能叫 status，否则整个函数作用域内 status 会被当作
-            # 局部变量，导致上面/下面 `status=status.HTTP_4xx` 抛 UnboundLocalError。
-            for status_value in status_list:
-                status_value = str(status_value).strip()
-                if not status_value:
-                    continue
-                task_count = orm.count_tasks(status=status_value)
-                if task_count <= 0:
-                    continue
-                tasks = orm.list_tasks(status=status_value, limit=task_count)
-                all_tasks.extend(tasks)
-            
-            # 去重，确保每个任务只处理一次
-            unique_tasks = {task['task_id']: task for task in all_tasks}.values()
-            count = len(unique_tasks)
-            
-            # 更新每个任务的状态
-            if count > 0:
-                for task in unique_tasks:
-                    try:
-                        # 更新任务状态为"待处理"
-                        orm.update_task_status(task['task_id'], '待处理')
-                    except Exception as e:
-                        logger.error(f"更新任务 {task['task_id']} 状态失败: {str(e)}")
-                        continue
-            
-            return Response({
-                'success': True,
-                'count': count
-            })
-            
+
+            statuses = [str(s).strip() for s in status_list if str(s).strip()]
+            count = orm.bulk_reset_to_pending(statuses) if statuses else 0
+
+            return Response({'success': True, 'count': count})
+
         except Exception as e:
-            logger.error(f"任务操作失败: {str(e)}")
+            logger.error(f"任务重试失败: {str(e)}")
             logger.error(traceback.format_exc())
             return Response({
                 'success': False,
                 'error': str(e)
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def delete(self, request):
+        """
+        删除任务：不带筛选参数 → 删除全部；带任一筛选参数 → 只删命中项。
+        删除是不可恢复操作，前端据此区分「删除所有任务」与「删除当前筛选结果」。
+        """
+        try:
+            orm = QtasksOrm()
+            task_type = (request.query_params.get('task_type') or '').strip()
+            status_filter = (request.query_params.get('status') or '').strip()
+            param_contains = (request.query_params.get('param_contains') or '').strip()
+
+            if task_type or status_filter or param_contains:
+                filter_kwargs = {
+                    'task_type': task_type or None,
+                    'status': status_filter or None,
+                    'param_contains': param_contains or None,
+                }
+                before_count = orm.count_tasks(**filter_kwargs)
+                deleted_count = orm.delete_tasks(**filter_kwargs)
+                after_count = orm.count_tasks(**filter_kwargs)
+            else:
+                before_count = orm.count_tasks()
+                deleted_count = orm.delete_all_tasks()
+                after_count = orm.count_tasks()
+
+            return Response({
+                'success': True,
+                'count': deleted_count,
+                'deleted_count': deleted_count,
+                'before_count': before_count,
+                'after_count': after_count
+            })
+
+        except Exception as e:
+            logger.error(f"删除任务失败: {str(e)}")
+            logger.error(traceback.format_exc())
+            return Response({
+                'success': False,
+                'error': str(e)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class TaskItemView(APIView):
+    """
+    单个任务操作：
+      - POST   /api/stocks/tasks/<task_id>/retry   把该任务改回「待处理」重试
+      - DELETE /api/stocks/tasks/<task_id>          删除该任务
+    """
+
+    def _load_or_404(self, orm, task_id):
+        """返回 (task, error_response)；任务不存在时 error_response 为 404。"""
+        task = orm.get_task(task_id)
+        if not task:
+            return None, Response(
+                {'success': False, 'error': f'任务不存在: {task_id}'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return task, None
+
+    def post(self, request, task_id):
+        try:
+            orm = QtasksOrm()
+            _, err = self._load_or_404(orm, task_id)
+            if err:
+                return err
+            orm.update_task_status(task_id, '待处理')
+            return Response({'success': True, 'task_id': task_id, 'status': '待处理'})
+        except Exception as e:
+            logger.error(f"重试任务 {task_id} 失败: {str(e)}")
+            logger.error(traceback.format_exc())
+            return Response({'success': False, 'error': str(e)},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def delete(self, request, task_id):
+        try:
+            orm = QtasksOrm()
+            _, err = self._load_or_404(orm, task_id)
+            if err:
+                return err
+            orm.delete_task(task_id)
+            return Response({'success': True, 'task_id': task_id})
+        except Exception as e:
+            logger.error(f"删除任务 {task_id} 失败: {str(e)}")
+            logger.error(traceback.format_exc())
+            return Response({'success': False, 'error': str(e)},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)

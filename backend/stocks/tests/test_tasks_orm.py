@@ -15,15 +15,19 @@ from stocks.tasks.tasksOrm import QtasksOrm
 class FakeCollection:
     """记录调用的 Mongo 集合替身。"""
 
-    def __init__(self, matched=1, deleted=0, docs=None):
+    def __init__(self, matched=1, deleted=0, docs=None, aggregate_results=None):
         self.matched = matched
         self.deleted = deleted
         self.docs = list(docs or [])
+        self.aggregate_results = list(aggregate_results or [])
+        self.aggregate_calls = 0
         self.inserted = []
         self.updates = []
         self.find_filter = None
         self.find_kwargs = None
         self.update_many_calls = []
+        self.delete_many_calls = []
+        self.index_calls = []
 
     def insert_one(self, doc):
         self.inserted.append(doc)
@@ -52,10 +56,19 @@ class FakeCollection:
         return MagicMock(deleted_count=self.deleted)
 
     def delete_many(self, flt):
+        self.delete_many_calls.append(flt)
         return MagicMock(deleted_count=self.deleted)
 
     def distinct(self, field):
         return ["A", "B"]
+
+    def aggregate(self, pipeline):
+        self.aggregate_calls += 1
+        return iter(self.aggregate_results)
+
+    def create_index(self, spec):
+        self.index_calls.append(spec)
+        return "idx"
 
 
 class _Cursor:
@@ -202,6 +215,24 @@ class DeleteTests(OrmTestCase):
         col = FakeCollection(deleted=7)
         self.assertEqual(self.make_orm(col).delete_all_tasks(), 7)
 
+    def test_delete_tasks_rejects_empty_filter(self):
+        # 无条件删除会清空整表，必须显式走 delete_all_tasks；这里直接拒绝
+        col = FakeCollection()
+        with self.assertRaises(ValueError):
+            self.make_orm(col).delete_tasks()
+        self.assertEqual(col.delete_many_calls, [])
+
+    def test_delete_tasks_deletes_by_filter(self):
+        col = FakeCollection(deleted=5)
+        n = self.make_orm(col).delete_tasks(status="失败", task_type="STOCK_Update")
+        self.assertEqual(n, 5)
+        self.assertEqual(col.delete_many_calls[0], {"status": "失败", "task_type": "STOCK_Update"})
+
+    def test_delete_tasks_supports_param_contains(self):
+        col = FakeCollection(deleted=2)
+        self.make_orm(col).delete_tasks(param_contains="002813")
+        self.assertEqual(col.delete_many_calls[0]["task_params"], {"$regex": "002813"})
+
 
 class ResetProcessingTests(OrmTestCase):
     def test_resets_processing_to_pending(self):
@@ -227,3 +258,66 @@ class TaskLockTests(OrmTestCase):
     def test_different_ids_get_different_locks(self):
         orm = self.make_orm()
         self.assertIsNot(orm._get_task_lock("t1"), orm._get_task_lock("t2"))
+
+
+class BulkResetTests(OrmTestCase):
+    def test_empty_statuses_is_noop(self):
+        col = FakeCollection()
+        self.assertEqual(self.make_orm(col).bulk_reset_to_pending([]), 0)
+        self.assertEqual(col.update_many_calls, [])
+
+    def test_bulk_reset_sets_pending_and_clears_timestamps(self):
+        col = FakeCollection(matched=5)
+        n = self.make_orm(col).bulk_reset_to_pending(["失败", "处理中"])
+        self.assertEqual(n, 5)
+        flt, update = col.update_many_calls[0]
+        self.assertEqual(flt, {"status": {"$in": ["失败", "处理中"]}})
+        self.assertEqual(update["$set"]["status"], "待处理")
+        self.assertIsNone(update["$set"]["started_at"])
+        self.assertIsNone(update["$set"]["ended_at"])
+
+
+class SummaryCacheTests(OrmTestCase):
+    def _col(self):
+        return FakeCollection(aggregate_results=[
+            {"_id": {"task_type": "T", "status": "成功"}, "count": 2},
+            {"_id": {"task_type": "T", "status": "失败"}, "count": 1},
+        ])
+
+    def test_summary_is_aggregated_once_within_ttl(self):
+        col = self._col()
+        orm = self.make_orm(col)
+        s1 = orm.get_summary()
+        s2 = orm.get_summary()          # 命中缓存
+        self.assertEqual(col.aggregate_calls, 1)
+        self.assertEqual(s1["total"], 3)
+        self.assertEqual(s2["types"]["T"]["成功"], 2)
+        self.assertEqual(s2["status_total"]["失败"], 1)
+
+    def test_write_invalidates_summary_cache(self):
+        col = self._col()
+        orm = self.make_orm(col)
+        orm.get_summary()
+        orm.delete_all_tasks()          # 写操作应失效缓存
+        orm.get_summary()
+        self.assertEqual(col.aggregate_calls, 2)
+
+
+class EnsureIndexesTests(OrmTestCase):
+    def test_covers_query_fields(self):
+        col = FakeCollection()
+        self.make_orm(col).ensure_indexes()
+        fields = {tuple(spec[0]) for spec in col.index_calls}
+        self.assertIn(("task_id", 1), fields)
+        self.assertIn(("status", 1), fields)
+        self.assertIn(("task_type", 1), fields)
+        self.assertIn(("created_at", -1), fields)
+
+    def test_is_idempotent(self):
+        col = FakeCollection()
+        orm = self.make_orm(col)
+        orm.ensure_indexes()
+        created = len(col.index_calls)
+        self.assertGreater(created, 0)
+        orm.ensure_indexes()            # 每个实例只建一次
+        self.assertEqual(len(col.index_calls), created)

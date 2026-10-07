@@ -212,6 +212,72 @@ function toast(msg, timeout = 2200) {
 }
 const API_BASE = 'http://127.0.0.1:8000';
 
+// 统一的确认对话框：复用 .dialog-overlay/.dialog 样式（主题安全）。
+// 供各模块在「一键重活」前做二次确认，避免误触发大量任务。
+// options: { title, bodyHtml, confirmText, cancelText, onConfirm }
+// 返回 overlay 元素，便于测试或程序化关闭。
+function showConfirmDialog(options = {}) {
+  const {
+    title = '请确认',
+    bodyHtml = '',
+    confirmText = '确认',
+    cancelText = '取消',
+    onConfirm = null,
+  } = options;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'dialog-overlay';
+  overlay.innerHTML = `
+    <div class="dialog" style="max-width:520px;">
+      <div class="dialog-header">
+        <h3></h3>
+        <button class="dialog-close" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="dialog-content"></div>
+      <div class="dialog-actions">
+        <button class="btn outline" type="button" data-role="cancel"></button>
+        <button class="btn" type="button" data-role="confirm"></button>
+      </div>
+    </div>
+  `;
+  overlay.querySelector('.dialog-header h3').textContent = title;
+  overlay.querySelector('.dialog-content').innerHTML = bodyHtml;
+  overlay.querySelector('[data-role="cancel"]').textContent = cancelText;
+  overlay.querySelector('[data-role="confirm"]').textContent = confirmText;
+
+  const close = () => overlay.remove();
+  overlay.querySelector('.dialog-close').addEventListener('click', close);
+  overlay.querySelector('[data-role="cancel"]').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  overlay.querySelector('[data-role="confirm"]').addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      if (typeof onConfirm === 'function') await onConfirm();
+    } finally {
+      close();
+    }
+  });
+
+  document.body.appendChild(overlay);
+  return overlay;
+}
+
+// 发一次 dry-run 预览请求，返回后端的预览数据（不触发真实动作）。
+// 用于「一键重活」按钮在真正执行前展示将产生的影响。
+async function fetchDryRun(url, body = {}) {
+  const sep = url.includes('?') ? '&' : '?';
+  const response = await fetch(`${url}${sep}dry_run=1`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success === false) {
+    throw new Error(data.message || data.error || data.detail || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
 // 主题切换（暗色/亮色）
 (function initThemeToggle(){
   const btn = qs('#themeToggle');

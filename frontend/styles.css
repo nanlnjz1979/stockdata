@@ -17,6 +17,8 @@
   /* 代码 chip：浅蓝底上要保证正文级对比度（--primary 在白底够用，
      但在浅蓝底只有 3.6:1），故单独取更深的蓝 */
   --chip-fg: #0b5ed7;
+  /* 实心主按钮/选中态底色：浅色主题同 --primary，暗色需更深以保证白字可读 */
+  --btn-primary: #1677ff;
   /* 恢复面板按数据源着色；硬编码浅色会让夜间模式的浅色文字不可读 */
   --panel-stock: #f8f9fa;
   --panel-sw: #f0f7ff;
@@ -28,6 +30,21 @@
   --warn-fg: #8a6100;
   --danger-bg: rgba(220, 53, 69, 0.14);
   --danger-fg: #b02a37;
+  --danger-solid: #dc3545;
+  --success-bg: rgba(25, 135, 84, 0.14);
+  --success-fg: #146c43;
+  /* 分段选项卡（.tabs）：轨道底 + 选中项底。硬编码浅灰会在夜间模式下变成白条 */
+  --seg-track: #e8e8e8;
+  --seg-active: #ffffff;
+  /* 中性面板底（表头/工具条/占位）与细分割线：硬编码浅灰会在夜间模式下变白块 */
+  --panel: #f8f9fa;
+  --panel-2: #f5f5f5;
+  --border-soft: #f0f0f0;
+  /* 语义色底（状态胶囊/指标/树节点）：浅色主题为浅色底，暗色另赋值 */
+  --tint-blue: #e6f7ff;
+  --tint-green: #f6ffed;
+  --tint-red: #fff2f0;
+  --tint-warn: #fff7df;
 }
 
 /* 暗色主题 */
@@ -50,11 +67,26 @@
   --panel-index: rgba(233, 30, 99, 0.10);
   --primary-light: rgba(98, 160, 255, 0.18);
   --chip-fg: #9dc1ff;
+  --btn-primary: #2563eb;
   /* 严重度徽标：暗色下用半透明深底 + 亮字 */
   --warn-bg: rgba(255, 193, 7, 0.18);
   --warn-fg: #ffd166;
   --danger-bg: rgba(220, 53, 69, 0.20);
   --danger-fg: #ff8a95;
+  --danger-solid: #e5484d;
+  --success-bg: rgba(25, 135, 84, 0.22);
+  --success-fg: #6ee7a8;
+  /* 分段选项卡：暗色下用半透明底，避免白色轨道 */
+  --seg-track: rgba(255, 255, 255, 0.08);
+  --seg-active: rgba(255, 255, 255, 0.16);
+  /* 中性面板底与细分割线：暗色下用半透明白，避免白块 */
+  --panel: rgba(255, 255, 255, 0.04);
+  --panel-2: rgba(255, 255, 255, 0.06);
+  --border-soft: rgba(255, 255, 255, 0.08);
+  --tint-blue: rgba(98, 160, 255, 0.12);
+  --tint-green: rgba(76, 175, 80, 0.12);
+  --tint-red: rgba(239, 68, 68, 0.12);
+  --tint-warn: rgba(255, 193, 7, 0.14);
 }
 
 /* 日志列表样式 */
@@ -150,14 +182,14 @@
 }
 
 .code-tag:hover {
-    background-color: var(--primary);
+    background-color: var(--btn-primary);
     color: white;
     transform: translateY(-1px);
     cursor: pointer;
 }
 
 .code-more {
-    color: #666;
+    color: var(--muted);
     font-style: italic;
     font-size: 11px;
 }
@@ -195,7 +227,7 @@ body { font-family: ui-sans-serif, Segoe UI, Arial, sans-serif; margin: 0; backg
   padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: all .18s ease;
 }
 .sidebar .tab:hover { background: rgba(22, 119, 255, 0.08); }
-.sidebar .tab.active { background: var(--primary); color: #fff; }
+.sidebar .tab.active { background: var(--btn-primary); color: #fff; }
 .sidebar .tab i { font-size: 18px; }
 
 /* 导航分组：「备份恢复」下挂若干子项 */
@@ -232,6 +264,11 @@ body { font-family: ui-sans-serif, Segoe UI, Arial, sans-serif; margin: 0; backg
 .input, select {
   padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text);
 }
+/* 未套 .input 的裸输入框：跟随主题，避免浏览器默认白底黑字在夜间不可读 */
+input:not([type="checkbox"]):not([type="radio"]), textarea {
+  background: var(--surface);
+  color: var(--text);
+}
 .input:focus, select:focus { outline: 2px solid rgba(22, 119, 255, 0.25); }
 
 /* 单选框样式 */
@@ -247,7 +284,7 @@ label:hover {
   color: var(--primary);
 }
 .btn {
-  padding: 10px 14px; border: 0; background: var(--primary); color: #fff; border-radius: 8px; cursor: pointer; transition: all .18s ease;
+  padding: 10px 14px; border: 0; background: var(--btn-primary); color: #fff; border-radius: 8px; cursor: pointer; transition: all .18s ease;
 }
 .btn:hover { filter: brightness(1.05); transform: translateY(-1px); }
 .btn:active { transform: translateY(0); }
@@ -258,6 +295,11 @@ label:hover {
   color: #d4380d;
   border-color: #d4380d;
 }
+/* 夜间：深红在暗底上对比不足，换亮红 */
+:root[data-theme="dark"] .btn.outline.danger {
+  color: #ff8a95;
+  border-color: #ff8a95;
+}
 /* 「强制刷新」勾选：与按钮同排，默认不勾（避免误触发全量重下） */
 .refresh-option {
   display: inline-flex; align-items: center; gap: 4px;
@@ -267,12 +309,90 @@ label:hover {
 .refresh-option input { cursor: pointer; margin: 0; }
 .refresh-option:hover { color: var(--primary); }
 .btn.outline.danger:hover {
-  background: #fff1f0;
+  background: var(--danger-bg);
 }
+.btn:disabled { opacity: .55; cursor: not-allowed; transform: none; filter: none; }
+/* 计划任务「危险操作」区：与筛选工具条分离，降低不可恢复删除的误触概率 */
+.task-danger-card { border-color: var(--danger-fg); }
+.task-danger-card h3 { color: var(--danger-fg); }
+.task-danger-actions { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; }
+.task-danger-item { display: flex; align-items: center; gap: 8px; }
+.task-danger-item .muted { font-size: 13px; }
+
+/* 计划任务：状态徽标（色值走主题变量，暗色自动适配） */
+.task-status {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  font-size: 12px; line-height: 1.6; white-space: nowrap;
+}
+.task-status--pending    { color: var(--muted);      background: var(--inset); }
+.task-status--processing { color: var(--primary);    background: var(--primary-light); }
+.task-status--success    { color: var(--success-fg); background: var(--success-bg); }
+.task-status--failed     { color: var(--danger-fg);  background: var(--danger-bg); }
+.task-status--unknown    { color: var(--muted);      background: var(--inset); }
+
+/* 计划任务：参数列代码 chip */
+.task-param-chip {
+  display: inline-block; padding: 0 6px; border-radius: 4px;
+  background: var(--primary-light); color: var(--chip-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 计划任务：行级操作 */
+.task-row-actions { white-space: nowrap; }
+.link-btn {
+  border: 0; background: transparent; color: var(--primary);
+  cursor: pointer; padding: 2px 6px; font-size: 13px; border-radius: 4px;
+}
+.link-btn:hover { background: var(--primary-light); }
+.link-btn.danger { color: var(--danger-fg); }
+.link-btn.danger:hover { background: var(--danger-bg); }
+
+/* 计划任务：分页工具条 */
+.pager-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pager-spacer { flex: 1 1 auto; }
+.pager-bar .input { width: auto; padding: 6px 8px; }
+.page-size, .page-jump { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.page-jump .input { width: 68px; }
+.task-auto-refresh { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); cursor: pointer; padding: 0 4px; }
+.task-auto-refresh input { cursor: pointer; margin: 0; }
+.task-auto-refresh:hover { color: var(--primary); }
+
+/* 个股详情：行情明细（限高 + 内部滚动，表头吸顶，避免长表把页面拉长） */
+.stock-detail-table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.stock-detail-table-head .stock-detail-form { gap: 8px; }
+.stock-detail-table-head .input { width: auto; }
+.stock-detail-table-wrap { max-height: 62vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.stock-detail-table-wrap .table { margin: 0; }
+.stock-detail-table-wrap thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+
+/* 确认弹层（替代原生 confirm） */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.modal-card {
+  width: min(420px, calc(100vw - 32px));
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 18px 18px 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+}
+.modal-title { margin: 0 0 8px; font-size: 16px; }
+.modal-message { margin: 0 0 16px; color: var(--muted); white-space: pre-line; word-break: break-all; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.btn.danger-solid { background: var(--danger-solid); color: #fff; }
+.btn.danger-solid:hover { filter: brightness(1.05); }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.05); }
 .card h3 { margin: 0 0 8px; font-size: 16px; }
 .status { color: var(--muted); font-size: 12px; }
+
+/* 申万数据页：分段说明 + 按钮用途注解（区分「行业分类」与「指数行情」两个页签） */
+.sw-desc { margin: 4px 0 14px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.sw-desc strong { color: var(--text); }
+.sw-action-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+.sw-action-row > span { color: var(--muted); font-size: 13px; }
+.sw-action-row code { background: var(--primary-light); color: var(--chip-fg); padding: 0 5px; border-radius: 4px; font-size: 12px; }
 
 .calendar-toolbar {
   display: flex;
@@ -336,6 +456,9 @@ label:hover {
   color: #b91c1c;
   background: rgba(239, 68, 68, 0.14);
 }
+/* 夜间：浅底半透明绿/红上的深色字对比不足，换成亮色前景 */
+:root[data-theme="dark"] .db-status-pill.ok { color: #4ade80; }
+:root[data-theme="dark"] .db-status-pill.error { color: #fca5a5; }
 .db-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -488,6 +611,15 @@ label:hover {
   background: #16a34a;
 }
 
+/* 夜间：未处理方块用半透明白，避免整片浅灰在暗色卡上过亮 */
+:root[data-theme="dark"] .queue-block {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: none;
+}
+:root[data-theme="dark"] .queue-block.pending {
+  background: rgba(255, 255, 255, 0.10);
+}
+
 .queue-legend {
   display: flex;
   flex-wrap: wrap;
@@ -587,6 +719,17 @@ label:hover {
   margin-top: 10px;
 }
 .card-head .btn { padding: 7px 12px; font-size: 13px; }
+
+/* 队列卡头部：把「生成全量更新任务」按钮与其状态并到右侧，
+   状态贴在按钮正下方，避免和下方队列状态混淆 */
+.card-head.queue-head { align-items: flex-start; }
+.card-head .gen-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.card-head .gen-block .status { margin: 0; font-size: 12px; color: var(--muted); }
 
 /* 选项卡样式 */
 .tabs {
@@ -919,11 +1062,11 @@ small.muted { color: var(--muted); }
 .stock-item {
   display: inline-block;
   padding: 4px 8px;
-  background-color: #e3f2fd;
-  border: 1px solid #90caf9;
+  background-color: var(--primary-light);
+  border: 1px solid rgba(22, 119, 255, 0.30);
   border-radius: 4px;
   font-size: 13px;
-  color: #1565c0;
+  color: var(--chip-fg);
   transition: all 0.2s ease;
 }
 
@@ -935,40 +1078,40 @@ small.muted { color: var(--muted); }
 }
 
 .stock-item.placeholder {
-  background-color: #f5f5f5;
-  border-color: #ddd;
-  color: #666;
+  background-color: var(--panel-2);
+  border-color: var(--border);
+  color: var(--muted);
 }
 
 /* ListView样式 */
 .listview-container {
-  border: 1px solid #ddd;
+  border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
 }
 
 .listview-header {
   display: flex;
-  background-color: #f8f9fa;
-  border-bottom: 2px solid #e9ecef;
+  background-color: var(--panel);
+  border-bottom: 2px solid var(--border);
   font-weight: 600;
   font-size: 14px;
-  color: #495057;
+  color: var(--text);
   padding: 4px 0;
 }
 
 .listview-body {
-  background-color: #fff;
+  background-color: var(--surface);
 }
 
 .listview-item {
   display: flex;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--border-soft);
   transition: background-color 0.2s ease;
 }
 
 .listview-item:hover {
-  background-color: #f8f9fa;
+  background-color: var(--panel);
 }
 
 /* 偶数行背景色 */
@@ -981,7 +1124,7 @@ small.muted { color: var(--muted); }
 }
 
 .listview-item.placeholder {
-  color: #999;
+  color: var(--muted);
 }
 
 .listview-column {
@@ -995,7 +1138,7 @@ small.muted { color: var(--muted); }
 
 .listview-column.time {
   width: 120px;
-  color: #666;
+  color: var(--muted);
   font-family: monospace;
 }
 
@@ -1072,7 +1215,7 @@ small.muted { color: var(--muted); }
 
 /* 结果消息样式 */
 .result-message {
-    color: #666;
+    color: var(--muted);
     font-weight: 500;
     margin-left: 5px;
 }
@@ -1084,24 +1227,14 @@ small.muted { color: var(--muted); }
   left: 220px;
   right: 0;
   height: 50px;
-  background-color: #f8f9fa;
-  border-top: 1px solid #dee2e6;
+  background-color: var(--panel);
+  border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
   padding: 0 20px;
   z-index: 1000;
 }
 
-/* 股票同步结果区域样式 */
-.stock-sync-result {
-  display: block;
-  margin-top: 16px;
-  padding: 16px;
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
-}
 
 .sync-result .result-summary {
   margin-bottom: 16px;
@@ -1137,8 +1270,8 @@ small.muted { color: var(--muted); }
 
 .code-grid {
   padding: 12px;
-  background-color: #f8f9fa;
-  border: 1px solid #e9ecef;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
   border-radius: 6px;
   font-family: 'Courier New', monospace;
   font-size: 13px;
@@ -1161,8 +1294,8 @@ small.muted { color: var(--muted); }
 .merge-log {
   margin-top: 16px;
   padding: 12px;
-  background-color: #f8f9fa;
-  border: 1px solid #e9ecef;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
   border-radius: 6px;
   max-height: 200px;
   overflow-y: auto;
@@ -1173,8 +1306,8 @@ small.muted { color: var(--muted); }
 .merge-stats {
   margin-top: 16px;
   padding: 12px;
-  background-color: #f0f7ff;
-  border: 1px solid #d0e3ff;
+  background-color: var(--tint-blue);
+  border: 1px solid var(--border);
   border-radius: 6px;
 }
 
@@ -1288,7 +1421,7 @@ small.muted { color: var(--muted); }
 }
 .restore-chip:hover { border-color: var(--primary); color: var(--primary); }
 .restore-chip.active {
-  background: var(--primary);
+  background: var(--btn-primary);
   border-color: var(--primary);
   color: #fff;
   font-weight: 500;
@@ -1461,25 +1594,75 @@ small.muted { color: var(--muted); }
   justify-content: space-between;
   gap: 12px;
 }
-.stock-analysis-heading { margin-bottom: 14px; }
+.stock-analysis-heading {
+  margin-bottom: 14px;
+  /* 头部吸顶：列表很长时滚动，标题/统计日期/说明始终可见 */
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  padding: 6px 0;
+}
 .stock-analysis-heading h3,
 .stock-analysis-section-head h4 { margin: 0; color: var(--text); }
 .stock-analysis-heading h3 { font-size: 19px; }
 .stock-analysis-heading p { margin: 5px 0 0; }
 .stock-analysis-section-head { margin: 20px 0 10px; }
+.stock-analysis-section-head[hidden] { display: none; }
 .stock-analysis-icon-btn { width: 44px; height: 44px; min-width: 44px; padding: 0; }
 .stock-analysis-icon-btn i { font-size: 17px; }
 .stock-analysis-state { min-height: 20px; color: var(--muted); font-size: 13px; }
 .stock-analysis-state.is-error { color: var(--danger-fg, #b02a37); }
 .stock-analysis-state.is-empty { padding: 18px 0; }
+
+/* 加载骨架：撑住布局，避免首屏空白/像坏掉 */
+.stock-skeleton {
+  display: block;
+  border-radius: 6px;
+  background: var(--inset);
+  position: relative;
+  overflow: hidden;
+}
+.stock-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(127, 127, 127, 0.12), transparent);
+  animation: stock-shimmer 1.3s ease-in-out infinite;
+}
+@keyframes stock-shimmer {
+  100% { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stock-skeleton::after { animation: none; }
+}
+
+/* 未加载占位：进入面板不自动请求，提示点击刷新 */
+.stock-analysis-placeholder {
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+}
+.stock-analysis-placeholder i { font-size: 24px; }
+.stock-analysis-chart > .stock-analysis-placeholder { height: 100%; }
 .stock-analysis-metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-block: 1px solid var(--border);
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
 }
-.stock-analysis-metric { min-width: 0; padding: 14px 16px; border-right: 1px solid var(--border); }
-.stock-analysis-metric:first-child { padding-left: 0; }
-.stock-analysis-metric:last-child { border-right: 0; }
+.stock-analysis-metric { min-width: 0; padding: 14px 16px; background: var(--surface); }
 .stock-analysis-metric-label { display: block; color: var(--muted); font-size: 12px; }
 .stock-analysis-metric-value { display: block; margin-top: 6px; color: var(--text); font-size: 21px; font-variant-numeric: tabular-nums; }
 .stock-analysis-metric-detail { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
@@ -1489,9 +1672,15 @@ small.muted { color: var(--muted); }
 .stock-index-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 42px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .stock-index-name { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 .stock-index-meta { flex: 0 0 auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.stock-industry-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr); gap: 24px; }
+.stock-industry-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr); gap: 24px; align-items: start; }
 .stock-industry-list,
-.stock-constituent-list { min-width: 0; border-top: 1px solid var(--border); }
+.stock-constituent-list {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  /* 行业/成分股列表可能上百行：限高 + 内部滚动，避免页面被拉得过长 */
+  max-height: 62vh;
+  overflow-y: auto;
+}
 .stock-industry-row,
 .stock-constituent-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 40px; padding: 8px 4px; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--border); text-align: left; }
 button.stock-industry-row,
@@ -1506,6 +1695,7 @@ button.stock-constituent-row:hover { background: var(--inset); }
 .stock-constituent-code { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .stock-industry-change { min-width: 76px; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 .stock-constituents { min-width: 0; }
+.stock-constituents .stock-analysis-section-head { margin-top: 0; }
 .stock-constituent-row { justify-content: flex-start; }
 .stock-detail-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .stock-detail-form label,
@@ -1519,13 +1709,60 @@ button.stock-constituent-row:hover { background: var(--inset); }
 @media (max-width: 760px) {
   .stock-analysis-nav { margin: -16px -15px 16px -16px; padding-inline: 12px; }
   .stock-analysis-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stock-analysis-metric { border-bottom: 1px solid var(--border); }
-  .stock-analysis-metric:nth-child(2n) { border-right: 0; }
-  .stock-analysis-metric:nth-last-child(-n + 1) { border-bottom: 0; }
-  .stock-analysis-metric:first-child { padding-left: 16px; }
   .stock-industry-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .stock-analysis-heading { align-items: flex-start; }
   .stock-detail-form { justify-content: flex-start; }
   .stock-analysis-chart { height: 300px; }
   .stock-analysis-chart-short { height: 240px; }
 }
+
+/* 更新健康看板状态胶囊：定义在 index.html 内联样式里（浅底 + 深字），
+   夜间用更高优先级的规则改成半透明底 + 亮字 */
+:root[data-theme="dark"] .health-status-fresh  { color: #6ee7a8; background: var(--tint-green); }
+:root[data-theme="dark"] .health-status-good   { color: #5ee6c4; background: rgba(38, 166, 154, 0.14); }
+:root[data-theme="dark"] .health-status-recent { color: #ffd166; background: var(--tint-warn); }
+:root[data-theme="dark"] .health-status-stale  { color: #f5b06a; background: rgba(255, 152, 0, 0.16); }
+:root[data-theme="dark"] .health-status-lagged { color: #ff8a95; background: var(--tint-red); }
+
+/* 状态胶囊 / 徽标：浅底深字，夜间改半透明底 + 亮字（定义见 .status-complete 等） */
+:root[data-theme="dark"] .status-complete { background: var(--tint-green); color: #6ee7a8; }
+:root[data-theme="dark"] .status-partial  { background: var(--tint-warn);  color: #ffd166; }
+:root[data-theme="dark"] .status-missing  { background: var(--tint-red);   color: #fca5a5; }
+:root[data-theme="dark"] .status-badge.success { background-color: var(--tint-green); color: #6ee7a8; border-color: rgba(76, 175, 80, 0.30); }
+:root[data-theme="dark"] .status-badge.warning { background-color: var(--tint-warn);  color: #ffd166; border-color: rgba(255, 193, 7, 0.30); }
+:root[data-theme="dark"] .status-badge.error   { background-color: var(--tint-red);   color: #fca5a5; border-color: rgba(239, 68, 68, 0.30); }
+:root[data-theme="dark"] .status-badge.info    { background-color: var(--tint-blue);  color: #9dc1ff; border-color: rgba(98, 160, 255, 0.30); }
+
+/* 任务状态页表格：固定列宽 + 截断，避免长「结果/函数」把「状态、时间」挤到换行 */
+.task-table { table-layout: fixed; }
+.task-table th, .task-table td { vertical-align: top; overflow: hidden; }
+.task-table td.nowrap { white-space: nowrap; }
+.task-table td.ellip { white-space: nowrap; text-overflow: ellipsis; }
+.task-table td .clamp {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.task-table td .clamp:not(.expanded) { cursor: zoom-in; }
+.task-table td .clamp.expanded { -webkit-line-clamp: unset; cursor: zoom-out; }
+
+/* 任务 / 调度状态胶囊 */
+.task-status { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.task-status.ok { background: var(--tint-green); color: #15803d; }
+.task-status.fail { background: var(--tint-red); color: #b91c1c; }
+.task-status.run { background: var(--tint-blue); color: #1a6ae6; }
+.task-status.queue { background: var(--tint-warn); color: #8a6100; }
+.task-status.infinite { background: var(--tint-green); color: #15803d; }
+.task-status.limited { background: var(--tint-warn); color: #8a6100; }
+.task-status.disabled { background: var(--panel-2); color: var(--muted); }
+:root[data-theme="dark"] .task-status.ok,
+:root[data-theme="dark"] .task-status.infinite { color: #6ee7a8; }
+:root[data-theme="dark"] .task-status.fail { color: #fca5a5; }
+:root[data-theme="dark"] .task-status.run { color: #9dc1ff; }
+:root[data-theme="dark"] .task-status.queue,
+:root[data-theme="dark"] .task-status.limited { color: #ffd166; }
+
+/* 调度任务名称：状态点 + 正常文字（原先整名列被染成绿/红，像链接） */
+.sched-name { display: inline-flex; align-items: center; gap: 6px; }
+.sched-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.sched-dot.ok { background: #22c55e; }
+.sched-dot.err { background: #ef4444; }

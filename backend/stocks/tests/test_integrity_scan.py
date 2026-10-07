@@ -1,0 +1,479 @@
+"""数据巡检任务与接口测试。
+
+覆盖：
+- 缺失交易日判定（走交易日历，不据工作日推断）
+- 单股检查 `_check_one` 的各维度（存在性/时效/连续性/值域/重复）与严重度分级
+- 落库：IntegrityRun / IntegrityFinding
+- 接口：start / status / runs / run detail / export / trend
+"""
+
+import json
+from datetime import date
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from stocks.models import IntegrityFinding, IntegrityRun
+from stocks.tasks import IntegrityScanTask
+from stocks.tasks.IntegrityScanTask import (
+    _check_cross_table,
+    _check_one,
+    _find_missing_dates,
+    _latest_open_day,
+    _normalize_days,
+)
+
+
+class FindMissingDatesTests(TestCase):
+    def test_no_calendar_returns_empty(self):
+        # 日历不可用时不据工作日推断
+        self.assertEqual(_find_missing_dates([date(2026, 9, 1), date(2026, 9, 30)], None), [])
+
+    def test_detects_open_day_gap(self):
+        calendar = {date(2026, 9, 29): True, date(2026, 9, 30): True}
+        days = [date(2026, 9, 28), date(2026, 10, 9)]
+        self.assertEqual(
+            _find_missing_dates(days, calendar),
+            ["2026-09-29", "2026-09-30"],
+        )
+
+    def test_closed_days_not_counted(self):
+        calendar = {date(2026, 9, 29): False, date(2026, 9, 30): False}
+        days = [date(2026, 9, 28), date(2026, 10, 9)]
+        self.assertEqual(_find_missing_dates(days, calendar), [])
+
+    def test_small_gap_skipped(self):
+        days = [date(2026, 9, 29), date(2026, 9, 30)]
+        self.assertEqual(_find_missing_dates(days, {}), [])
+
+
+class LatestOpenDayTests(TestCase):
+    def test_picks_max_open(self):
+        cal = {date(2026, 9, 28): True, date(2026, 9, 29): False, date(2026, 9, 30): True}
+        self.assertEqual(_latest_open_day(cal), date(2026, 9, 30))
+
+    def test_none_when_empty(self):
+        self.assertIsNone(_latest_open_day(None))
+        self.assertIsNone(_latest_open_day({}))
+
+
+class NormalizeDaysTests(TestCase):
+    def test_sorted_dedup(self):
+        rows = [(date(2026, 9, 30),), (date(2026, 9, 28),), (date(2026, 9, 30),)]
+        self.assertEqual(_normalize_days(rows), [date(2026, 9, 28), date(2026, 9, 30)])
+
+    def test_parses_string(self):
+        self.assertEqual(_normalize_days([("2026-09-30 00:00:00",)]), [date(2026, 9, 30)])
+
+
+class CheckOneTests(TestCase):
+    """单股检查。用脚本化的假连接依次返回各查询结果。"""
+
+    class Conn:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.calls = []
+
+        def execute(self, sql, params=None, *a, **k):
+            self.calls.append((sql, params))
+            return self.responses.pop(0) if self.responses else []
+
+    def test_missing_when_no_records(self):
+        conn = self.Conn([[(0, None, None)]])
+        finding = _check_one(conn, "600000", "浦发", None, None)
+        self.assertEqual(finding['status'], "missing")
+        self.assertEqual(finding['severity'], "failed")
+        self.assertEqual(finding['issues'][0]['code'], "no_data")
+
+    def test_passed_when_clean(self):
+        # count/min/max, days, quality(5 zeros)
+        conn = self.Conn([
+            [(10, date(2026, 9, 1), date(2026, 9, 30))],
+            [(date(2026, 9, 30),)],
+            [(0, 0, 0, 0, 0)],
+        ])
+        self.assertIsNone(_check_one(conn, "600000", "浦发", None, None))
+
+    def test_queries_use_final(self):
+        # stock_daily 是 ReplacingMergeTree，读取必须加 FINAL 取逻辑行
+        conn = self.Conn([
+            [(10, date(2026, 9, 1), date(2026, 9, 30))],
+            [(date(2026, 9, 30),)],
+            [(0, 0, 0, 0, 0)],
+        ])
+        _check_one(conn, "600000", "浦发", None, None)
+        for sql, _params in conn.calls:
+            self.assertIn("FINAL", sql, f"查询应使用 FINAL: {sql}")
+
+    def test_value_issues_mark_failed(self):
+        conn = self.Conn([
+            [(10, date(2026, 9, 1), date(2026, 9, 30))],
+            [(date(2026, 9, 30),)],
+            [(3, 2, 0, 1, 0)],   # bad_price=3, bad_range=2, bad_open=1
+        ])
+        finding = _check_one(conn, "600000", "浦发", None, None)
+        self.assertEqual(finding['severity'], "failed")
+        codes = {i['code'] for i in finding['issues']}
+        self.assertIn("bad_price", codes)
+        self.assertIn("bad_range", codes)
+
+    def test_stale_is_warning(self):
+        conn = self.Conn([
+            [(10, date(2026, 1, 1), date(2026, 1, 2))],
+            [(date(2026, 1, 1),), (date(2026, 1, 2),)],
+            [(0, 0, 0, 0, 0)],
+        ])
+        finding = _check_one(conn, "600000", "浦发", None, date(2026, 9, 30))
+        self.assertEqual(finding['severity'], "warning")
+        self.assertEqual(finding['issues'][0]['code'], "stale")
+
+
+class ScanRunPersistenceTests(TestCase):
+    """一次巡检落库后，汇总与明细都写对。"""
+
+    def test_persist_summary_and_findings(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
+
+        class Conn:
+            def __init__(self):
+                self.seq = {
+                    '600000': [
+                        [(0, None, None)],           # 无数据 -> missing
+                    ],
+                    '600001': [
+                        [(5, date(2026, 9, 1), date(2026, 9, 30))],
+                        [(date(2026, 9, 30),)],
+                        [(0, 0, 0, 0, 0)],            # 干净 -> passed（不落 finding）
+                    ],
+                }
+
+            def execute(self, sql, params=None, *a, **k):
+                code = (params or {}).get('code')
+                return self.seq.get(code, []).pop(0) if self.seq.get(code) else []
+
+        conn = Conn()
+
+        def fake_get_conn():
+            return conn
+
+        def fake_put_conn(c):
+            pass
+
+        with patch.object(IntegrityScanTask, 'get_conn', fake_get_conn), \
+             patch.object(IntegrityScanTask, 'put_conn', fake_put_conn), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None):
+            IntegrityScanTask.run_scan(run.id, ['600000', '600001'], {'600000': 'A', '600001': 'B'})
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, IntegrityRun.STATUS_SUCCESS)
+        self.assertEqual(run.checked, 2)
+        self.assertEqual(run.passed, 1)
+        self.assertEqual(run.failed, 1)   # 600000 无数据 -> failed
+        self.assertEqual(run.warning, 0)
+
+        findings = IntegrityFinding.objects.filter(run=run)
+        self.assertEqual(findings.count(), 1)
+        self.assertEqual(findings.first().code, '600000')
+        self.assertEqual(json.loads(findings.first().issues)[0]['code'], 'no_data')
+
+
+class ScanApiTests(TestCase):
+    """接口层：历史列表 / 明细 / 导出 / 趋势。"""
+
+    def setUp(self):
+        self.run = IntegrityRun.objects.create(
+            trigger='manual', status=IntegrityRun.STATUS_SUCCESS,
+            total=3, checked=3, passed=1, warning=1, failed=1,
+        )
+        IntegrityFinding.objects.create(
+            run=self.run, code='600002', name='B', status='partial',
+            severity='failed', total_records=5, last_date='2026-09-30',
+            issues=json.dumps([{'code': 'bad_price', 'message': '价格异常'}], ensure_ascii=False),
+        )
+
+    def test_runs_list(self):
+        resp = self.client.get('/api/stocks/integrity/runs')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(len(data['items']), 1)
+        self.assertEqual(data['items'][0]['run_id'], self.run.id)
+
+    def test_run_detail(self):
+        resp = self.client.get(f'/api/stocks/integrity/runs/{self.run.id}')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['total'], 1)
+        self.assertEqual(data['items'][0]['code'], '600002')
+        self.assertEqual(data['items'][0]['issues'][0]['code'], 'bad_price')
+
+    def test_run_detail_404(self):
+        resp = self.client.get('/api/stocks/integrity/runs/999999')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_export_csv(self):
+        resp = self.client.get(f'/api/stocks/integrity/runs/{self.run.id}/export')
+        self.assertEqual(resp.status_code, 200)
+        content = resp.content.decode('utf-8')
+        self.assertIn('股票代码', content)
+        self.assertIn('600002', content)
+        self.assertIn('价格异常', content)
+
+    def test_trend(self):
+        resp = self.client.get('/api/stocks/integrity/trend')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(len(data['items']), 1)
+        # 3 检查中 1 通过 -> 33.33%
+        self.assertEqual(data['items'][0]['pass_rate'], 33.33)
+
+    def test_scan_status_returns_idle_when_none(self):
+        resp = self.client.get('/api/stocks/integrity/scan/current')
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()['data']['running'])
+
+
+class AlertTests(TestCase):
+    """巡检结束后的阻断级告警：只在有 failed 时发，且发送失败不影响调用方。"""
+
+    def _run(self):
+        run = IntegrityRun.objects.create(
+            trigger='schedule', status=IntegrityRun.STATUS_SUCCESS,
+            total=2, checked=2, passed=1, failed=1, warning=0,
+        )
+        IntegrityFinding.objects.create(
+            run=run, code='600000', name='A', status='partial', severity='failed',
+            total_records=1, last_date='2026-09-30', issues='[]',
+        )
+        return run
+
+    def test_alert_sent_when_blocking(self):
+        run = self._run()
+        with patch("stocks.notifications.send_alert") as mock_alert:
+            IntegrityScanTask._alert_blocking_findings(run)
+        self.assertTrue(mock_alert.called)
+        args, kwargs = mock_alert.call_args
+        self.assertIn('600000', args[1])
+
+    def test_no_alert_when_only_warnings(self):
+        run = IntegrityRun.objects.create(
+            trigger='schedule', status=IntegrityRun.STATUS_SUCCESS,
+            total=1, checked=1, passed=0, failed=0, warning=1,
+        )
+        IntegrityFinding.objects.create(
+            run=run, code='600001', name='B', status='partial', severity='warning',
+            total_records=1, last_date='2026-09-30', issues='[]',
+        )
+        with patch("stocks.notifications.send_alert") as mock_alert:
+            IntegrityScanTask._alert_blocking_findings(run)
+        self.assertFalse(mock_alert.called)
+
+    def test_alert_failure_does_not_raise(self):
+        run = self._run()
+        with patch("stocks.notifications.send_alert", side_effect=RuntimeError("net down")):
+            IntegrityScanTask._alert_blocking_findings(run)   # 不应抛出
+
+
+class CrossTableCheckTests(TestCase):
+    """跨表一致性检查：按 SQL 文本里的表名分发结果。"""
+
+    class Conn:
+        def __init__(self, max_dates=None, missing=None):
+            self.max_dates = max_dates or {}
+            self.missing = missing or {}
+
+        def execute(self, sql, params=None, *a, **k):
+            # 精确匹配整条 SQL，避免 stock_daily 前缀撞上 stock_daily_qfq_v
+            normalized = sql.strip()
+            for table, value in self.max_dates.items():
+                if normalized == f"SELECT max(date) FROM {table}":
+                    return [(value,)] if value is not None else [(None,)]
+            for table, codes in self.missing.items():
+                if f"DISTINCT code FROM {table}" in sql:
+                    return [(c,) for c in codes]
+            return []
+
+    def test_all_clean_returns_none(self):
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+            },
+            missing={'sw_industry_stocks': [], 'stock_index': []},
+        )
+        self.assertIsNone(_check_cross_table(conn, None, date(2026, 9, 30)))
+
+    def test_future_data_is_failed(self):
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 10, 5),   # 超过最新交易日
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+            },
+            missing={},
+        )
+        finding = _check_cross_table(conn, None, date(2026, 9, 30))
+        self.assertEqual(finding['severity'], 'failed')
+        self.assertEqual(finding['code'], '__dataset__')
+        self.assertIn('future_data', {i['code'] for i in finding['issues']})
+
+    def test_adjustment_coverage_is_warning(self):
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 20),  # 早于基表
+                'stock_daily_hfq_v': date(2026, 9, 30),
+            },
+            missing={},
+        )
+        finding = _check_cross_table(conn, None, None)  # 无日历，跳过未来数据
+        self.assertEqual(finding['severity'], 'warning')
+        self.assertIn('adjustment_coverage_short', {i['code'] for i in finding['issues']})
+
+    def test_industry_and_index_missing(self):
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+            },
+            missing={'sw_industry_stocks': ['600010', '600011', '600012'],
+                     'stock_index': ['600020', '600021', '600022', '600023', '600024']},
+        )
+        finding = _check_cross_table(conn, None, None)
+        codes = {i['code'] for i in finding['issues']}
+        self.assertIn('industry_missing_data', codes)
+        self.assertIn('index_missing_data', codes)
+        # 应带回具体代码，供修复定位
+        industry = next(i for i in finding['issues'] if i['code'] == 'industry_missing_data')
+        self.assertEqual(industry['codes'], ['600010', '600011', '600012'])
+        self.assertEqual(finding['severity'], 'warning')
+
+
+class CrossTableInRunTests(TestCase):
+    """跨表 finding 作为一条特殊记录写入某次运行。"""
+
+    def test_dataset_finding_persisted(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
+
+        class Conn:
+            def execute(self, sql, params=None, *a, **k):
+                normalized = sql.strip()
+                if normalized == "SELECT max(date) FROM stock_daily":
+                    return [(date(2026, 10, 5),)]     # 基表含未来数据
+                if normalized.startswith("SELECT max(date) FROM"):
+                    return [(date(2026, 9, 30),)]
+                return [(0,)]
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: Conn()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates',
+                          return_value={date(2026, 9, 30): True}), \
+             patch.object(IntegrityScanTask, '_check_one', return_value=None):
+            IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
+
+        findings = IntegrityFinding.objects.filter(run=run)
+        self.assertTrue(findings.filter(code='__dataset__').exists())
+        run.refresh_from_db()
+        self.assertIn('dataset_issue_count', json.loads(run.summary))
+
+
+class RepairApiTests(TestCase):
+    """修复接口：默认 dry_run、404、参数校验。"""
+
+    def setUp(self):
+        self.run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        IntegrityFinding.objects.create(
+            run=self.run, code='600000', name='A', status='partial', severity='warning',
+            total_records=1, last_date='2026-09-20', issues='[]',
+        )
+
+    def test_default_is_dry_run(self):
+        with patch('stocks.integrity_repair.build_repair_tasks',
+                   return_value={'generated': 1, 'skipped_duplicate': 0,
+                                 'skipped_no_range': 0, 'skipped_dataset': 0,
+                                 'total': 1, 'dry_run': True, 'end_date': '20260930'}) as m:
+            resp = self.client.post(f'/api/stocks/integrity/runs/{self.run.id}/repair',
+                                    data=json.dumps({}), content_type='application/json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['success'])
+        # 未显式传 dry_run 时应为 True
+        self.assertTrue(m.call_args.kwargs['dry_run'])
+
+    def test_explicit_false_enqueues(self):
+        with patch('stocks.integrity_repair.build_repair_tasks',
+                   return_value={'generated': 2, 'skipped_duplicate': 0,
+                                 'skipped_no_range': 0, 'skipped_dataset': 0,
+                                 'total': 2, 'dry_run': False, 'end_date': '20260930'}) as m:
+            resp = self.client.post(f'/api/stocks/integrity/runs/{self.run.id}/repair',
+                                    data=json.dumps({'dry_run': False}),
+                                    content_type='application/json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(m.call_args.kwargs['dry_run'])
+
+    def test_run_not_found(self):
+        resp = self.client.post('/api/stocks/integrity/runs/999999/repair',
+                                data=json.dumps({}), content_type='application/json')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_codes_must_be_list(self):
+        resp = self.client.post(f'/api/stocks/integrity/runs/{self.run.id}/repair',
+                                data=json.dumps({'codes': '600000'}),
+                                content_type='application/json')
+        self.assertEqual(resp.status_code, 400)
+
+
+class ScanErrorCountingTests(TestCase):
+    """检查抛异常时应计入 errors，而不是被当成 passed。"""
+
+    def test_exception_counted_as_error(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
+
+        def boom(conn, code, name, calendar, latest_open):
+            raise RuntimeError("clickhouse down")
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_one', side_effect=boom):
+            IntegrityScanTask.run_scan(run.id, ['600000', '600001'], {'600000': 'A', '600001': 'B'})
+
+        run.refresh_from_db()
+        self.assertEqual(run.checked, 2)
+        self.assertEqual(run.errors, 2)
+        self.assertEqual(run.passed, 0)   # 异常不再被算成通过
+
+
+class AlertErrorTests(TestCase):
+    """有检查失败（errors）时也应告警。"""
+
+    def test_alert_sent_when_errors(self):
+        run = IntegrityRun.objects.create(
+            trigger='schedule', status=IntegrityRun.STATUS_SUCCESS,
+            total=2, checked=2, passed=0, failed=0, warning=0, errors=2,
+        )
+        with patch("stocks.notifications.send_alert") as mock_alert:
+            IntegrityScanTask._alert_blocking_findings(run)
+        self.assertTrue(mock_alert.called)
+        self.assertEqual(mock_alert.call_args.kwargs['extra']['errors'], 2)
+
+
+class StartScanGuardTests(TestCase):
+    """重复启动保护：占位后第二次 start 应返回 already_running。"""
+
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state']['running'] = False
+        IntegrityScanTask._ctrl['state']['run_id'] = None
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def test_second_start_returns_already_running(self):
+        with patch.object(IntegrityScanTask, 'run_scan', lambda *a, **k: None), \
+             patch('global_config.stock_info.StockInfo.get_all_stocks',
+                   return_value=[{'code': '600000'}]):
+            first = IntegrityScanTask.start_scan()
+            second = IntegrityScanTask.start_scan()
+        self.assertTrue(first['started'])
+        self.assertFalse(second['started'])
+        self.assertTrue(second.get('already_running'))

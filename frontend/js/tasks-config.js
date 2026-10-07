@@ -8,14 +8,130 @@
   const prevBtn = qs('#taskPrev');
   const nextBtn = qs('#taskNext');
   const pageInfo = qs('#taskPageInfo');
-  let page = 1;
-  const pageSize = 50;
-  // 固定状态列表，保证筛选项始终可用
-  const STATUS_OPTIONS = ['待处理','处理中','成功','失败','重试中','已取消'];
-  if (statusSel && statusSel.options.length <= 1) {
-    STATUS_OPTIONS.forEach(v => { const opt = document.createElement('option'); opt.value = v; opt.textContent = v; statusSel.appendChild(opt); });
-  }
+  const listTotalEl = qs('#taskListTotal');
+  const pageSizeSel = qs('#taskPageSize');
+  const pageJumpInput = qs('#taskPageJump');
+  const pageJumpBtn = qs('#taskPageJumpBtn');
+  const autoRefreshToggle = qs('#taskAutoRefresh');
   const paramSearch = qs('#taskParamSearch');
+  const deleteFilteredBtn = qs('#taskDeleteFiltered');
+  const deleteFilteredHint = qs('#taskDeleteFilteredHint');
+
+  let page = 1;
+  let pageSize = (pageSizeSel && parseInt(pageSizeSel.value, 10)) || 50;
+  // 记住最近一次加载的条数，供删除确认框显示「将删除 N 个」
+  let lastFilteredTotal = 0;
+  let lastAllTotal = 0;
+  let lastSummary = null;
+  let lastLoadedAt = 0;
+
+  // 状态默认值仅作首屏兜底；正式以接口 options.statuses（后端 TASK_STATUSES）为准
+  const DEFAULT_STATUS_OPTIONS = ['待处理','处理中','成功','失败'];
+  if (statusSel && statusSel.options.length <= 1) {
+    DEFAULT_STATUS_OPTIONS.forEach(v => { const opt = document.createElement('option'); opt.value = v; opt.textContent = v; statusSel.appendChild(opt); });
+  }
+
+  // ---------- 小工具 ----------
+  const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtTs = (v) => {
+    if (!v) return '-';
+    try {
+      const d = new Date(v);
+      return !isNaN(d.getTime()) ? d.toLocaleString() : String(v);
+    } catch(e) { return String(v); }
+  };
+  const STATUS_CLASS = { '待处理':'pending', '处理中':'processing', '成功':'success', '失败':'failed' };
+  function statusBadge(status){
+    const cls = STATUS_CLASS[status] || 'unknown';
+    return `<span class="task-status task-status--${cls}">${escapeHtml(status || '-')}</span>`;
+  }
+  // 参数列结构化：把 code/start_date/end_date 等渲染成可读文本，完整 JSON 留在 title
+  function formatParams(params){
+    if (params == null || params === '') return '-';
+    let obj = params;
+    if (typeof params === 'string') {
+      try { obj = JSON.parse(params); } catch(e) { return escapeHtml(params); }
+    }
+    if (obj && typeof obj === 'object') {
+      const parts = [];
+      if (obj.code) parts.push(`<span class="task-param-chip">${escapeHtml(obj.code)}</span>`);
+      if (obj.start_date || obj.end_date) parts.push(`${escapeHtml(obj.start_date || '?')}→${escapeHtml(obj.end_date || '?')}`);
+      Object.keys(obj).forEach(k => {
+        if (['code','start_date','end_date'].includes(k)) return;
+        const v = obj[k];
+        if (v === '' || v == null) return;
+        parts.push(`${escapeHtml(k)}=${escapeHtml(typeof v === 'object' ? JSON.stringify(v) : v)}`);
+      });
+      if (parts.length) return parts.join(' · ');
+    }
+    return escapeHtml(JSON.stringify(obj));
+  }
+
+  // ---------- 自定义确认弹层（替代原生 confirm） ----------
+  let modal = null;
+  function ensureModal(){
+    if (modal) return modal;
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.style.display = 'none';
+    overlay.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true">
+        <h4 class="modal-title"></h4>
+        <p class="modal-message"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn outline modal-cancel">取消</button>
+          <button type="button" class="btn modal-confirm">确定</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    modal = {
+      overlay,
+      title: overlay.querySelector('.modal-title'),
+      message: overlay.querySelector('.modal-message'),
+      confirm: overlay.querySelector('.modal-confirm'),
+      cancel: overlay.querySelector('.modal-cancel'),
+    };
+    return modal;
+  }
+  function confirmDialog(message, opts = {}){
+    const els = ensureModal();
+    els.title.textContent = opts.title || '确认操作';
+    els.message.textContent = message;
+    els.confirm.textContent = opts.confirmText || '确定';
+    els.confirm.classList.toggle('danger-solid', opts.danger !== false);
+    els.overlay.style.display = 'flex';
+    return new Promise(resolve => {
+      const close = (val) => {
+        els.overlay.style.display = 'none';
+        els.confirm.removeEventListener('click', onOk);
+        els.cancel.removeEventListener('click', onCancel);
+        els.overlay.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+        resolve(val);
+      };
+      const onOk = () => close(true);
+      const onCancel = () => close(false);
+      const onBackdrop = (e) => { if (e.target === els.overlay) close(false); };
+      const onKey = (e) => { if (e.key === 'Escape') close(false); };
+      els.confirm.addEventListener('click', onOk);
+      els.cancel.addEventListener('click', onCancel);
+      els.overlay.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      els.confirm.focus();
+    });
+  }
+
+  // ---------- 筛选 / 删除按钮状态 ----------
+  const hasActiveFilter = () => Boolean(
+    (typeSel && typeSel.value) || (statusSel && statusSel.value) || (paramSearch && paramSearch.value.trim())
+  );
+  function updateDeleteButtons(){
+    if (!deleteFilteredBtn) return;
+    const active = hasActiveFilter();
+    deleteFilteredBtn.disabled = !active;
+    if (deleteFilteredHint) deleteFilteredHint.textContent = active ? '删除上方筛选命中的任务' : '需先设置筛选条件';
+  }
+
   function buildUrl(){
     const p = new URLSearchParams();
     const t = (typeSel && typeSel.value) || '';
@@ -31,22 +147,30 @@
   }
 
   function render(items){
-    tbody.innerHTML = '';
-    const fmtTs = (v) => {
-      if (!v) return '-';
-      try {
-        const d = new Date(v);
-        if (!isNaN(d.getTime())) return d.toLocaleString();
-        return String(v);
-      } catch(e) { return String(v); }
-    };
-    (items || []).forEach(it => {
-      const tr = document.createElement('tr');
+    const list = items || [];
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center; padding:18px;">暂无任务</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map(it => {
       const desc = it.task_desc || '';
-      const params = (it.task_params && typeof it.task_params === 'object') ? JSON.stringify(it.task_params) : (it.task_params || '');
-      tr.innerHTML = `<td>${it.task_type||'-'}</td><td title="${desc}">${desc||'-'}</td><td title="${params}">${params||'-'}</td><td>${it.status||'-'}</td><td>${it.priority ?? 0}</td><td>${fmtTs(it.created_at)}</td><td>${fmtTs(it.started_at)}</td><td>${fmtTs(it.ended_at)}</td>`;
-      tbody.appendChild(tr);
-    });
+      const paramsRaw = (it.task_params && typeof it.task_params === 'object') ? JSON.stringify(it.task_params) : (it.task_params || '');
+      const canRetry = it.status === '失败';
+      return `<tr>
+        <td>${escapeHtml(it.task_type || '-')}</td>
+        <td title="${escapeHtml(desc)}">${escapeHtml(desc) || '-'}</td>
+        <td title="${escapeHtml(paramsRaw)}">${formatParams(it.task_params)}</td>
+        <td>${statusBadge(it.status)}</td>
+        <td>${escapeHtml(it.priority ?? 0)}</td>
+        <td>${fmtTs(it.created_at)}</td>
+        <td>${fmtTs(it.started_at)}</td>
+        <td>${fmtTs(it.ended_at)}</td>
+        <td class="task-row-actions">
+          ${canRetry ? `<button type="button" class="link-btn task-act-retry" data-id="${escapeHtml(it.task_id)}">重试</button>` : ''}
+          <button type="button" class="link-btn danger task-act-delete" data-id="${escapeHtml(it.task_id)}">删除</button>
+        </td>
+      </tr>`;
+    }).join('');
   }
 
   function renderSummary(summary) {
@@ -54,7 +178,7 @@
     const body = qs('#taskSummaryBody');
     if (!head || !body || !summary) return;
 
-    const STATUSES = ['待处理','处理中','成功','失败','重试中','已取消'];
+    const STATUSES = ['待处理','处理中','成功','失败'];
     const types = summary.types || {};
 
     // 表头：类型 | 总数 | 每种状态
@@ -64,8 +188,8 @@
     let rows = '';
     const entries = Object.entries(types).sort((a,b) => (b[1].total||0) - (a[1].total||0));
     for (const [typeName, counts] of entries) {
-      rows += `<tr style="cursor:pointer;" data-filter-type="${typeName}">
-        <td>${typeName}</td>
+      rows += `<tr style="cursor:pointer;" data-filter-type="${escapeHtml(typeName)}">
+        <td>${escapeHtml(typeName)}</td>
         <td><strong>${counts.total || 0}</strong></td>
         ${STATUSES.map(s => `<td>${counts[s] || 0}</td>`).join('')}
       </tr>`;
@@ -90,19 +214,38 @@
     });
   }
 
-  async function reload(){    try {
-      // 显示加载状态
-      const loadingEl = document.getElementById('taskLoading');
-      if (loadingEl) loadingEl.style.display = 'flex';
-      
+  // 类型下拉实时更新（保留当前选中值）
+  function syncTypeOptions(types){
+    if (!typeSel) return;
+    const current = typeSel.value;
+    typeSel.innerHTML = ['<option value="">全部类型</option>']
+      .concat((types || []).map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`))
+      .join('');
+    typeSel.value = current;
+  }
+
+  // 状态下拉同源：以接口 options.statuses（后端 TASK_STATUSES）为准，保留当前选中
+  function syncStatusOptions(statuses){
+    if (!statusSel) return;
+    const list = (statuses && statuses.length) ? statuses : DEFAULT_STATUS_OPTIONS;
+    const current = statusSel.value;
+    statusSel.innerHTML = ['<option value="">全部状态</option>']
+      .concat(list.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`))
+      .join('');
+    statusSel.value = current;
+  }
+
+  async function reload(opts = {}){
+    const silent = opts.silent === true;
+    const loadingEl = document.getElementById('taskLoading');
+    if (!silent && loadingEl) loadingEl.style.display = 'flex';
+    try {
       const res = await fetch(buildUrl());
       const data = await res.json();
       render(data.items || []);
-      // 渲染总览表
-      if (data.summary) renderSummary(data.summary);
-      if (typeSel && typeSel.options.length <= 1) {
-        (data.options?.types || []).forEach(v => { const opt = document.createElement('option'); opt.value = v; opt.textContent = v; typeSel.appendChild(opt); });
-      }
+      if (data.summary) { lastSummary = data.summary; renderSummary(data.summary); }
+      syncTypeOptions(data.options?.types || []);
+      syncStatusOptions(data.options?.statuses);
       const meta = {
         total: data.total ?? 0,
         page: data.page ?? page,
@@ -110,46 +253,75 @@
         total_pages: data.total_pages ?? Math.max(1, Math.ceil(((data.total ?? 0) / (data.page_size ?? pageSize))))
       };
       page = meta.page;
+      if (pageSizeSel && String(meta.page_size) !== pageSizeSel.value) pageSizeSel.value = String(meta.page_size);
       if (pageInfo) pageInfo.textContent = `第 ${meta.page} / ${meta.total_pages} 页`;
+      if (listTotalEl) listTotalEl.textContent = `共 ${meta.total} 条`;
+      if (pageJumpInput) { pageJumpInput.max = String(meta.total_pages); pageJumpInput.placeholder = `1-${meta.total_pages}`; }
       if (prevBtn) prevBtn.disabled = !(data.has_prev ?? (meta.page > 1));
       if (nextBtn) nextBtn.disabled = !(data.has_next ?? (meta.page < meta.total_pages));
-      // 状态下拉已固定填充，无需依赖后端；如需要可同步后端返回但不覆盖
+      lastFilteredTotal = meta.total;
+      lastAllTotal = (data.summary && data.summary.total) || 0;
+      lastLoadedAt = Date.now();
+      updateDeleteButtons();
     } catch(e) {
-      tbody.innerHTML = '<tr><td colspan="8">加载失败</td></tr>';
+      if (!silent) tbody.innerHTML = '<tr><td colspan="9">加载失败</td></tr>';
     } finally {
-      // 隐藏加载状态
-      const loadingEl = document.getElementById('taskLoading');
-      if (loadingEl) loadingEl.style.display = 'none';
+      if (!silent && loadingEl) loadingEl.style.display = 'none';
     }
   }
 
+  // ---------- 自动刷新（仅当存在 待处理/处理中 时轮询） ----------
+  let autoTimer = null;
+  function pendingCount(){
+    const st = (lastSummary && lastSummary.status_total) || {};
+    return (st['待处理'] || 0) + (st['处理中'] || 0);
+  }
+  function setAutoRefresh(on){
+    if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+    if (on) {
+      autoTimer = setInterval(() => {
+        if (document.hidden) return;                 // 页面不可见时不刷
+        if (pendingCount() > 0) reload({ silent: true });
+      }, 5000);
+    }
+  }
+
+  // ---------- 事件 ----------
   applyBtn?.addEventListener('click', () => { page = 1; reload(); });
-  
-  // 失败重试按钮事件
+
+  pageSizeSel?.addEventListener('change', () => {
+    pageSize = parseInt(pageSizeSel.value, 10) || 50;
+    page = 1; reload();
+  });
+
+  function doJump(){
+    if (!pageJumpInput) return;
+    const n = parseInt(pageJumpInput.value, 10);
+    const totalPages = parseInt(pageJumpInput.max, 10) || 1;
+    if (!n || n < 1 || n > totalPages) { toast(`请输入 1-${totalPages} 之间的页码`, 'error'); return; }
+    page = n; reload();
+  }
+  pageJumpBtn?.addEventListener('click', doJump);
+  pageJumpInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJump(); });
+
+  autoRefreshToggle?.addEventListener('change', () => setAutoRefresh(autoRefreshToggle.checked));
+
+  // 失败重试（全局，只针对失败）
   const retryBtn = qs('#taskRetryFailed');
   retryBtn?.addEventListener('click', async () => {
     try {
-      // 禁用按钮并显示处理中状态
       retryBtn.disabled = true;
       retryBtn.textContent = '处理中...';
-      
-      // 调用API将失败和处理中的任务改为待处理状态
+      // 只重试「失败」的任务；不碰「处理中」，避免把正在执行的任务拉回队列
+      // （进程重启后残留的「处理中」由队列启动时 reset_processing_tasks_to_pending 回收）
       const response = await fetch(`${API_BASE}/api/stocks/tasks/retry`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          status: ['失败', '处理中']
-        })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: ['失败'] })
       });
-      
       const data = await response.json();
-      
-      // 显示处理结果提示
       if (data.success) {
         toast(`成功将 ${data.count || 0} 个任务标记为待处理状态`);
-        // 重新加载任务列表
         reload();
       } else {
         toast(`操作失败: ${data.error || '未知错误'}`, 'error');
@@ -157,47 +329,25 @@
     } catch (error) {
       toast(`网络错误: ${error.message}`, 'error');
     } finally {
-      // 恢复按钮状态
       retryBtn.disabled = false;
       retryBtn.textContent = '失败重试';
     }
   });
-  
-  // 删除所有任务按钮事件
+
+  // 删除所有任务
   const deleteAllBtn = qs('#taskDeleteAll');
   deleteAllBtn?.addEventListener('click', async () => {
+    const scope = lastAllTotal ? `（共 ${lastAllTotal} 个）` : '';
+    const ok = await confirmDialog(`确定要删除所有任务${scope}吗？此操作不可恢复！`, { title: '删除所有任务', confirmText: '删除全部' });
+    if (!ok) return;
     try {
-      // 显示确认对话框，防止误操作
-      if (!confirm('确定要删除所有任务吗？此操作不可恢复！')) {
-        return;
-      }
-      
-      // 禁用按钮并显示处理中状态
       deleteAllBtn.disabled = true;
       deleteAllBtn.textContent = '处理中...';
-      
-      // 调用API删除所有任务
-      const response = await fetch(`${API_BASE}/api/stocks/tasks/retry`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          action: 'delete_all'
-        })
-      });
-      
+      // 删除全部：DELETE /api/stocks/tasks（不带筛选参数）
+      const response = await fetch(`${API_BASE}/api/stocks/tasks`, { method: 'DELETE' });
       const data = await response.json();
-      
-      // 显示处理结果提示
       if (data.success) {
-        const deletedCount = data.deleted_count ?? data.count ?? 0;
-        if (typeof data.before_count === 'number' && typeof data.after_count === 'number') {
-          toast(`删除完成：原有 ${data.before_count} 个，已删除 ${deletedCount} 个，剩余 ${data.after_count} 个`);
-        } else {
-          toast(`成功删除 ${deletedCount} 个任务`);
-        }
-        // 重新加载任务列表
+        toast(`成功删除 ${data.deleted_count ?? data.count ?? 0} 个任务`);
         page = 1;
         reload();
       } else {
@@ -206,15 +356,92 @@
     } catch (error) {
       toast(`网络错误: ${error.message}`, 'error');
     } finally {
-      // 恢复按钮状态
       deleteAllBtn.disabled = false;
       deleteAllBtn.textContent = '删除所有任务';
     }
   });
+
+  // 删除当前筛选结果
+  deleteFilteredBtn?.addEventListener('click', async () => {
+    const t = (typeSel && typeSel.value) || '';
+    const s = (statusSel && statusSel.value) || '';
+    const q = (paramSearch && paramSearch.value.trim()) || '';
+    if (!t && !s && !q) { toast('请先设置筛选条件', 'error'); return; }
+    const scope = lastFilteredTotal ? `（共 ${lastFilteredTotal} 个）` : '';
+    const ok = await confirmDialog(`确定要删除当前筛选结果${scope}吗？此操作不可恢复！`, { title: '删除筛选结果', confirmText: '删除' });
+    if (!ok) return;
+    try {
+      deleteFilteredBtn.disabled = true;
+      deleteFilteredBtn.textContent = '处理中...';
+      // 删除筛选结果：DELETE /api/stocks/tasks?<筛选参数>
+      const params = new URLSearchParams();
+      if (t) params.set('task_type', t);
+      if (s) params.set('status', s);
+      if (q) params.set('param_contains', q);
+      const response = await fetch(`${API_BASE}/api/stocks/tasks?${params.toString()}`, { method: 'DELETE' });
+      const data = await response.json();
+      if (data.success) {
+        toast(`已删除 ${data.deleted_count ?? data.count ?? 0} 个任务`);
+        page = 1;
+        reload();
+      } else {
+        toast(`删除失败: ${data.error || '未知错误'}`, 'error');
+      }
+    } catch (error) {
+      toast(`网络错误: ${error.message}`, 'error');
+    } finally {
+      deleteFilteredBtn.textContent = '删除当前筛选结果';
+      updateDeleteButtons();
+    }
+  });
+
+  // 行级操作（事件委托）
+  async function retryOneTask(taskId){
+    if (!taskId) return;
+    const ok = await confirmDialog(`确定重试该任务吗？\n${taskId}`, { title: '重试任务', confirmText: '重试', danger: false });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success) { toast('已将该任务标记为待处理'); reload(); }
+      else toast(`重试失败: ${data.error || '未知错误'}`, 'error');
+    } catch(e) { toast(`网络错误: ${e.message}`, 'error'); }
+  }
+  async function deleteOneTask(taskId){
+    if (!taskId) return;
+    const ok = await confirmDialog(`确定删除该任务吗？\n${taskId}`, { title: '删除任务', confirmText: '删除' });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) { toast('已删除该任务'); reload(); }
+      else toast(`删除失败: ${data.error || '未知错误'}`, 'error');
+    } catch(e) { toast(`网络错误: ${e.message}`, 'error'); }
+  }
+  tbody.addEventListener('click', (ev) => {
+    const retryEl = ev.target.closest('.task-act-retry');
+    const delEl = ev.target.closest('.task-act-delete');
+    if (retryEl) { retryOneTask(retryEl.dataset.id); }
+    else if (delEl) { deleteOneTask(delEl.dataset.id); }
+  });
+
+  // 筛选条件变化时同步「删除当前筛选结果」的可用状态
+  [typeSel, statusSel, paramSearch].forEach(el => {
+    el?.addEventListener('change', updateDeleteButtons);
+    el?.addEventListener('input', updateDeleteButtons);
+  });
   paramSearch?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { page = 1; reload(); } });
-  tasksTab?.addEventListener('click', () => { page = 1; reload(); });
+  // 切回本页签：短时间内不重复拉取（时效由自动刷新负责）
+  tasksTab?.addEventListener('click', () => {
+    if (Date.now() - lastLoadedAt < 10000) return;
+    page = 1; reload();
+  });
   prevBtn?.addEventListener('click', () => { if (page > 1) { page--; reload(); }});
   nextBtn?.addEventListener('click', () => { page++; reload(); });
+
+  // 默认开启自动刷新（仅当有排队任务时才会真正轮询）
+  if (autoRefreshToggle) { autoRefreshToggle.checked = true; setAutoRefresh(true); }
+
   reload();
 })();
 

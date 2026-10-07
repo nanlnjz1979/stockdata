@@ -10,6 +10,7 @@ from .download_daily import _insert_daily
 from stocks.price_scale import frame_first_close, is_amplified, select_unadjusted_frame
 from global_config.utils import is_all_holiday, norm_date, save_to_csv
 from global_config.file_config import FileConfig
+from stocks.trading_calendar import latest_trading_day
 # 导入全局路径工具
 from stocks.utils import join_path
 # 依赖：Akshare 数据源
@@ -341,7 +342,7 @@ class IncrementalUpdateTask(BaseTask):
         # 仅要求传入orm，其余字段在generate()时设置
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
 
-    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1,conn=None) -> Dict[str, int]:
+    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
         # 在生成前配置必要字段
         self.task_type = task_type
         self.task_desc = task_desc
@@ -385,22 +386,24 @@ class IncrementalUpdateTask(BaseTask):
         
         logger.info("[增量任务生成] 开始生成 task_type=%s code_count=%d", task_type, len(last_dates))
 
+        # 结束日期取「最近交易日」（交易日 16:30 前取上一交易日，节假日/周末取最近
+        # 交易日），而不是日历当天。否则假期会变成区间终点，且 end_date 逐日漂移会
+        # 让去重键每天都变，同一只股票在假期里天天被重新入队。
+        end_date = latest_trading_day().strftime('%Y%m%d')
+
         # 循环生成每个股票的增量更新任务
         task_ids = []
         skip_no_range = 0
         skip_non_trading = 0
         skip_duplicate = 0
         for code, last_date in last_dates.items():
-            
+
             # 计算起始日期（最后交易日的次日）
             if last_date:
                 start_date = (last_date + timedelta(days=1)).strftime('%Y%m%d')
             else:
                 # 如果没有历史数据，使用默认起始日期
                 start_date = '20200101'
-
-            # 今天的日期作为结束日期
-            end_date = datetime.now().strftime('%Y%m%d')
 
             # 起止日期相同表示没有可生成的增量区间，避免创建空跑任务。
             if start_date >= end_date:
@@ -429,22 +432,30 @@ class IncrementalUpdateTask(BaseTask):
                 logger.debug("股票 %s 已存在相同增量更新任务(%s~%s)，跳过生成任务", code, start_date, end_date)
                 continue
 
-           
-        
+
+
             self.task_type = task_type
             self.task_desc = f"增量更新股票 {code} 从 {start_date} 到 {end_date}"
             self.priority = priority
             self.params_str = params_str
             self.priority = priority
+
+            # dry_run：只统计将要生成的任务，不真正入队
+            if dry_run:
+                task_ids.append(None)
+                active_task_param_keys.add(params_key)
+                continue
+
             # 生成任务ID并记录
-            
+
             task_id = super().generate()
             task_ids.append(task_id)
             active_task_param_keys.add(params_key)
             logger.debug("[增量任务生成] 入队 code=%s task_id=%s range=%s~%s", code, task_id, start_date, end_date)
-            
+
         logger.info(
-            "[增量任务生成] 完成 generated=%d skipped_no_range=%d skipped_non_trading=%d skipped_duplicate=%d total=%d",
+            "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d skipped_duplicate=%d total=%d",
+            "(预览)" if dry_run else "",
             len(task_ids),
             skip_no_range,
             skip_non_trading,
@@ -457,6 +468,7 @@ class IncrementalUpdateTask(BaseTask):
             "skipped_non_trading": skip_non_trading,
             "skipped_duplicate": skip_duplicate,
             "total": len(last_dates),
+            "dry_run": dry_run,
         }
 
 

@@ -192,6 +192,53 @@ def build_schedules_from_global_config() -> int:
         except Exception:
             logger.exception("[调度器] 注册数据集自动发布失败")
 
+        # 数据巡检。排在数据更新（16:30）与数据集发布（07:00）之后，确保拿到的是
+        # 当日已更新的数据；巡检自身只读行情、结果落 SQLite，阻断级问题会发告警。
+        scan_name = "INTEGRITY_SCAN"
+        try:
+            register_job(
+                name=scan_name,
+                func="stocks.tasks.IntegrityScanTask:integrity_scan_job",
+                schedule_type="daily",
+                next_run=_compute_next_run_for_daily("17:00:00"),
+                repeats=-1,
+                enabled=True,
+            )
+            count += 1
+        except Exception:
+            logger.exception("[调度器] 注册数据巡检失败")
+
+        # 巡检记录清理：每日凌晨滚动删除超过保留期的运行与明细，避免无限增长。
+        prune_name = "INTEGRITY_PRUNE"
+        try:
+            register_job(
+                name=prune_name,
+                func="stocks.tasks.IntegrityScanTask:integrity_prune_job",
+                schedule_type="daily",
+                next_run=_compute_next_run_for_daily("03:00:00"),
+                repeats=-1,
+                enabled=True,
+            )
+            count += 1
+        except Exception:
+            logger.exception("[调度器] 注册巡检记录清理失败")
+
+        # 申万指数日频数据（akshare）。排在当日行情更新之后，增量抓取一/二/三级行业与
+        # 风格指数；重跑幂等（ReplacingMergeTree 按 (IndustryCode,date) 去重）。
+        sw_name = "SW_INDEX_SYNC"
+        try:
+            register_job(
+                name=sw_name,
+                func="stocks.tasks.sw_akshare_update:sw_akshare_job",
+                schedule_type="daily",
+                next_run=_compute_next_run_for_daily("18:00:00"),
+                repeats=-1,
+                enabled=True,
+            )
+            count += 1
+        except Exception:
+            logger.exception("[调度器] 注册申万指数更新失败")
+
         logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d", count, disabled_count)
         return count
     finally:

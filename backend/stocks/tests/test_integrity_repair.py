@@ -1,0 +1,206 @@
+"""巡检修复（补数任务生成）测试。
+
+重点：dry_run 不入队、去重生效、区间计算正确、数据集级 finding 不生成个股任务。
+"""
+
+import json
+from datetime import datetime
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from stocks.models import IntegrityFinding, IntegrityRun
+from stocks import integrity_repair
+
+
+class BuildRepairTasksTests(TestCase):
+    def setUp(self):
+        self.run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+
+    def _finding(self, code, last_date, severity='warning', status='partial'):
+        IntegrityFinding.objects.create(
+            run=self.run, code=code, name='X', status=status, severity=severity,
+            total_records=1, last_date=last_date, issues='[]',
+        )
+
+    def _patch_orm(self, existing=None):
+        """把 QtasksOrm 替换成内存记录版，避免依赖 MongoDB。"""
+        created = []
+
+        class FakeOrm:
+            def list_tasks(self, status=None, task_type=None, limit=0):
+                return existing or []
+
+            def create_task(self, task_type, task_desc='', task_params='{}',
+                            priority=0, status='待处理', task_id=None):
+                created.append(json.loads(task_params))
+                return 'tid'
+
+        return FakeOrm(), created
+
+    def test_dry_run_does_not_enqueue(self):
+        self._finding('600000', '2026-09-20')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=True)
+        self.assertTrue(result['dry_run'])
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(created, [])   # 预览不入队
+
+    def test_enqueue_creates_task_with_next_day_start(self):
+        self._finding('600000', '2026-09-20')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]['code'], '600000')
+        self.assertEqual(created[0]['start_date'], '20260921')   # 最后日期 + 1
+        self.assertEqual(created[0]['end_date'], '20260930')
+
+    def test_missing_stock_starts_from_default(self):
+        self._finding('600001', '', status='missing', severity='failed')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(created[0]['start_date'], integrity_repair._DEFAULT_START)
+
+    def test_duplicate_is_skipped(self):
+        self._finding('600000', '2026-09-20')
+        # 已存在同 code 同区间的待处理任务
+        existing = [{'task_params': json.dumps({
+            'code': '600000', 'start_date': '20260921', 'end_date': '20260930', 'adjust': '',
+        })}]
+        fake, created = self._patch_orm(existing=existing)
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(result['generated'], 0)
+        self.assertEqual(result['skipped_duplicate'], 1)
+        self.assertEqual(created, [])
+
+    def test_dataset_finding_not_enqueued(self):
+        self._finding('__dataset__', '', status='partial', severity='warning')
+        self._finding('600000', '2026-09-20')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(result['skipped_dataset'], 1)
+        self.assertEqual(result['generated'], 1)   # 只有个股被生成
+
+    def test_codes_filter(self):
+        self._finding('600000', '2026-09-20')
+        self._finding('600001', '2026-09-20')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False, codes=['600001'])
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(created[0]['code'], '600001')
+
+    def test_no_range_skipped(self):
+        # 最后日期已是最近交易日 -> 无区间可补
+        self._finding('600000', '2026-09-30')
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(result['skipped_no_range'], 1)
+        self.assertEqual(result['generated'], 0)
+
+
+class DatasetFindingRepairTests(TestCase):
+    """数据集级 finding 带回的缺失代码也应生成补数任务。"""
+
+    def test_dataset_codes_are_enqueued(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        IntegrityFinding.objects.create(
+            run=run, code='__dataset__', name='数据集一致性', status='partial',
+            severity='warning', total_records=0, last_date='',
+            issues=json.dumps([
+                {'code': 'industry_missing_data', 'message': '2 只', 'count': 2,
+                 'codes': ['600010', '600011']},
+            ], ensure_ascii=False),
+        )
+        created = []
+
+        class FakeOrm:
+            def list_tasks(self, status=None, task_type=None, limit=0):
+                return []
+
+            def create_task(self, task_type, task_desc='', task_params='{}',
+                            priority=0, status='待处理', task_id=None):
+                created.append(json.loads(task_params))
+                return 'tid'
+
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=FakeOrm()), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(run, dry_run=False)
+
+        self.assertEqual(result['generated'], 2)
+        self.assertEqual({c['code'] for c in created}, {'600010', '600011'})
+        # 无历史数据 -> 从默认起点补
+        self.assertEqual(created[0]['start_date'], integrity_repair._DEFAULT_START)
+
+
+class StartForFindingTests(TestCase):
+    """补数起始日：中段缺口从缺口起点重下，否则取最后日期次日。"""
+
+    def test_gap_uses_earliest_missing_date(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        f = IntegrityFinding.objects.create(
+            run=run, code='600000', name='A', status='partial', severity='warning',
+            total_records=1, last_date='2026-09-30',
+            issues=json.dumps([{'code': 'date_gap', 'message': 'x',
+                                'dates': ['2026-09-10', '2026-09-11']}]),
+        )
+        self.assertEqual(integrity_repair._start_for_finding(f), '20260910')
+
+    def test_no_gap_uses_next_day(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        f = IntegrityFinding.objects.create(
+            run=run, code='600000', name='A', status='partial', severity='warning',
+            total_records=1, last_date='2026-09-20', issues='[]',
+        )
+        self.assertEqual(integrity_repair._start_for_finding(f), '20260921')
+
+    def test_no_history_uses_default(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        f = IntegrityFinding.objects.create(
+            run=run, code='600000', name='A', status='missing', severity='failed',
+            total_records=0, last_date='', issues='[]',
+        )
+        self.assertEqual(integrity_repair._start_for_finding(f), integrity_repair._DEFAULT_START)
+
+
+class RecommendationsTests(TestCase):
+    """数据集级里非个股可修的问题，应给出人工操作建议。"""
+
+    def test_adjustment_and_future_recommendations(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        IntegrityFinding.objects.create(
+            run=run, code='__dataset__', name='数据集一致性', status='partial',
+            severity='failed', total_records=0, last_date='',
+            issues=json.dumps([
+                {'code': 'adjustment_coverage_short', 'message': 'x'},
+                {'code': 'future_data', 'message': 'y'},
+            ]),
+        )
+
+        class FakeOrm:
+            def list_tasks(self, status=None, task_type=None, limit=0):
+                return []
+
+            def create_task(self, *a, **k):
+                return 'tid'
+
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=FakeOrm()), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(run, dry_run=True)
+
+        self.assertIn('update_adjust_factors', result['recommendations'])
+        self.assertIn('drop_future_data', result['recommendations'])

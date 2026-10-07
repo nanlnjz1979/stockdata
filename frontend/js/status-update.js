@@ -18,7 +18,28 @@
 
 // 数据状态模块（筛选+备份健康）
 (function initStatus(){
-  
+
+  // 分页拉取完整性接口的代码列表，拼成完整数组。
+  // 后端 /integrity/check 已改为分页返回（默认每页 500），此处逐页取完。
+  async function fetchAllStockCodes(which) {
+    const codes = [];
+    let page = 1;
+    const pageSize = 1000;
+    // 安全上限，避免后端分页异常时死循环
+    for (let guard = 0; guard < 100; guard++) {
+      const url = `${API_BASE}/api/stocks/integrity/check?list=${which}&page=${page}&page_size=${pageSize}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`获取股票列表失败: ${res.status}`);
+      const data = await res.json();
+      const batch = which === 'missing' ? (data.missing_stocks || []) : (data.stocks_with_data || []);
+      codes.push(...batch);
+      const hasMore = which === 'missing' ? data.missing_stocks_has_more : data.stocks_with_data_has_more;
+      if (!hasMore || batch.length === 0) break;
+      page += 1;
+    }
+    return codes;
+  }
+
   // 选项卡切换功能
   function initTabs() {
     const tabBtns = document.querySelectorAll('.tab-btn');
@@ -43,28 +64,12 @@
     });
   }
 
-  // 进度条动画函数
-  function animateProgress(progressBar, progressText, targetPercent, message = '处理中...') {
-    let current = 0;
-    const interval = setInterval(() => {
-      current += 1;
-      progressBar.style.width = `${current}%`;
-      progressText.textContent = `${message} ${current}%`;
-      
-      if (current >= targetPercent) {
-        clearInterval(interval);
-        setTimeout(() => {
-          progressBar.parentElement.style.display = 'none';
-        }, 1000);
-      }
-    }, 30);
-  }
-
-  // 数据完整性检查
+  // 数据完整性检查（页签已移除时整段跳过——巡检面板已覆盖该能力）
   function initIntegrityCheck() {
+    const checkBtn = document.getElementById('checkIntegrityBtn');
+    if (!checkBtn) return;
     // 初始化筛选功能
     initFilter();
-    const checkBtn = document.getElementById('checkIntegrityBtn');
     const progressEl = document.getElementById('integrityProgress');
     const progressBar = document.getElementById('integrityProgressBar');
     const progressText = document.getElementById('integrityProgressText');
@@ -314,22 +319,36 @@
       allResults = [];
       
       try {
-        // 第一步：获取统计数据
-        const statsResponse = await fetch(`${API_BASE}/api/stocks/integrity/check`);
+        // 第一步：获取统计数据（只取计数，不拉全量代码）
+        const statsResponse = await fetch(`${API_BASE}/api/stocks/integrity/check?list=none`);
         const statsData = await statsResponse.json();
-        
+
         // 更新统计显示
         document.getElementById('integrityTotal').textContent = statsData.total;
         document.getElementById('integrityMissing').textContent = statsData.missing;
         document.getElementById('integrityComplete').textContent = statsData.complete;
-        
-        // 第二步：使用stocks_with_data逐个检查每个股票代码
-        const stockCodes = statsData.stocks_with_data || [];
-        let problemCount = 0;
-        
+
+        // 第二步：把"缺失股票"（基础列表里有、日线表里没有）直接作为问题记录入表。
+        // 这些股票本就不在 stocks_with_data 里，若不单独处理将永远不被报告。
+        const missingCodes = await fetchAllStockCodes('missing');
+        missingCodes.forEach(code => {
+          addResultToTable({
+            stock_code: code,
+            stock_name: '-',
+            total_records: 0,
+            status: 'missing',
+            issues: ['没有找到日数据记录'],
+          });
+        });
+
+        // 第三步：对有数据的股票逐个检查时效性与连续性
+        const stockCodes = await fetchAllStockCodes('with_data');
+        // 状态只有 complete / partial / missing 三种；非 complete 即视为有问题。
+        let problemCount = missingCodes.length;
+
         for (let i = 0; i < stockCodes.length; i++) {
           const stockCode = stockCodes[i];
-          
+
           // 调用API检查单个股票
           const stockResponse = await fetch(`${API_BASE}/api/stocks/integrity/check`, {
             method: 'POST',
@@ -338,27 +357,27 @@
             },
             body: JSON.stringify({ stock_code: stockCode })
           });
-          
+
           const stockData = await stockResponse.json();
-          
+
           // 添加结果到表格（新记录显示在最前面）
           if (stockData) {
             addResultToTable(stockData);
-            if (stockData.status !== 'ok') {
+            if (stockData.status && stockData.status !== 'complete') {
               problemCount++;
             }
           }
-          
+
           // 更新进度
           const progress = ((i + 1) / stockCodes.length) * 100;
           progressBar.style.width = `${progress}%`;
           progressText.textContent = `完整性检查中 ${progress.toFixed(1)}% - ${stockCode}`;
-          
+
           // 短暂延迟以允许UI更新
           await new Promise(resolve => setTimeout(resolve, 100));
         }
-        
-        toast(`数据完整性检查完成：共检查${stockCodes.length}只股票，发现${problemCount}只股票有问题`);
+
+        toast(`数据完整性检查完成：共${statsData.total}只股票，缺失${missingCodes.length}只，另有${problemCount - missingCodes.length}只有问题`);
         
       } catch (error) {
         progressText.textContent = '检查失败';
@@ -396,18 +415,10 @@
       if (resultsContainer) resultsContainer.style.display = 'none';
       
       try {
-        // 第一步：获取股票代码列表（调用stocks/integrity/check接口的GET方法）
+        // 第一步：获取股票代码列表（分页取全量）
         progressText.textContent = '获取股票列表...';
-        const stocksResponse = await fetch(`${API_BASE}/api/stocks/integrity/check`);
-        
-        if (!stocksResponse.ok) {
-          throw new Error(`获取股票列表失败: ${stocksResponse.status}`);
-        }
-        
-        const stocksData = await stocksResponse.json();
-        // 从响应中提取有数据的股票列表
-        const stockCodes = stocksData?.stocks_with_data || [];
-        
+        const stockCodes = await fetchAllStockCodes('with_data');
+
         if (stockCodes.length === 0) {
           toast('没有可处理的股票数据');
           return;
@@ -887,7 +898,6 @@
   // CSV异常值处理
   function initOutlierHandling() {
     const detectBtn = document.getElementById('detectOutliersBtn');
-    const handleBtn = document.getElementById('handleOutliersBtn');
     const progressEl = document.getElementById('outlierProgress');
     const progressBar = document.getElementById('outlierProgressBar');
     const progressText = document.getElementById('outlierProgressText');
@@ -1098,34 +1108,8 @@
       }
     });
     
-    handleBtn.addEventListener('click', () => {
-      const remaining = parseInt(document.getElementById('outlierRemaining').textContent) || 0;
-      if (remaining === 0) {
-        toast('没有需要处理的异常值');
-        return;
-      }
-      
-      // 显示进度条
-      progressEl.style.display = 'block';
-      progressBar.style.width = '0%';
-      
-      // 模拟异步处理
-      setTimeout(() => {
-        animateProgress(progressBar, progressText, 100, 'CSV异常值处理中');
-        
-        // 更新统计数据
-        setTimeout(() => {
-          const detected = parseInt(document.getElementById('outlierDetected').textContent) || 0;
-          const handled = detected; // 全部处理完成
-          const remaining = 0;
-          
-          document.getElementById('outlierHandled').textContent = handled;
-          document.getElementById('outlierRemaining').textContent = remaining;
-          
-          toast(`CSV异常值处理完成：已处理所有${handled}个异常值`);
-        }, 3000);
-      }, 500);
-    });
+    // "处理异常值"按钮当前没有真实实现（原为 setTimeout + 进度条动画，不做任何处理）。
+    // 已在 HTML 中隐藏该按钮；自动修复能力待单独立项后再接入。
   }
 
   function buildUrl(){
@@ -1136,24 +1120,30 @@
     try {
       const res = await fetch(buildUrl());
       const data = await res.json();
-      
-      // 初始化统计数据为模拟值
-      setTimeout(() => {
-        // 完整性检查
-        document.getElementById('integrityTotal').textContent = '0';
-        document.getElementById('integrityMissing').textContent = '0';
-        document.getElementById('integrityComplete').textContent = '0%';
-        
-        // 格式标准化
-        document.getElementById('formatTotal').textContent = '0';
-        document.getElementById('formatStandardized').textContent = '0';
-        document.getElementById('formatNonStandard').textContent = '0';
-        
-        // CSV异常值处理
-        document.getElementById('outlierDetected').textContent = '0';
-        document.getElementById('outlierHandled').textContent = '0';
-        document.getElementById('outlierRemaining').textContent = '0';
-      }, 100);
+
+      // 完整性统计来自后端真实数据（总数 / 缺失 / 完整率）。
+      // 原先这里无条件把三个页签的统计卡全部写为 0，导致进页面看到的永远是 0；
+      // 现改为只填真实值。
+      try {
+        const statsRes = await fetch(`${API_BASE}/api/stocks/integrity/check?list=none`);
+        const stats = await statsRes.json();
+        if (!stats.error) {
+          const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+          set('integrityTotal', stats.total ?? '—');
+          set('integrityMissing', stats.missing ?? '—');
+          set('integrityComplete', stats.complete ?? '—');
+        }
+      } catch (e) {
+        console.error('加载完整性统计失败:', e);
+      }
+
+      // 格式标准化与 CSV 异常值需要点击按钮后才产生结果，未运行时显示"未检查"，
+      // 而不是伪造的 0。
+      ['formatTotal', 'formatStandardized', 'formatNonStandard',
+       'outlierDetected', 'outlierHandled', 'outlierRemaining'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '—';
+      });
     } catch(e) {
       console.error('加载状态数据失败:', e);
     }
@@ -1170,17 +1160,245 @@
   reload();
 })();
 
+// 数据巡检（服务端批量巡检：启动/进度/历史/明细/导出）
+(function initIntegrityScan(){
+  const startBtn = document.getElementById('scanStartBtn');
+  if (!startBtn) return;   // 页面未含巡检面板时跳过
+
+  const stopBtn = document.getElementById('scanStopBtn');
+  const msgEl = document.getElementById('scanMessage');
+  const totalEl = document.getElementById('scanTotal');
+  const passedEl = document.getElementById('scanPassed');
+  const warningEl = document.getElementById('scanWarning');
+  const failedEl = document.getElementById('scanFailed');
+  const passRateEl = document.getElementById('scanPassRate');
+  const progressEl = document.getElementById('scanProgress');
+  const progressBar = document.getElementById('scanProgressBar');
+  const progressText = document.getElementById('scanProgressText');
+  const runSelect = document.getElementById('scanRunSelect');
+  const exportBtn = document.getElementById('scanExportBtn');
+  const repairBtn = document.getElementById('scanRepairBtn');
+  const findingsEmpty = document.getElementById('scanFindingsEmpty');
+  const findingsContainer = document.getElementById('scanFindingsContainer');
+  const findingsTable = document.getElementById('scanFindingsTable');
+
+  let pollTimer = null;
+  let currentRunId = null;
+
+  const STATUS_TEXT = { complete: '完整', partial: '部分完整', missing: '缺失' };
+  const SEVERITY_TEXT = { warning: '警告', failed: '失败' };
+
+  function setStats(data) {
+    totalEl.textContent = data.total ?? '—';
+    passedEl.textContent = data.passed ?? '—';
+    warningEl.textContent = data.warning ?? '—';
+    failedEl.textContent = data.failed ?? '—';
+    // 通过率排除「检查失败」（errors）：分母是真正完成的检查数，而非全部已检查数
+    const errors = data.errors || 0;
+    const effective = (data.checked || 0) - errors;
+    passRateEl.textContent = effective > 0
+      ? `${Math.round((data.passed || 0) / effective * 100)}%` : '—';
+  }
+
+  function renderFindings(items) {
+    if (!items || items.length === 0) {
+      findingsEmpty.style.display = 'block';
+      findingsContainer.style.display = 'none';
+      findingsTable.innerHTML = '';
+      return;
+    }
+    findingsEmpty.style.display = 'none';
+    findingsContainer.style.display = 'block';
+    findingsTable.innerHTML = items.map(f => {
+      const issues = (f.issues || []).map(i => i.message || '').join('；');
+      const sevClass = f.severity === 'failed' ? 'scan-sev-failed' : 'scan-sev-warning';
+      return `<tr>
+        <td>${f.code}</td>
+        <td>${f.name || '-'}</td>
+        <td>${STATUS_TEXT[f.status] || f.status}</td>
+        <td><span class="scan-sev ${sevClass}">${SEVERITY_TEXT[f.severity] || f.severity}</span></td>
+        <td>${f.total_records}</td>
+        <td>${issues || '-'}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadRunDetail(runId) {
+    currentRunId = runId;
+    exportBtn.disabled = !runId;
+    if (repairBtn) repairBtn.disabled = !runId;
+    if (!runId) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/runs/${runId}?page_size=200`);
+      const data = await res.json();
+      if (data.success) {
+        setStats(data.run);
+        renderFindings(data.items);
+      }
+    } catch (e) {
+      console.error('加载巡检明细失败:', e);
+    }
+  }
+
+  async function loadRuns() {
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/runs?limit=30`);
+      const data = await res.json();
+      if (!data.success) return;
+      runSelect.innerHTML = (data.items || []).map(r =>
+        `<option value="${r.run_id}">#${r.run_id} · ${r.status} · ${r.checked}/${r.total} · ${(r.finished_at || r.created_at || '').replace('T', ' ').slice(0, 19)}</option>`
+      ).join('') || '<option value="">暂无历史</option>';
+      if (data.items && data.items.length) {
+        loadRunDetail(data.items[0].run_id);
+      }
+    } catch (e) {
+      console.error('加载巡检历史失败:', e);
+    }
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  async function pollStatus() {
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/status${currentRunId ? `?run_id=${currentRunId}` : ''}`);
+      const data = await res.json();
+      if (!data.success) return;
+      const s = data.data;
+      setStats(s);
+      const checked = s.checked || 0;
+      const total = s.total || 0;
+      const pct = total ? Math.round(checked / total * 100) : 0;
+      progressBar.style.width = `${pct}%`;
+      progressText.textContent = s.running
+        ? `巡检中 ${checked}/${total} (${pct}%)`
+        : (s.message || '巡检结束');
+      const errs = s.errors || 0;
+      msgEl.textContent = (s.message || '') + (errs > 0 ? `（${errs} 只检查失败）` : '');
+      startBtn.disabled = !!s.running;
+      stopBtn.disabled = !s.running;
+      if (!s.running) {
+        stopPolling();
+        progressEl.style.display = 'none';
+        loadRuns();
+      }
+    } catch (e) {
+      console.error('巡检状态查询失败:', e);
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    progressEl.style.display = 'block';
+    progressBar.style.width = '0%';
+    pollTimer = setInterval(pollStatus, 1500);
+  }
+
+  startBtn.addEventListener('click', async () => {
+    startBtn.disabled = true;
+    msgEl.textContent = '正在启动巡检...';
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trigger: 'manual' }),
+      });
+      const data = await res.json();
+      if (data.started) {
+        currentRunId = data.run_id;
+        startPolling();
+      } else {
+        msgEl.textContent = data.message || '启动失败';
+        startBtn.disabled = false;
+      }
+    } catch (e) {
+      msgEl.textContent = `启动失败: ${e.message}`;
+      startBtn.disabled = false;
+    }
+  });
+
+  stopBtn.addEventListener('click', async () => {
+    stopBtn.disabled = true;
+    try {
+      await fetch(`${API_BASE}/api/stocks/integrity/scan/stop`, { method: 'POST' });
+    } catch (e) {
+      console.error('停止巡检失败:', e);
+    }
+  });
+
+  runSelect.addEventListener('change', () => {
+    if (runSelect.value) loadRunDetail(parseInt(runSelect.value, 10));
+  });
+
+  exportBtn.addEventListener('click', () => {
+    if (!currentRunId) return;
+    window.open(`${API_BASE}/api/stocks/integrity/runs/${currentRunId}/export`, '_blank');
+  });
+
+  // 生成补数任务：先预览（dry_run），确认后再真正入队。
+  const REC_HINTS = {
+    update_adjust_factors: '复权覆盖不足，需更新复权因子',
+    drop_future_data: '存在未来数据，需删除超前行',
+  };
+  if (repairBtn) {
+    repairBtn.addEventListener('click', async () => {
+      if (!currentRunId) return;
+      repairBtn.disabled = true;
+      try {
+        const previewRes = await fetch(
+          `${API_BASE}/api/stocks/integrity/runs/${currentRunId}/repair`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dry_run: true }) });
+        const preview = await previewRes.json();
+        if (!preview.success) {
+          toast(preview.message || '预览失败');
+          return;
+        }
+        const hints = (preview.recommendations || []).map(r => REC_HINTS[r] || r);
+        const hintText = hints.length ? `\n\n另有需人工处理：${hints.join('；')}` : '';
+        if (preview.generated === 0) {
+          toast(hints.length ? `没有可补数的个股。需人工处理：${hints.join('；')}` : '没有需要生成补数任务的问题股票');
+          return;
+        }
+        const ok = window.confirm(
+          `将为 ${preview.generated} 只问题股票生成补数任务（去重跳过 ${preview.skipped_duplicate} 个）。\n` +
+          `任务会进入下载队列，需在「数据更新」页启动队列后才会执行。${hintText}\n\n确认生成？`);
+        if (!ok) return;
+        const res = await fetch(
+          `${API_BASE}/api/stocks/integrity/runs/${currentRunId}/repair`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dry_run: false }) });
+        const data = await res.json();
+        toast(data.message || (data.success ? '已生成补数任务' : '生成失败'));
+      } catch (e) {
+        toast(`生成补数任务失败: ${e.message}`);
+      } finally {
+        repairBtn.disabled = !currentRunId;
+      }
+    });
+  }
+
+  const statusTab = document.querySelector('.sidebar .tab[data-target="status"]');
+  const init = () => {
+    loadRuns();
+    pollStatus();  // 页面刷新后若后端仍在巡检，恢复进度
+  };
+  if (statusTab) statusTab.addEventListener('click', init);
+  init();
+})();
+
 // 导出（图表PNG + 表格CSV）
 (function initExport(){
   const btn = qs('#exportBtn');
   if (!btn) return;
   btn.addEventListener('click', () => {
-    // 检查是否在分析页面且有热力图
+    // 检查是否在分析页面且有健康看板数据
     const analysisSection = document.getElementById('analysis');
     const heatmapContainer = document.getElementById('heatmapContainer');
-    
-    if (analysisSection && !analysisSection.style.display && heatmapContainer && window.exportHeatmap) {
-      // 在热力图页面，调用热力图导出
+
+    if (analysisSection && analysisSection.classList.contains('active') && heatmapContainer && window.exportHeatmap) {
+      // 在健康看板页面，调用其 CSV 导出
       window.exportHeatmap();
     } else {
       // 常规导出逻辑
@@ -1196,9 +1414,10 @@
       } catch {}
       
       try {
-        const queryTable = qs('#queryTable');
+        // 历史行情明细表已并入「分析 → 个股详情」（#stockDetailTable）
+        const queryTable = qs('#stockDetailTable');
         if (queryTable) {
-          const rows = [['日期','开盘','收盘','最高','最低','成交量']].concat(Array.from(queryTable.querySelectorAll('tr')).map(tr => Array.from(tr.children).map(td => td.textContent)));
+          const rows = [['日期','开盘','最高','最低','收盘','成交量','成交额','换手率','流通股本']].concat(Array.from(queryTable.querySelectorAll('tr')).map(tr => Array.from(tr.children).map(td => td.textContent)));
           const csv = rows.map(r => r.map(v => '"'+String(v).replace(/"/g,'\"')+'"').join(',')).join('\n');
           const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
           const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob); a2.download = 'query.csv'; a2.click();
@@ -1259,6 +1478,24 @@
     return [];
   }
 
+  // 后端状态值英文化，统一转成中文再展示
+  const STATUS_LABELS = {
+    idle: '未运行',
+    running: '运行中',
+    paused: '已暂停',
+    stopping: '结束中',
+    stopped: '已停止',
+    completed: '已完成',
+    finished: '已完成',
+    done: '已完成',
+    failed: '失败',
+    error: '失败',
+  };
+  function localizeStatus(value) {
+    const key = String(value ?? '').trim().toLowerCase();
+    return STATUS_LABELS[key] || value || '-';
+  }
+
   function renderProgressBlocks(containerEl, totalCodes = 0, updatedCount = 0, activeCount = 0) {
     if (!containerEl) return;
 
@@ -1270,6 +1507,17 @@
     const blockStep = total > maxBlocks ? total / maxBlocks : 1;
 
     containerEl.innerHTML = '';
+
+    // 未启动（无任务总量）时不占大块空白：收起为一条占位提示
+    if (total === 0) {
+      containerEl.classList.add('queue-blocks-empty');
+      const empty = document.createElement('span');
+      empty.className = 'queue-blocks-empty-text';
+      empty.textContent = '任务启动后显示进度';
+      containerEl.appendChild(empty);
+      return;
+    }
+    containerEl.classList.remove('queue-blocks-empty');
 
     for (let index = 0; index < blockCount; index++) {
       const block = document.createElement('span');
@@ -1292,12 +1540,6 @@
       }
 
       containerEl.appendChild(block);
-    }
-
-    if (total === 0) {
-      Array.from(containerEl.children).forEach((block, index) => {
-        if (index > 7) block.classList.add('hidden');
-      });
     }
   }
 
@@ -1372,7 +1614,6 @@
 	    const updatedCount = Number(qctrl.updated_count) || 0;
 	    const totalCodes = Number(qctrl.total_codes) || 0;
 	    const pendingCount = qctrl.pending_count ?? Math.max(0, totalCodes - updatedCount - currentCodes.length);
-	    const processingCount = qctrl.processing_count ?? currentCodes.length;
 	    const ratio = totalCodes > 0 ? Math.min(100, Math.round(updatedCount / totalCodes * 100)) : 0;
 	    const progress = totalCodes > 0 ? `${updatedCount}/${totalCodes} (${ratio}%)` : '0/0 (0%)';
 	    const message = qctrl.message || '';
@@ -1382,7 +1623,8 @@
 	    } else if (!qctrl.running && totalCodes === 0 && message) {
 	      queueStatusEl.textContent = `状态：${runFlag} | ${message}`;
 	    } else {
-	      queueStatusEl.textContent = `状态：${runFlag} | 进度：${progress} | 处理中 ${processingCount} | 待处理 ${pendingCount}`;
+	      // 处理中/待处理已在下方 summary 展示，这里只留状态与总进度，避免重复
+	      queueStatusEl.textContent = `状态：${runFlag} | 进度：${progress}`;
 	    }
 	  }
 
@@ -1551,40 +1793,77 @@
     if (poolRangeEl) poolRangeEl.textContent = `${min}-${max}`;
   }
 
-  fullBtn?.addEventListener('click', () => {
-    fullStatusEl.textContent = '触发全量中...';
-    fetch(`${API_BASE}/api/stocks/update/full`, { method: 'POST' })
-      .then(async (r) => {
-        let payload = {};
-        try { payload = await r.json(); } catch {}
-        if (!r.ok) {
-          const msg = payload.error || payload.detail || `HTTP ${r.status}`;
-          throw new Error(msg);
-        }
-        return payload;
-      })
-      .then(d => {
-        const message = d.message || (d.started ? '全量更新任务开始生成' : '未启动');
-        fullStatusEl.textContent = d.started
-          ? `${message} at ${d.started_at || ''}`
-          : message;
-        if (!d.started) {
-          if (d.already_running || d.already_exists) {
-            toast(message);
-          } else {
-            toast(d.error || message || '启动失败');
-          }
-        } else {
-          toast(message);
-          setTimeout(() => {
-            pollProgress();
-          }, 1000);
-        }
-      })
-      .catch(err => {
-        fullStatusEl.textContent = `失败：${err.message}`;
-        toast(`全量更新失败：${err.message}`);
-      });
+  fullBtn?.addEventListener('click', async () => {
+    // 先预览：全量会把全部股票日线入队，先确认再执行
+    fullBtn.disabled = true;
+    fullStatusEl.textContent = '预览中...';
+    let preview;
+    try {
+      preview = await fetchDryRun(`${API_BASE}/api/stocks/update/full`);
+    } catch (err) {
+      fullStatusEl.textContent = `预览失败：${err.message}`;
+      toast(`全量更新预览失败：${err.message}`);
+      fullBtn.disabled = false;
+      return;
+    }
+    fullBtn.disabled = false;
+
+    if (preview.already_running || preview.already_exists) {
+      fullStatusEl.textContent = preview.message || '已有全量任务在进行';
+      toast(preview.message || '已有全量任务在进行');
+      return;
+    }
+
+    const willGenerate = preview.generated ?? preview.total_codes ?? 0;
+    if (willGenerate <= 0) {
+      fullStatusEl.textContent = '没有需要生成的股票';
+      toast('没有需要生成的全量任务');
+      return;
+    }
+
+    window.showConfirmDialog({
+      title: '确认生成全量更新任务',
+      confirmText: `生成 ${willGenerate} 个任务`,
+      bodyHtml: `
+        <p style="margin-top:0;">将为 <strong>${willGenerate}</strong> 只股票生成全量日线更新任务并入队。</p>
+        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只会入队，由更新队列实际执行下载。</p>
+      `,
+      onConfirm: () => {
+        fullStatusEl.textContent = '触发全量中...';
+        return fetch(`${API_BASE}/api/stocks/update/full`, { method: 'POST' })
+          .then(async (r) => {
+            let payload = {};
+            try { payload = await r.json(); } catch {}
+            if (!r.ok) {
+              const msg = payload.error || payload.detail || `HTTP ${r.status}`;
+              throw new Error(msg);
+            }
+            return payload;
+          })
+          .then(d => {
+            const message = d.message || (d.started ? '全量更新任务开始生成' : '未启动');
+            fullStatusEl.textContent = d.started
+              ? `${message} at ${d.started_at || ''}`
+              : message;
+            if (!d.started) {
+              if (d.already_running || d.already_exists) {
+                toast(message);
+              } else {
+                toast(d.error || message || '启动失败');
+              }
+            } else {
+              toast(message);
+              setTimeout(() => {
+                pollProgress();
+              }, 1000);
+            }
+          })
+          .catch(err => {
+            fullStatusEl.textContent = `失败：${err.message}`;
+            toast(`全量更新失败：${err.message}`);
+          });
+      }
+    });
   });
 
 
@@ -1709,6 +1988,39 @@
 
   // 更新复权因子按钮事件
   adjustFactorBtn?.addEventListener('click', async () => {
+    // 先预览：复权因子无增量概念，每次重下全部股票，先确认再执行
+    adjustFactorBtn.disabled = true;
+    adjustFactorStatusEl.textContent = '预览中...';
+    let preview;
+    try {
+      preview = await fetchDryRun(`${API_BASE}/api/stocks/update/adjust_factor/start`);
+    } catch (err) {
+      adjustFactorStatusEl.textContent = `预览失败：${err.message}`;
+      toast(`复权因子预览失败：${err.message}`);
+      adjustFactorBtn.disabled = false;
+      return;
+    }
+    adjustFactorBtn.disabled = false;
+
+    const willRun = preview.generated ?? preview.total_stocks ?? 0;
+    if (willRun <= 0) {
+      adjustFactorStatusEl.textContent = '没有可更新的股票';
+      toast('没有可更新的复权因子');
+      return;
+    }
+
+    window.showConfirmDialog({
+      title: '确认更新复权因子',
+      confirmText: `更新 ${willRun} 只`,
+      bodyHtml: `
+        <p style="margin-top:0;">将<strong>重下全部 ${willRun} 只股票</strong>的复权因子（无增量概念）。</p>
+        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">抓取完成后会自动装载进 ClickHouse。耗时较长。</p>
+      `,
+      onConfirm: () => runAdjustFactorUpdate()
+    });
+  });
+
+  async function runAdjustFactorUpdate() {
     try {
       adjustFactorStatusEl.textContent = '更新中...';
       // 复权因子接口无增量概念，每次都会重下全部股票，故不提供 refresh 开关
@@ -1724,7 +2036,7 @@
         const msg = d.error || d.detail || `HTTP ${r.status}`;
         throw new Error(msg);
       }
-      
+
       adjustFactorStatusEl.textContent = `已启动，${d.message || '开始更新复权因子'}`;
       updateAdjustFactorVisualState({
         running: true,
@@ -1751,7 +2063,7 @@
       adjustFactorStatusEl.textContent = `失败：${e.message}`;
       toast(`复权因子更新失败：${e.message}`);
     }
-  });
+  }
 
   // 复权因子暂停/继续按钮事件
   adjustFactorToggleBtn?.addEventListener('click', async () => {
@@ -1785,26 +2097,63 @@
 
   // 更新金融数据按钮事件
   financialDataBtn?.addEventListener('click', async () => {
+    // 财务数据每季度出新一期，增量模式只补缺失股票，refresh 才重下已存在的
+    const refresh = !!(financialDataRefreshEl && financialDataRefreshEl.checked);
+    const mode = refresh ? 'refresh' : 'incremental';
+
+    // 先预览将处理的股票数量，再确认执行
+    financialDataBtn.disabled = true;
+    financialDataStatusEl.textContent = '预览中...';
+    let preview;
     try {
-      // 财务数据每季度出新一期，增量模式只补缺失股票，refresh 才重下已存在的
-      const refresh = !!(financialDataRefreshEl && financialDataRefreshEl.checked);
-      if (refresh && !confirm('强制刷新会重新下载全部股票的财务数据，耗时较长。确定继续吗？')) {
-        return;
-      }
+      preview = await fetchDryRun(`${API_BASE}/api/stocks/update/financial_data/start`, { mode });
+    } catch (err) {
+      financialDataStatusEl.textContent = `预览失败：${err.message}`;
+      toast(`金融数据预览失败：${err.message}`);
+      financialDataBtn.disabled = false;
+      return;
+    }
+    financialDataBtn.disabled = false;
+
+    const willRun = preview.generated ?? preview.total_stocks ?? 0;
+    if (willRun <= 0) {
+      financialDataStatusEl.textContent = preview.message || '没有需要更新的股票';
+      toast(preview.message || '没有需要更新的金融数据');
+      return;
+    }
+
+    const modeLabel = refresh ? '强制刷新' : '增量';
+    window.showConfirmDialog({
+      title: '确认更新金融数据',
+      confirmText: `更新 ${willRun} 只`,
+      bodyHtml: `
+        <p style="margin-top:0;">将以<strong>${modeLabel}</strong>模式更新 <strong>${willRun}</strong> 只股票的金融数据。</p>
+        <ul style="margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9;">
+          <li>本地已有文件：${preview.already_downloaded ?? '-'} 只</li>
+          <li>${refresh ? '强制刷新会重新下载全部股票，耗时较长' : '增量模式只补本地缺失的股票'}</li>
+        </ul>
+        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">抓取完成后会自动装载进 ClickHouse。</p>
+      `,
+      onConfirm: () => runFinancialDataUpdate(mode)
+    });
+  });
+
+  async function runFinancialDataUpdate(mode) {
+    try {
       financialDataStatusEl.textContent = '更新中...';
       const r = await fetch(`${API_BASE}/api/stocks/update/financial_data/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: refresh ? 'refresh' : 'incremental' })
+        body: JSON.stringify({ mode })
       });
       let d = {};
       try { d = await r.json(); } catch {}
-      
+
       if (!r.ok) {
         const msg = d.error || d.detail || `HTTP ${r.status}`;
         throw new Error(msg);
       }
-      
+
       financialDataStatusEl.textContent = `已启动，${d.message || '开始更新金融数据'}`;
       updateFinancialVisualState({
         running: true,
@@ -1831,7 +2180,7 @@
       financialDataStatusEl.textContent = `失败：${e.message}`;
       toast(`金融数据更新失败：${e.message}`);
     }
-  });
+  }
 
   // 金融数据暂停/继续按钮事件
   financialDataToggleBtn?.addEventListener('click', async () => {
@@ -2032,7 +2381,7 @@
           const statusData = data.data;
           // 更新金融数据状态显示
           if (financialDataStatusEl) {
-            financialDataStatusEl.textContent = `状态：${statusData.status} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
+            financialDataStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
           }
           updateFinancialVisualState(statusData);
         }
@@ -2050,7 +2399,7 @@
         if (data.success && data.data) {
           const statusData = data.data;
           if (adjustFactorStatusEl) {
-            adjustFactorStatusEl.textContent = `状态：${statusData.status} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
+            adjustFactorStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
           }
           updateAdjustFactorVisualState(statusData);
         }
@@ -2070,7 +2419,7 @@
           const statusData = data.data;
           // 更新指数成份状态显示
           if (indexComponentsStatusEl) {
-            indexComponentsStatusEl.textContent = `状态：${statusData.status} | 已更新：${statusData.updated_count}/${statusData.total_count} | 当前：${statusData.current_index}`;
+            indexComponentsStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count} | 当前：${statusData.current_index}`;
           }
           updateIndexComponentsVisualState(statusData);
         }
@@ -2104,7 +2453,7 @@
     // 根据选择的模式设置刷新
     if (currentRefreshMode === 'auto') {
       // 显示自动刷新设置，隐藏手动刷新按钮
-      autoRefreshSettings.style.display = 'flex';
+      autoRefreshSettings.style.display = 'inline-flex';
       manualRefreshSettings.style.display = 'none';
       // 启动定时器，同时轮询所有状态
       const intervalId = setInterval(() => {
@@ -2117,7 +2466,7 @@
     } else {
       // 隐藏自动刷新设置，显示手动刷新按钮
       autoRefreshSettings.style.display = 'none';
-      manualRefreshSettings.style.display = 'block';
+      manualRefreshSettings.style.display = 'inline-flex';
       // 手动模式下不启动定时器
     }
   }

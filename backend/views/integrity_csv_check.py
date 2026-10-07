@@ -14,6 +14,7 @@ from rest_framework import status
 
 from global_config.stock_info import StockInfo
 from stocks.utils import join_path
+from stocks import integrity_rules as rules
 
 logger = logging.getLogger(__name__)
 
@@ -398,213 +399,144 @@ class CSVStdCheck(APIView):
     def _check_data_accuracy_df(self, df):
         """
         数据准确性检查（基于DataFrame）
-        检查股票数据的准确性，包括价格范围合理性等
+        检查股票数据的准确性，包括价格范围合理性等。
+        阈值与措辞取自共享规则模块，与查库版一致。
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查价格是否在合理范围内（例如0-10000元）
             price_columns = ['open', 'close', 'high', 'low']
+            bad_price = 0
+            out_of_range = 0
+            per_column = {}
             for col in price_columns:
                 if col in df.columns:
-                    # 检查价格是否为负数
-                    neg_count = (df[col] < 0).sum()
-                    if neg_count > 0:
-                        issues.append(f'{col}列存在{neg_count}条负数记录')
-                        details[f'{col}_negative_count'] = neg_count
-                    
-                    # 检查价格是否过高（超过10000元）
-                    high_count = (df[col] > 10000).sum()
-                    if high_count > 0:
-                        issues.append(f'{col}列存在{high_count}条异常高价记录')
-                        details[f'{col}_high_count'] = high_count
-            
-            # 检查成交量是否为负数
-            if 'volume' in df.columns:
-                neg_volume_count = (df['volume'] < 0).sum()
-                if neg_volume_count > 0:
-                    issues.append(f'存在{neg_volume_count}条成交量为负的记录')
-                    details['negative_volume_count'] = neg_volume_count
-            
+                    col_bad = int((df[col] <= rules.PRICE_MIN).sum())
+                    col_high = int((df[col] > rules.PRICE_MAX).sum())
+                    bad_price += col_bad
+                    out_of_range += col_high
+                    if col_bad:
+                        per_column[f'{col}_negative_count'] = col_bad
+                    if col_high:
+                        per_column[f'{col}_high_count'] = col_high
+
+            neg_volume = int((df['volume'] < rules.VOLUME_MIN).sum()) if 'volume' in df.columns else 0
+
+            result = rules.accuracy_result(
+                bad_price_count=bad_price,
+                out_of_range_count=out_of_range,
+                negative_volume_count=neg_volume,
+            )
+            result['details'].update(per_column)   # 保留逐列明细
+            return result
         except Exception as e:
-            issues.append(f'准确性检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
+            return rules._result([f'准确性检查失败: {str(e)}'], {})
 
     def _check_data_logical_df(self, df):
         """
         数据逻辑性检查（基于DataFrame）
         检查开盘价/收盘价是否在高低价范围内等逻辑关系
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查开盘价/收盘价是否在高低价范围内
+            price_range_count = 0
             if all(col in df.columns for col in ['open', 'close', 'high', 'low']):
-                invalid_price_range = ((df['open'] > df['high']) | 
-                                      (df['open'] < df['low']) | 
-                                      (df['close'] > df['high']) | 
-                                      (df['close'] < df['low']))
-                price_range_count = invalid_price_range.sum()
-                if price_range_count > 0:
-                    issues.append(f'存在{price_range_count}条价格范围异常记录')
-                    details['price_range_count'] = price_range_count
-            
-            # 检查涨跌幅合理性（单日涨跌幅超过20%可能异常）
+                invalid = ((df['open'] > df['high']) | (df['open'] < df['low']) |
+                           (df['close'] > df['high']) | (df['close'] < df['low']))
+                price_range_count = int(invalid.sum())
+
+            pct_change_count = 0
             if 'close' in df.columns and 'prev_close' in df.columns:
-                # 计算涨跌幅并检查是否超过20%
-                valid_prev_close = df['prev_close'] > 0
+                valid_prev = df['prev_close'] > 0
                 pct_change = abs((df['close'] - df['prev_close']) / df['prev_close'])
-                huge_fluctuation = (pct_change > 0.2) & valid_prev_close
-                huge_fluctuation_count = huge_fluctuation.sum()
-                if huge_fluctuation_count > 0:
-                    issues.append(f'存在{huge_fluctuation_count}条涨跌幅异常记录')
-                    details['huge_fluctuation_count'] = huge_fluctuation_count
-            
+                pct_change_count = int(((pct_change > rules.PCT_CHANGE_MAX) & valid_prev).sum())
+
+            return rules.logical_result(
+                price_range_count=price_range_count,
+                pct_change_count=pct_change_count,
+            )
         except Exception as e:
-            issues.append(f'逻辑性检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
-    
+            return rules._result([f'逻辑性检查失败: {str(e)}'], {})
+
     def _check_data_format_df(self, df):
         """
         数据格式标准化检查（基于DataFrame）
         检查数据字段的格式是否符合标准
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查必填字段是否有空值
-            required_columns = ['date', 'open', 'close', 'high', 'low']
-            for col in required_columns:
+            missing_count = 0
+            per_column = {}
+            for col in ['date', 'open', 'close', 'high', 'low']:
                 if col in df.columns:
-                    missing_count = df[col].isnull().sum()
-                    if missing_count > 0:
-                        issues.append(f'{col}列存在{missing_count}条空值记录')
-                        details[f'{col}_missing_count'] = missing_count
-            
-            # 检查数据类型一致性
-            numeric_columns = ['open', 'close', 'high', 'low', 'volume', 'amount']
-            for col in numeric_columns:
+                    c = int(df[col].isnull().sum())
+                    missing_count += c
+                    if c:
+                        per_column[f'{col}_missing_count'] = c
+
+            non_numeric_count = 0
+            for col in ['open', 'close', 'high', 'low', 'volume', 'amount']:
                 if col in df.columns:
-                    # 检查是否可以转换为数字
-                    try:
-                        # 创建一个副本并进行转换测试
-                        test_df = df.copy()
-                        pd.to_numeric(test_df[col], errors='coerce')
-                        non_numeric_count = test_df[col].isnull().sum()
-                        if non_numeric_count > 0:
-                            issues.append(f'{col}列存在{non_numeric_count}条非数字格式记录')
-                            details[f'{col}_non_numeric_count'] = non_numeric_count
-                    except Exception:
-                        issues.append(f'{col}列数据类型转换失败')
-            
-            # 检查date列是否为日期格式
+                    test = pd.to_numeric(df[col], errors='coerce')
+                    c = int(test.isnull().sum())
+                    non_numeric_count += c
+                    if c:
+                        per_column[f'{col}_non_numeric_count'] = c
+
+            invalid_date_count = 0
             if 'date' in df.columns:
-                try:
-                    pd.to_datetime(df['date'], errors='coerce')
-                    invalid_date_count = df['date'].isnull().sum()
-                    if invalid_date_count > 0:
-                        issues.append(f'date列存在{invalid_date_count}条无效日期记录')
-                        details['invalid_date_count'] = invalid_date_count
-                except Exception:
-                    issues.append('date列日期格式异常')
-            
-            # 移除adjust_type字段检查，因为数据库已不再有该字段
-            
+                converted = pd.to_datetime(df['date'], errors='coerce')
+                invalid_date_count = int(converted.isnull().sum())
+
+            result = rules.format_result(
+                missing_count=missing_count,
+                non_numeric_count=non_numeric_count,
+                invalid_date_count=invalid_date_count,
+            )
+            result['details'].update(per_column)   # 保留逐列明细
+            return result
         except Exception as e:
-            issues.append(f'格式检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
+            return rules._result([f'格式检查失败: {str(e)}'], {})
     
     def _check_suspension_days_df(self, df):
         """
-        停牌日检测（基于DataFrame）
-        识别股票可能的停牌日期
+        停牌日检测（基于DataFrame）。
+
+        交易日判定优先用 ClickHouse 的权威交易日历（与查库版一致）；日历不可用时
+        才降级为「工作日」近似。二者措辞与状态判定都由 `rules` 统一。
         """
-        issues = []
-        details = {
-            "suspension_days": [],
-            "suspicious_days": []
-        }
-        
+        suspension_days = []
+        suspicious_days = []
+
         try:
-            from datetime import timedelta
-            
+            # 权威日历（不可用时返回 None，helper 会降级为工作日近似）
+            calendar = None
+            try:
+                from stocks.trading_calendar import get_published_calendar
+                calendar = get_published_calendar() or None
+            except Exception as exc:
+                logger.warning("[CSV检查] 交易日历不可用，停牌判定降级为工作日近似: %s", exc)
+
             # 检查是否有足够的数据进行分析
             if len(df) < 2:
-                issues.append('数据量不足，无法进行停牌日检测')
-                return {
-                    "status": "warn",
-                    "issues": issues,
-                    "details": details
-                }
-            
-            # 确保date是datetime类型
+                return rules._result(['数据量不足，无法进行停牌日检测'], {},
+                                     fail_status=rules.STATUS_WARN)
+
             if 'date' in df.columns:
                 df_copy = df.copy()
                 df_copy['date'] = pd.to_datetime(df_copy['date'])
-                
-                # 获取日期范围
-                start_date = df_copy['date'].min().date()
-                end_date = df_copy['date'].max().date()
-                
-                # 获取数据中的交易日期列表
                 trading_days = set(df_copy['date'].dt.date.tolist())
-                
-                # 检测可能的停牌日
-                current_date = start_date
-                while current_date <= end_date:
-                    # 检查是否为工作日（周一到周五）
-                    if current_date.weekday() < 5:
-                        # 如果是工作日但不在交易日期列表中，且前后都有交易日，则可能是停牌日
-                        if current_date not in trading_days:
-                            # 检查前后是否有交易日
-                            has_prev = any(d < current_date for d in trading_days)
-                            has_next = any(d > current_date for d in trading_days)
-                            
-                            if has_prev and has_next:
-                                date_str = current_date.strftime('%Y-%m-%d')
-                                details["suspension_days"].append(date_str)
-                    
-                    current_date += timedelta(days=1)
-                
+                suspension_days = rules.find_suspension_days(trading_days, calendar)
+
                 # 检测可疑数据（成交量为0但有价格数据）
-                if all(col in df.columns for col in ['volume', 'date']):
+                if 'volume' in df.columns:
                     zero_volume_rows = df[df['volume'] == 0]
                     for _, row in zero_volume_rows.iterrows():
-                        details["suspicious_days"].append({
+                        suspicious_days.append({
                             "date": str(row['date']).split()[0],
                             "reason": "成交量为0但有价格数据"
                         })
-            
-            # 记录检查结果
-            if details["suspension_days"]:
-                issues.append(f'检测到{len(details["suspension_days"])}个可能的停牌日')
-            
-            if details["suspicious_days"]:
-                issues.append(f'检测到{len(details["suspicious_days"])}个可疑的交易数据记录')
-            
+
         except Exception as e:
-            issues.append(f'停牌日检测失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "warn",
-            "issues": issues,
-            "details": details
-        }
+            return rules._result([f'停牌日检测失败: {str(e)}'], {})
+
+        return rules.suspension_result(
+            suspension_days=suspension_days,
+            suspicious_days=suspicious_days,
+        )

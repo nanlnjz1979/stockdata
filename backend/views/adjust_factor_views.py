@@ -48,13 +48,27 @@ class AdjustFactorUpdateView(APIView):
             auto_load = str((request.data or {}).get('auto_load', 'true')).strip().lower() \
                 not in ('false', '0', 'no')
 
+            dry_run = str((request.data or {}).get('dry_run', request.GET.get('dry_run', ''))).strip().lower() \
+                in ('1', 'true', 'yes')
+
             from global_config.stock_info import StockInfo
             import concurrent.futures
 
             basics = StockInfo.get_all_stocks()    #基础股票代码库
-            
+
             # 从股票基础信息中提取股票代码列表
             stock_codes = [stock.get('code', '') for stock in basics if stock.get('code')]
+
+            # dry_run：只预览将处理的股票数量，不实际下载
+            if dry_run:
+                return Response({
+                    "success": True,
+                    "dry_run": True,
+                    "generated": len(stock_codes),
+                    "total_stocks": len(stock_codes),
+                    "message": f"将重下 {len(stock_codes)} 只股票的复权因子",
+                })
+
             with adjust_factor_status_lock:
                 adjust_factor_update_status = {
                     "running": True,

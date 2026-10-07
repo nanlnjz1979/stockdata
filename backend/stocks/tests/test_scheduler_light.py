@@ -209,11 +209,11 @@ class LifecycleTests(TestCase):
 class BuildSchedulesTests(TestCase):
     """从 MongoDB 计划配置构建 ScheduledJob。
 
-    重点：内置的两个每日任务（交易日历同步、Manifest 自动发布）必须被注册，
+    重点：内置的每日任务（交易日历同步、Manifest 自动发布、数据巡检）必须被注册，
     且它们的注册不应受 MongoDB 配置数量影响——否则「自动发布」会静默缺席。
     """
 
-    BUILTIN = {"TRADING_CALENDAR_SYNC", "DATASET_AUTO_PUBLISH"}
+    BUILTIN = {"TRADING_CALENDAR_SYNC", "DATASET_AUTO_PUBLISH", "INTEGRITY_SCAN", "INTEGRITY_PRUNE"}
 
     def _run(self, cfgs):
         gc = SimpleNamespace(_schedule_configs=cfgs)
@@ -234,7 +234,7 @@ class BuildSchedulesTests(TestCase):
             "a": {"enabled": 1, "schedule_time": "09:30:00"},
             "b": {"enabled": 0, "schedule_time": "10:00:00"},
         })
-        self.assertEqual(count, 3)          # 1 个启用配置 + 2 个内置任务
+        self.assertEqual(count, 6)          # 1 个启用配置 + 5 个内置任务
         self.assertTrue(ScheduledJob.objects.filter(name="CFG_a").exists())
         self.assertFalse(ScheduledJob.objects.filter(name="CFG_b").exists())
 

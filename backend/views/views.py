@@ -245,9 +245,13 @@ class UpdateStatusView(APIView):
 
 class UpdateFullView(APIView):
     def post(self, request):
-        """触发全量更新：可暂停/继续/停止。若QuestDB连接失败，返回错误。"""
-        # 在启动线程前快速检查QuestDB连接，失败则直接返回错误
-        
+        """触发全量更新：可暂停/继续/停止。若QuestDB连接失败，返回错误。
+
+        传 dry_run=true 时只预览将入队的股票数量，不启动后台线程。
+        """
+        dry_run = str((request.data or {}).get("dry_run", request.GET.get("dry_run", ""))).lower() in ("1", "true", "yes")
+        if dry_run:
+            return Response(self._preview_full())
 
         result = _start_full_update_thread()
         started = bool(result.get('started')) if isinstance(result, dict) else bool(result)
@@ -263,12 +267,65 @@ class UpdateFullView(APIView):
             'note': '后台执行 akshare 全量更新（日线，可暂停/继续/停止）'
         })
 
+    def _preview_full(self):
+        """只统计全量将入队的股票数量，不启动线程。"""
+        from stocks.tasks import DownloadDailyTask, QtasksOrm
+        try:
+            orm = QtasksOrm.get_instance()
+            pending = orm.count_tasks(status="待处理", task_type=DownloadDailyTask.taskID())
+            processing = orm.count_tasks(status="处理中", task_type=DownloadDailyTask.taskID())
+        except Exception as e:
+            logger.error("检查已有全量更新任务失败: %s", e)
+            pending = processing = 0
+
+        existing = pending + processing
+        if existing > 0:
+            return {
+                'success': True,
+                'dry_run': True,
+                'started': False,
+                'already_exists': True,
+                'message': f'已有 {existing} 个全量更新任务待处理/处理中，无需重复生成',
+                'pending_count': pending,
+                'processing_count': processing,
+                'total_codes': existing,
+            }
+
+        if _update_ctrl['thread'] and _update_ctrl['state']['running']:
+            return {
+                'success': True,
+                'dry_run': True,
+                'started': False,
+                'already_running': True,
+                'message': '全量任务正在生成中，请不要重复点击',
+            }
+
+        try:
+            from global_config.stock_info import StockInfo
+            total_codes = len(StockInfo.get_all_stocks())
+        except Exception as e:
+            logger.error("读取股票基础库失败: %s", e)
+            total_codes = 0
+
+        return {
+            'success': True,
+            'dry_run': True,
+            'started': False,
+            'generated': total_codes,
+            'message': f'将为 {total_codes} 只股票生成全量更新任务并入队',
+        }
+
 
 class IncrementalTaskGenerateView(APIView):
     def post(self, request):
-        """生成增量更新任务：只入队，不直接下载。"""
+        """生成增量更新任务：只入队，不直接下载。
+
+        传 dry_run=true 时只预览将要生成/跳过的数量，不真正入队。
+        """
         from db.db_pool import get_conn, put_conn
         from stocks.tasks import IncrementalUpdateTask, QtasksOrm
+
+        dry_run = str((request.data or {}).get("dry_run", request.GET.get("dry_run", ""))).lower() in ("1", "true", "yes")
 
         conn = None
         try:
@@ -284,14 +341,17 @@ class IncrementalTaskGenerateView(APIView):
                 params={},
                 priority=1,
                 conn=conn,
+                dry_run=dry_run,
             )
 
             after_pending = orm.count_tasks(status="待处理", task_type=IncrementalUpdateTask.taskID())
             after_processing = orm.count_tasks(status="处理中", task_type=IncrementalUpdateTask.taskID())
             generated = int(result.get("generated", max(0, after_pending - before_pending)) or 0)
+            message = f"将生成 {generated} 个增量更新任务" if dry_run else f"已生成 {generated} 个增量更新任务"
             return Response({
                 "success": True,
-                "message": f"已生成 {generated} 个增量更新任务",
+                "dry_run": dry_run,
+                "message": message,
                 "generated": generated,
                 "skipped_no_range": result.get("skipped_no_range", 0),
                 "skipped_non_trading": result.get("skipped_non_trading", 0),
@@ -315,9 +375,14 @@ class IncrementalTaskGenerateView(APIView):
 
 class IndexFullGenerateView(APIView):
     def post(self, request):
-        """生成指数全量任务：只入队，由队列写入 index_daily。"""
+        """生成指数全量任务：只入队，由队列写入 index_daily。
+
+        传 dry_run=true 时只返回将入队的指数数量，不真正入队。
+        """
         from stocks.tasks import IndexDownloadTask, QtasksOrm
         from stocks.tasks.index_daily import fetch_index_catalog
+
+        dry_run = str((request.data or {}).get("dry_run", request.GET.get("dry_run", ""))).lower() in ("1", "true", "yes")
 
         try:
             orm = QtasksOrm.get_instance()
@@ -327,6 +392,7 @@ class IndexFullGenerateView(APIView):
             if existing > 0:
                 return Response({
                     "success": True,
+                    "dry_run": dry_run,
                     "started": False,
                     "already_exists": True,
                     "message": f"已有 {existing} 个指数全量任务待处理/处理中",
@@ -334,11 +400,20 @@ class IndexFullGenerateView(APIView):
                     "processing_count": processing,
                 })
             catalog = fetch_index_catalog()
+            if dry_run:
+                return Response({
+                    "success": True,
+                    "dry_run": True,
+                    "started": False,
+                    "generated": len(catalog),
+                    "message": f"将生成 {len(catalog)} 个指数日线下载任务",
+                })
             task = IndexDownloadTask(orm)
             for item in catalog:
                 task.enqueue(item["code"], item["symbol"], item["name"])
             return Response({
                 "success": True,
+                "dry_run": False,
                 "started": True,
                 "generated": len(catalog),
                 "message": f"已生成 {len(catalog)} 个指数日线下载任务",
@@ -353,9 +428,14 @@ class IndexFullGenerateView(APIView):
 
 class IndexIncrementalGenerateView(APIView):
     def post(self, request):
-        """生成指数增量任务：只入队，由队列把新日期写入 index_daily。"""
+        """生成指数增量任务：只入队，由队列把新日期写入 index_daily。
+
+        传 dry_run=true 时只预览将生成/跳过的数量，不真正入队。
+        """
         from db.db_pool import get_conn, put_conn
         from stocks.tasks import IndexUpdateTask, QtasksOrm
+
+        dry_run = str((request.data or {}).get("dry_run", request.GET.get("dry_run", ""))).lower() in ("1", "true", "yes")
 
         conn = None
         try:
@@ -368,11 +448,14 @@ class IndexIncrementalGenerateView(APIView):
                 params={},
                 priority=1,
                 conn=conn,
+                dry_run=dry_run,
             )
             generated = int(result.get("generated", 0) or 0)
+            message = f"将生成 {generated} 个指数增量任务" if dry_run else f"已生成 {generated} 个指数增量任务"
             return Response({
                 "success": True,
-                "message": f"已生成 {generated} 个指数增量任务",
+                "dry_run": dry_run,
+                "message": message,
                 "generated": generated,
                 "skipped_no_range": result.get("skipped_no_range", 0),
                 "skipped_non_trading": result.get("skipped_non_trading", 0),

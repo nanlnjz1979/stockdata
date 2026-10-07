@@ -86,3 +86,79 @@ class ScheduledJob(models.Model):
     def __str__(self):
         return f"{self.name} ({self.schedule_type})"
 
+
+class IntegrityRun(models.Model):
+    """一次数据巡检运行的汇总。
+
+    与 TaskRun 一样落在 SQLite（Django ORM 自己的表），不碰 ClickHouse 行情，
+    也不进 MongoDB 任务队列。前端「数据状态」页读取它做总览与趋势。
+
+    状态取值：queued / running / success / stopped / failed。
+    """
+
+    STATUS_QUEUED = 'queued'
+    STATUS_RUNNING = 'running'
+    STATUS_SUCCESS = 'success'
+    STATUS_STOPPED = 'stopped'
+    STATUS_FAILED = 'failed'
+
+    TRIGGER_MANUAL = 'manual'
+    TRIGGER_SCHEDULE = 'schedule'
+
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=20, default=STATUS_QUEUED)
+    trigger = models.CharField(max_length=20, default=TRIGGER_MANUAL)
+    total = models.IntegerField(default=0)
+    checked = models.IntegerField(default=0)
+    passed = models.IntegerField(default=0)
+    warning = models.IntegerField(default=0)
+    failed = models.IntegerField(default=0)
+    # 检查本身失败（查询异常等），与「检查通过」区分开，避免异常被当成通过
+    errors = models.IntegerField(default=0)
+    # 各检查项计数、阈值、耗时等，JSON 文本，结构随检查项演进，不建固定列
+    summary = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'integrity_runs'
+        indexes = [
+            models.Index(fields=['-created_at']),
+            models.Index(fields=['status']),
+        ]
+
+    def __str__(self):
+        return f"IntegrityRun#{self.pk} [{self.status}] {self.checked}/{self.total}"
+
+
+class IntegrityFinding(models.Model):
+    """一次巡检中单只股票的问题明细。
+
+    只落有问题的股票（passed 的不落），避免明细表随股票总数膨胀。
+    `issues` 为 JSON 文本，形如
+    [{"code": "date_gap", "message": "缺失交易日 3 天", "dates": [...]}, ...]
+    """
+
+    SEVERITY_WARNING = 'warning'
+    SEVERITY_FAILED = 'failed'
+
+    run = models.ForeignKey(
+        IntegrityRun, on_delete=models.CASCADE, related_name='findings'
+    )
+    code = models.CharField(max_length=16, db_index=True)
+    name = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=20)          # complete / partial / missing
+    severity = models.CharField(max_length=16, default=SEVERITY_WARNING)
+    total_records = models.IntegerField(default=0)
+    last_date = models.CharField(max_length=32, blank=True)
+    issues = models.TextField(blank=True)             # JSON 文本
+
+    class Meta:
+        db_table = 'integrity_findings'
+        indexes = [
+            models.Index(fields=['run', 'code']),
+            models.Index(fields=['code', '-id']),
+        ]
+
+    def __str__(self):
+        return f"{self.code} [{self.status}]"

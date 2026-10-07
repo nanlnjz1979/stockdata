@@ -1,17 +1,30 @@
 from django.urls import path
 from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView
 from stocks.tasks.QueueUpdateTask import QueueUpdateStartView
-from views.task_list_view import TaskListView
+from views.task_list_view import TaskListView, TaskItemView
 from views.sw_industry_api import SWIndustryDataAPI, SWIndustryClassificationAPI, SWThirdLevelIndustryCodesAPI, SWIndustryStocksSyncAPI
-from views.integrity_views import DataIntegrityCheckView, FullIntegrityCheckView, CSVStdCheck, StockFormatStandardizationView
+from views.integrity_views import DataIntegrityCheckView, CSVStdCheck, StockFormatStandardizationView
+from views.integrity_scan_views import (
+    IntegrityScanStartView,
+    IntegrityScanStatusView,
+    IntegrityScanCurrentView,
+    IntegrityScanStopView,
+    IntegrityRunsView,
+    IntegrityRunDetailView,
+    IntegrityRunExportView,
+    IntegrityRunRepairView,
+    IntegrityTrendView,
+)
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
+from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
 from .data.daily import DailyDataView
 from .data.index_daily import IndexDailyDataView, IndexDailySummaryView
+from views.analysis_views import MarketOverviewView, IndustryRankingView, IndustryStocksView, StockFinancialsView
 from .data.basic import StocksSHView, StocksSZView, StocksBJView
 from .data.dragon_tiger import DragonTigerView
 from views.heatmap import HeatmapDataView
 from views.config_views import ScheduleConfigView, ScheduleApplyView
-from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockData, MergeStockItem, MergeStockMergeStart, MergeStockMergeStatus, SwMergeData, MergeSWIndexData, RunDailyLoadPipeline
+from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline
 from views.adjust_factor_views import AdjustFactorUpdateView, AdjustFactorStatusView, AdjustFactorPauseView, AdjustFactorResumeView
 from views.financial_data_views import FinancialDataUpdateView, FinancialDataStatusView, FinancialDataPauseView, FinancialDataResumeView
 from views.index_components_views import IndexComponentsUpdateView, IndexComponentsStatusView, IndexComponentsPauseView, IndexComponentsResumeView, GetAllIndicesView
@@ -39,6 +52,9 @@ urlpatterns = [
     path('stocks/update/queue/start', QueueUpdateStartView.as_view()),
     path('stocks/tasks/list', TaskListView.as_view()),
     path('stocks/tasks/retry', TaskListView.as_view()),
+    path('stocks/tasks', TaskListView.as_view()),                       # 删除全部/按筛选(DELETE)
+    path('stocks/tasks/<str:task_id>/retry', TaskItemView.as_view()),   # 单任务重试
+    path('stocks/tasks/<str:task_id>', TaskItemView.as_view()),         # 单任务删除(DELETE)
     path('configs/schedule', ScheduleConfigView.as_view()),
     path('configs/schedule/apply', ScheduleApplyView.as_view()),  # 立即生效API
     
@@ -50,10 +66,20 @@ urlpatterns = [
     
     # 数据完整性检查相关API
     path('stocks/integrity/check', DataIntegrityCheckView.as_view()),  # 完整性检查统计和单股票检查
-    path('stocks/integrity/full', FullIntegrityCheckView.as_view()),     # 完整的完整性检查
     path('stocks/format/standardization',  StockFormatStandardizationView.as_view() ),    # 这个替换成原来的
 
     path('stocks/integrity/csv_check', CSVStdCheck.as_view() ),    # CSV文件数据的格式标准化检查
+
+    # 数据巡检（批量）：启动/进度/历史/趋势/导出
+    path('stocks/integrity/scan/start', IntegrityScanStartView.as_view()),
+    path('stocks/integrity/scan/status', IntegrityScanStatusView.as_view()),
+    path('stocks/integrity/scan/current', IntegrityScanCurrentView.as_view()),
+    path('stocks/integrity/scan/stop', IntegrityScanStopView.as_view()),
+    path('stocks/integrity/runs', IntegrityRunsView.as_view()),
+    path('stocks/integrity/runs/<int:run_id>', IntegrityRunDetailView.as_view()),
+    path('stocks/integrity/runs/<int:run_id>/export', IntegrityRunExportView.as_view()),
+    path('stocks/integrity/runs/<int:run_id>/repair', IntegrityRunRepairView.as_view()),
+    path('stocks/integrity/trend', IntegrityTrendView.as_view()),
     
     #股票数据相关API，用来给qweshare的接口调用
     path('stocks/data/daily', DailyDataView.as_view()),# 日线数据
@@ -66,32 +92,34 @@ urlpatterns = [
     # 龙虎榜数据相关API
     path('stocks/data/dragon_tiger', DragonTigerView.as_view()),# 龙虎榜列表数据
     path('stocks/data/heatmap', HeatmapDataView.as_view()),# 热力图数据
+    path('stocks/analysis/market-overview', MarketOverviewView.as_view()),
+    path('stocks/analysis/industries', IndustryRankingView.as_view()),
+    path('stocks/analysis/industries/<str:industry_code>/stocks', IndustryStocksView.as_view()),
+    path('stocks/analysis/stocks/<str:code>/financials', StockFinancialsView.as_view()),
     # 龙虎榜详细数据API已移除
     # 申万行业数据API
     path('stocks/sw/generate', SWIndustryDataAPI.as_view()),# 生成申万行业分类数据
     path('stocks/sw/classification', SWIndustryClassificationAPI.as_view()),# 查询申万行业分类数据
     path('stocks/sw/third_level_industry_codes', SWThirdLevelIndustryCodesAPI.as_view()),# 获取三级行业成分股
     path('stocks/sw/sync_industry_stocks', SWIndustryStocksSyncAPI.as_view()),# 同步申万三级股票分类
+
+    # 申万指数数据抓取（乐咕乐股，token+Cookie）
+    path('stocks/sw/index/update', SWIndexUpdateStartView.as_view()),
+    path('stocks/sw/index/status', SWIndexUpdateStatusView.as_view()),
+    path('stocks/sw/index/stop', SWIndexUpdateStopView.as_view()),
     
       # 股票文件处理相关API
 
     path('restore/get_stock_files/', GetRestoreStockFiles.as_view()),
-    path('restore/get_sw_files/', GetRestoreStockFiles.as_view()),
     path('restore/process/', RestoreStockData.as_view()),
     path('restore/process_all/', RestoreStockAllData.as_view()),
 
-    path('restore/merge/', MergeStockData.as_view()),
     path('restore/mergeItem/', MergeStockItem.as_view()),
-    path('restore/merge/start', MergeStockMergeStart.as_view()),
-    path('restore/merge/status', MergeStockMergeStatus.as_view()),
 
     # 日线装载全链路：合并 daily_append -> 生成 all.csv -> 导入 ClickHouse
     path('restore/run_pipeline/', RunDailyLoadPipeline.as_view()),
     path('restore/pipeline/status', MergeStockMergeStatus.as_view()),
 
-    path('restore/sw_merge/', SwMergeData.as_view()),
-    path('restore/sw_mergeItem/', MergeSWIndexData.as_view()),
-    
     # 复权因子更新API
     path('stocks/update/adjust_factor/start', AdjustFactorUpdateView.as_view()),# 更新复权因子
     path('stocks/update/adjust_factor/status', AdjustFactorStatusView.as_view()),# 获取复权因子更新状态

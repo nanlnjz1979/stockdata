@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from .base import BaseTask
+from stocks.trading_calendar import latest_trading_day
 
 logger = logging.getLogger(__name__)
 
@@ -278,12 +279,13 @@ class IndexUpdateTask(_IndexTask):
     def taskID(cls) -> str:
         return "INDEX_Update"
 
-    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None) -> Dict[str, int]:
+    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
         from global_config.utils import is_all_holiday
 
         catalog = fetch_index_catalog()
         last_dates = load_index_last_dates(conn)
-        today = datetime.now().strftime("%Y%m%d")
+        # 结束日期取「最近交易日」，与股票增量同口径：避免假期被当成区间终点。
+        today = latest_trading_day().strftime("%Y%m%d")
         ranges = incremental_ranges(catalog, last_dates, today)
         active = _active_param_keys(self.orm, task_type or self.taskID())
         generated = 0
@@ -304,12 +306,14 @@ class IndexUpdateTask(_IndexTask):
             if _params_key(task_params) in active:
                 skipped_duplicate += 1
                 continue
-            self._enqueue(
-                task_type or self.taskID(),
-                f"增量更新指数 {item['code']} 从 {start_date or '全量'} 到 {today}",
-                task_params,
-                priority,
-            )
+            # dry_run：只统计，不入队
+            if not dry_run:
+                self._enqueue(
+                    task_type or self.taskID(),
+                    f"增量更新指数 {item['code']} 从 {start_date or '全量'} 到 {today}",
+                    task_params,
+                    priority,
+                )
             active.add(_params_key(task_params))
             generated += 1
         return {
@@ -318,6 +322,7 @@ class IndexUpdateTask(_IndexTask):
             "skipped_non_trading": skipped_non_trading,
             "skipped_duplicate": skipped_duplicate,
             "total": len(catalog),
+            "dry_run": dry_run,
         }
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:

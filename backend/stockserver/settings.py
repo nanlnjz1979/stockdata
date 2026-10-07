@@ -107,9 +107,11 @@ REST_FRAMEWORK = {
     ),
 }
 
-# 见上方 CORS_ALLOWED_ORIGINS 白名单。不再允许任意来源。
-# 若确需放开（如临时调试），设 STOCKDATA_CORS_ALLOW_ALL=1。
-CORS_ALLOW_ALL_ORIGINS = _env_flag('STOCKDATA_CORS_ALLOW_ALL', default=False)
+# 默认放开任意来源。本项目测试环境仅本机接入；且浏览器对带 JSON 体的 POST 会先发
+# CORS 预检——白名单一旦与前端实际 origin 不完全一致，所有 POST 都会被浏览器拦成
+# "Failed to fetch"（GET 走简单请求、不预检，所以只坏 POST、GET 正常）。
+# 需要收紧时设 STOCKDATA_CORS_ALLOW_ALL=0，并按 CORS_ALLOWED_ORIGINS 白名单放行。
+CORS_ALLOW_ALL_ORIGINS = _env_flag('STOCKDATA_CORS_ALLOW_ALL', default=True)
 
 LANGUAGE_CODE = 'zh-hans'
 TIME_ZONE = 'Asia/Shanghai'

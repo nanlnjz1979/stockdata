@@ -12,12 +12,15 @@ from unittest.mock import patch
 
 from stocks.trading_calendar import (
     CalendarSyncError,
+    DATA_UPDATE_TIME,
     build_calendar_rows,
     calendar_error_message,
     get_published_calendar,
     get_calendar_snapshot_info,
     is_trading_day,
+    latest_trading_day,
     publish_calendar_snapshot,
+    resolve_reference_date,
     serialize_calendar_task,
     _clear_calendar_cache,
 )
@@ -244,6 +247,81 @@ class CalendarStatusTests(unittest.TestCase):
                 "result": "snapshot-1",
             },
         )
+
+
+class ReferenceDateTests(unittest.TestCase):
+    """resolve_reference_date / latest_trading_day：数据「本应更新到」的最近交易日。
+
+    这是热力图健康度判定与增量任务生成共用的基准日，两处必须同口径。
+    """
+
+    # 一段含国庆假期的开市日：9/28~9/30 开市，10/1~10/7 休市，10/8 复市
+    OPEN = [
+        date(2026, 9, 28),
+        date(2026, 9, 29),
+        date(2026, 9, 30),
+        date(2026, 10, 8),
+        date(2026, 10, 9),
+    ]
+
+    def test_before_update_time_uses_prior_open_day(self):
+        # 复市当日 10:00 未过 16:30 → 当日数据未落库，基准日回退到上一交易日
+        self.assertEqual(
+            resolve_reference_date(datetime(2026, 10, 8, 10, 0), self.OPEN, True),
+            date(2026, 9, 30),
+        )
+
+    def test_after_update_time_uses_today(self):
+        self.assertEqual(
+            resolve_reference_date(datetime(2026, 10, 8, 17, 0), self.OPEN, True),
+            date(2026, 10, 8),
+        )
+
+    def test_holiday_falls_back_to_last_open_day(self):
+        # 2026-10-05（周一）是国庆休市，基准日应回退到 9/30
+        self.assertEqual(
+            resolve_reference_date(datetime(2026, 10, 5, 20, 0), self.OPEN, True),
+            date(2026, 9, 30),
+        )
+
+    def test_weekday_fallback_without_calendar(self):
+        # 无日历时 2026-10-05 10:00 → 回退到最近工作日 10/2（周五）
+        self.assertEqual(
+            resolve_reference_date(datetime(2026, 10, 5, 10, 0), None, False),
+            date(2026, 10, 2),
+        )
+
+    def test_latest_trading_day_reads_published_calendar(self):
+        calendar = {day: True for day in self.OPEN}
+        with patch("stocks.trading_calendar.get_published_calendar", return_value=calendar):
+            self.assertEqual(
+                latest_trading_day(datetime(2026, 10, 5, 20, 0)),
+                date(2026, 9, 30),
+            )
+
+    def test_latest_trading_day_is_stable_across_holiday_days(self):
+        # 假期里连续几天调用都应得到同一个交易日，增量任务的 end_date 才不会逐日漂移
+        calendar = {day: True for day in self.OPEN}
+        with patch("stocks.trading_calendar.get_published_calendar", return_value=calendar):
+            refs = {
+                latest_trading_day(datetime(2026, 10, day, 20, 0))
+                for day in (1, 2, 5, 6, 7)
+            }
+        self.assertEqual(refs, {date(2026, 9, 30)})
+
+    def test_latest_trading_day_degrades_to_weekday_when_calendar_unavailable(self):
+        with patch(
+            "stocks.trading_calendar.get_published_calendar",
+            side_effect=CalendarSyncError("clickhouse down"),
+        ):
+            self.assertEqual(
+                latest_trading_day(datetime(2026, 10, 5, 10, 0)),
+                date(2026, 10, 2),
+            )
+
+    def test_data_update_time_is_1630(self):
+        self.assertEqual(DATA_UPDATE_TIME.hour, 16)
+        self.assertEqual(DATA_UPDATE_TIME.minute, 30)
 
 
 if __name__ == "__main__":

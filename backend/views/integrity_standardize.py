@@ -2,10 +2,12 @@
 
 从 views/integrity_views.py 抽出。与 integrity_csv_check 的区别是数据源：
 本视图直接查 ClickHouse 的 stock_daily 表，按个股逐项检查。
+
+四项检查的阈值、措辞与状态判定统一由 `stocks/integrity_rules.py` 提供，本模块
+只负责「从 ClickHouse 取数并算好计数」。CSV 视图走同一套规则，避免两边结论打架。
 """
 
 import logging
-from datetime import datetime, timedelta
 
 from django.utils import timezone
 from rest_framework.views import APIView
@@ -13,7 +15,8 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from db import get_conn, put_conn
-from global_config.data_fetch import is_trading_day, DataFetchError
+from global_config.stock_info import StockInfo
+from stocks import integrity_rules as rules
 
 logger = logging.getLogger(__name__)
 
@@ -49,14 +52,16 @@ class StockFormatStandardizationView(APIView):
             
             # ClickHouse客户端直接使用execute方法，不需要cursor
             # 3. 查询股票基本信息
-            result = conn.execute("SELECT name FROM stock_basic WHERE code = %s", [stock_code])
-            if not result:
+            # 原实现查的是不存在的 stock_basic 表；基础信息统一由 StockInfo 提供。
+            stock_name = StockInfo.get_company_name_by_code(stock_code)
+            if not stock_name:
                 return Response({'error': f'Stock {stock_code} not found'}, status=status.HTTP_404_NOT_FOUND)
-            
-            stock_name = result[0][0]
-            
+
             # 4. 获取记录总数
-            result = conn.execute("SELECT COUNT(*) FROM stock_daily WHERE code = %s", [stock_code])
+            result = conn.execute(
+                "SELECT COUNT(*) FROM stock_daily WHERE code = %(code)s",
+                {"code": stock_code},
+            )
             record_count = result[0][0] if result else 0
             
             # 5. 执行四个方面的检测
@@ -95,245 +100,101 @@ class StockFormatStandardizationView(APIView):
         数据准确性检查
         检查数据是否在合理范围内，没有异常值
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查价格是否为负数或零
+            # 价格非正 / 越界 / 量额为负 —— 阈值取自共享规则模块
             result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND (open <= 0 OR close <= 0 OR 
-                                    high <= 0 OR low <= 0)
-            """, [stock_code])
-            invalid_price_count = result[0][0] if result else 0
-            if invalid_price_count > 0:
-                issues.append(f'存在{invalid_price_count}条价格异常记录')
-                details['invalid_price_count'] = invalid_price_count
-            
-            # 检查交易量和成交额是否为负数
-            result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND (volume < 0 OR amount < 0)
-            """, [stock_code])
-            invalid_trade_count = result[0][0] if result else 0
-            if invalid_trade_count > 0:
-                issues.append(f'存在{invalid_trade_count}条交易量/成交额异常记录')
-                details['invalid_trade_count'] = invalid_trade_count
-            
-            # 检查价格范围合理性（最高价应大于等于最低价）
-            result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND high < low
-            """, [stock_code])
-            invalid_range_count = result[0][0] if result else 0
-            if invalid_range_count > 0:
-                issues.append(f'存在{invalid_range_count}条价格范围异常记录')
-                details['invalid_range_count'] = invalid_range_count
-            
+                SELECT
+                  countIf(open <= %(pmin)s OR close <= %(pmin)s OR high <= %(pmin)s OR low <= %(pmin)s) AS bad_price,
+                  countIf(open > %(pmax)s OR close > %(pmax)s OR high > %(pmax)s OR low > %(pmax)s) AS out_of_range,
+                  countIf(volume < 0 OR amount < 0) AS neg_volume
+                FROM stock_daily WHERE code = %(code)s
+            """, {"code": stock_code, "pmin": rules.PRICE_MIN, "pmax": rules.PRICE_MAX})
+            bad_price, out_of_range, neg_volume = [int(x) for x in result[0]] if result else (0, 0, 0)
+            return rules.accuracy_result(
+                bad_price_count=bad_price,
+                out_of_range_count=out_of_range,
+                negative_volume_count=neg_volume,
+            )
         except Exception as e:
-            issues.append(f'准确性检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
-    
+            return rules._result([f'准确性检查失败: {str(e)}'], {})
+
     def _check_data_logical(self, conn, stock_code):
         """
         数据逻辑性检查
         检查数据之间的逻辑关系是否合理
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查开盘价是否在当日最高和最低价之间
+            # 开/收盘价是否落在 [low, high] 内
             result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND (open < low OR open > high)
-            """, [stock_code])
-            open_price_issue_count = result[0][0] if result else 0
-            if open_price_issue_count > 0:
-                issues.append(f'存在{open_price_issue_count}条开盘价异常记录')
-                details['open_price_issue_count'] = open_price_issue_count
-            
-            # 检查收盘价是否在当日最高和最低价之间
-            result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND (close < low OR close > high)
-            """, [stock_code])
-            close_price_issue_count = result[0][0] if result else 0
-            if close_price_issue_count > 0:
-                issues.append(f'存在{close_price_issue_count}条收盘价异常记录')
-                details['close_price_issue_count'] = close_price_issue_count
-            
-            # 检查涨跌幅是否合理（超过20%可能是异常）
-            #
-            #result = conn.execute("""
-            #    SELECT COUNT(*) FROM stock_daily 
-            #    WHERE code = %s AND abs((close_price - prev_close) / prev_close * 100) > 20
-            #    AND prev_close > 0
-            #""", [stock_code])
-            #huge_fluctuation_count = result[0][0] if result else 0
-            #if huge_fluctuation_count > 0:
-            #    issues.append(f'存在{huge_fluctuation_count}条涨跌幅异常记录')
-            #    details['huge_fluctuation_count'] = huge_fluctuation_count
-            
+                SELECT countIf(open < low OR open > high OR close < low OR close > high)
+                FROM stock_daily WHERE code = %(code)s
+            """, {"code": stock_code})
+            price_range_count = int(result[0][0]) if result else 0
+            return rules.logical_result(price_range_count=price_range_count)
         except Exception as e:
-            issues.append(f'逻辑性检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
-    
+            return rules._result([f'逻辑性检查失败: {str(e)}'], {})
+
     def _check_data_format(self, conn, stock_code):
         """
         数据格式标准化检查
         检查数据字段的格式是否符合标准
         """
-        issues = []
-        details = {}
-        
         try:
-            # 检查必填字段是否有空值
+            # 必填字段缺失 + 数字字段无法转换（ClickHouse 中即 NULL/转换异常）
             result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND (date IS NULL OR open IS NULL OR 
-                                    close IS NULL OR high IS NULL OR 
-                                    low IS NULL)
-            """, [stock_code])
-            missing_required_count = result[0][0] if result else 0
-            if missing_required_count > 0:
-                issues.append(f'存在{missing_required_count}条必填字段缺失记录')
-                details['missing_required_count'] = missing_required_count
-            
-            # 检查数据类型一致性（通过查询有问题的记录）
-            # 在QuestDB中，我们可以通过一些基本检查来验证字段格式
-            result = conn.execute("""
-                SELECT COUNT(*) FROM stock_daily 
-                WHERE code = %s AND 
-                (CAST(volume AS BIGINT) IS NULL OR 
-                 CAST(amount AS DOUBLE) IS NULL OR
-                 CAST(open AS DOUBLE) IS NULL)
-            """, [stock_code])
-            format_issue_count = result[0][0] if result else 0
-            if format_issue_count > 0:
-                issues.append(f'存在{format_issue_count}条数据格式异常记录')
-                details['format_issue_count'] = format_issue_count
-            
-            # 检查adjust_type字段值的合法性
-            # 移除adjust_type字段值合法性检查，因为数据库已不再有该字段
-            
+                SELECT
+                  countIf(date IS NULL OR open IS NULL OR close IS NULL OR high IS NULL OR low IS NULL) AS missing,
+                  countIf(CAST(volume AS BIGINT) IS NULL OR CAST(amount AS DOUBLE) IS NULL OR CAST(open AS DOUBLE) IS NULL) AS non_numeric
+                FROM stock_daily WHERE code = %(code)s
+            """, {"code": stock_code})
+            missing, non_numeric = [int(x) for x in result[0]] if result else (0, 0)
+            return rules.format_result(missing_count=missing, non_numeric_count=non_numeric)
         except Exception as e:
-            issues.append(f'格式检查失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "fail",
-            "issues": issues,
-            "details": details
-        }
+            return rules._result([f'格式检查失败: {str(e)}'], {})
     
     def _check_suspension_days(self, conn, stock_code):
         """
         停牌日检测
-        识别股票可能的停牌日期
+        识别股票可能的停牌日期。交易日判定走权威日历（与 CSV 版共用
+        `rules.find_suspension_days`）。
         """
-        issues = []
-        details = {
-            "suspension_days": [],
-            "suspicious_days": []
-        }
-        
         try:
-            # 获取该股票的交易日期范围
+            # 权威交易日历；不可用时为 None（helper 会降级为工作日近似）
+            calendar = None
+            try:
+                from stocks.trading_calendar import get_published_calendar
+                calendar = get_published_calendar() or None
+            except Exception as exc:
+                logger.warning("[格式标准化] 交易日历不可用，停牌判定降级为工作日近似: %s", exc)
+
+            # 交易日列表（FINAL：取逻辑行）
             result = conn.execute("""
-                SELECT MIN(date), MAX(date) FROM stock_daily WHERE code = %s
-            """, [stock_code])
-            date_range = result[0] if result else None
-            
-            if not date_range or not date_range[0] or not date_range[1]:
-                issues.append('无法获取交易日期范围')
-                return {
-                    "status": "fail",
-                    "issues": issues,
-                    "details": details
-                }
-            
-            # 解析日期范围
-            start_date = date_range[0]
-            end_date = date_range[1]
-            
-            # 转换为datetime对象
-            if isinstance(start_date, str):
-                start_date = datetime.strptime(start_date.split()[0], '%Y-%m-%d').date()
-            else:
-                start_date = start_date.date() if hasattr(start_date, 'date') else start_date
-            
-            if isinstance(end_date, str):
-                end_date = datetime.strptime(end_date.split()[0], '%Y-%m-%d').date()
-            else:
-                end_date = end_date.date() if hasattr(end_date, 'date') else end_date
-            
-            # 获取交易日列表（从现有数据中）
+                SELECT DISTINCT CAST(date AS DATE) as date FROM stock_daily FINAL
+                WHERE code = %(code)s ORDER BY date
+            """, {"code": stock_code})
+            trading_days = rules.normalize_days(result)
+
+            if len(trading_days) < 2:
+                return rules.suspension_result()
+
+            suspension_days = rules.find_suspension_days(trading_days, calendar)
+
+            # 可疑数据（有交易记录但成交量为0）
             result = conn.execute("""
-                SELECT DISTINCT CAST(date AS DATE) as date  FROM stock_daily WHERE code = %s
-                ORDER BY date
-            """, [stock_code])
-            trading_days = [row[0].date() if hasattr(row[0], 'date') else row[0] for row in (result or [])]
-            
-            # 检测可能的停牌日（交易日列表中的间隔日期）
-            current_date = start_date
-            while current_date <= end_date:
-                # 检查是否为交易日
-                try:
-                    # 使用 is_trading_day 函数判断是否为交易日
-                    if current_date.weekday() <= 5:
-                        if is_trading_day(current_date):
-                            # 检查是否在交易日列表中
-                            if current_date not in trading_days:
-                                # 是交易日又没有在交易日列表中，可能是停牌日
-                                # 检查前后是否有交易日（确认是中间缺失）
-                                has_prev = any(d < current_date for d in trading_days)
-                                has_next = any(d > current_date for d in trading_days)
-                            
-                                if has_prev and has_next:
-                                    date_str = current_date.strftime('%Y-%m-%d')
-                                    details["suspension_days"].append(date_str)
-                
-                except DataFetchError as e:
-                    # 日历未知时不推断停牌或行情缺失。
-                    print(f"检查交易日失败: {str(e)}")
-                
-                current_date += timedelta(days=1)
-            
-            # 检测可疑数据（有交易记录但成交量为0）
-            result = conn.execute("""
-                SELECT CAST(date AS DATE), volume FROM stock_daily 
-                WHERE code = %s AND volume = 0
-            """, [stock_code])
-            zero_volume_records = result or []
-            
-            for record in zero_volume_records:
-                details["suspicious_days"].append({
+                SELECT CAST(date AS DATE), volume FROM stock_daily FINAL
+                WHERE code = %(code)s AND volume = 0
+            """, {"code": stock_code})
+            suspicious_days = []
+            for record in (result or []):
+                suspicious_days.append({
                     "date": record[0].strftime('%Y-%m-%d') if hasattr(record[0], 'strftime') else str(record[0]),
-                    "reason": "成交量为0但有价格数据"
+                    "reason": "成交量为0但有价格数据",
                 })
-            
-            # 记录检查结果
-            if details["suspension_days"]:
-                issues.append(f'检测到{len(details["suspension_days"])}个可能的停牌日')
-            
-            if details["suspicious_days"]:
-                issues.append(f'检测到{len(details["suspicious_days"])}个可疑的交易数据记录')
-            
+
         except Exception as e:
-            issues.append(f'停牌日检测失败: {str(e)}')
-        
-        return {
-            "status": "pass" if len(issues) == 0 else "warn",
-            "issues": issues,
-            "details": details
-        }
+            return rules._result([f'停牌日检测失败: {str(e)}'], {})
+
+        return rules.suspension_result(
+            suspension_days=suspension_days,
+            suspicious_days=suspicious_days,
+        )

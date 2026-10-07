@@ -1,0 +1,191 @@
+"""数据巡检问题的修复：为问题股票生成「补数任务」。
+
+设计原则（安全第一）：
+
+- **不直接改库**。修复 = 为问题股票入队增量更新任务（`STOCK_Update`），由既有
+  下载链路重新拉取数据。这条链路（写 CSV → 合并 → 导入 ClickHouse）是刻意的
+  性能设计，修复走它既安全又不绕过合并/导入。
+- **默认预览**。`dry_run=True` 只报告将要生成/跳过的数量，不真正入队。
+- **幂等**。与 `IncrementalUpdateTask.generate` 相同的去重口径：同一 code 且相同
+  区间已存在「待处理/处理中」任务时跳过。
+
+只覆盖「可重下修复」的问题（缺失、滞后、连续性缺口、值域/重复）。数据集级问题
+（如复权覆盖不足、行业归属缺失）不是重下个股能解决的，本模块不处理。
+"""
+
+import json
+import logging
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+# 与 IncrementalUpdateTask 保持一致的任务类型
+_TASK_TYPE = "STOCK_Update"
+_DEFAULT_START = "20200101"
+
+
+def _task_params_key(params) -> str:
+    """与 incremental_update._task_params_key 一致的稳定比较键。"""
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except Exception:
+            return params
+    if isinstance(params, dict):
+        params = dict(params)
+        params['adjust'] = ''
+    try:
+        return json.dumps(params or {}, ensure_ascii=False, sort_keys=True)
+    except Exception:
+        return str(params)
+
+
+def _parse_day(value) -> Optional[datetime]:
+    """把 finding.last_date（'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM:SS'）解析为 datetime。"""
+    if not value:
+        return None
+    text = str(value).split()[0].split('T')[0]
+    for fmt in ('%Y-%m-%d', '%Y%m%d'):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _start_for_finding(f) -> str:
+    """根据 finding 计算补数起始日（YYYYMMDD）。
+
+    优先取 `date_gap` 的最早缺失日——中段缺口必须从缺口起点重下，只补末尾补不到。
+    否则取最后日期的次日；无历史数据时用默认起点。
+    """
+    try:
+        issues = json.loads(f.issues) if f.issues else []
+    except json.JSONDecodeError:
+        issues = []
+    gap_dates = []
+    for issue in issues:
+        if isinstance(issue, dict) and issue.get('code') == 'date_gap':
+            gap_dates.extend(issue.get('dates') or [])
+    if gap_dates:
+        day = _parse_day(min(gap_dates))
+        if day:
+            return day.strftime('%Y%m%d')
+    last = _parse_day(f.last_date)
+    if last:
+        return (last + timedelta(days=1)).strftime('%Y%m%d')
+    return _DEFAULT_START
+
+
+def build_repair_tasks(run, *, dry_run: bool = True,
+                       codes: Optional[List[str]] = None) -> Dict[str, int]:
+    """为某次巡检的问题股票生成补数任务。
+
+    Args:
+        run: IntegrityRun 实例
+        dry_run: True 只统计不入队
+        codes: 只修复这些代码；None 表示该次运行的全部问题股票
+
+    Returns:
+        dict: generated / skipped_duplicate / skipped_no_range / skipped_dataset / total
+    """
+    from stocks.tasks.tasksOrm import QtasksOrm
+    from stocks.trading_calendar import latest_trading_day
+
+    findings = run.findings.all()
+    if codes:
+        codes_set = set(codes)
+        findings = findings.filter(code__in=codes_set)
+
+    # 汇总待补数目标：每项为 (code, start_date_str)。
+    # 起始日优先取 date_gap 的最早缺失日——中段缺口必须从缺口起点重下，只补末尾
+    # 补不到；否则取最后日期的次日；无历史数据时用默认起点。
+    targets = []
+    dataset_count = 0
+    recommendations = []   # 非「重下个股」能解决的数据集级问题，给出人工操作建议
+    for f in findings:
+        if f.code == '__dataset__':
+            dataset_count += 1
+            # 数据集级 finding 里带回了缺失代码（行业归属/成份股），一并纳入补数
+            try:
+                issues = json.loads(f.issues) if f.issues else []
+            except json.JSONDecodeError:
+                issues = []
+            for issue in issues:
+                if not isinstance(issue, dict):
+                    continue
+                if issue.get('code') == 'adjustment_coverage_short' \
+                        and 'update_adjust_factors' not in recommendations:
+                    recommendations.append('update_adjust_factors')
+                if issue.get('code') == 'future_data' \
+                        and 'drop_future_data' not in recommendations:
+                    recommendations.append('drop_future_data')
+                for code in (issue.get('codes') or []):
+                    targets.append((code, _DEFAULT_START))
+        else:
+            targets.append((f.code, _start_for_finding(f)))
+
+    orm = QtasksOrm.get_instance()
+
+    # 收集已存在的同类型待处理/处理中任务参数，用于去重
+    active_keys = set()
+    try:
+        for status in ('待处理', '处理中'):
+            for task in orm.list_tasks(status=status, task_type=_TASK_TYPE, limit=100000):
+                active_keys.add(_task_params_key(task.get('task_params')))
+    except Exception as exc:
+        logger.warning("[修复] 查询已有任务失败: %s", exc)
+
+    end_date = latest_trading_day().strftime('%Y%m%d')
+
+    generated = 0
+    skipped_duplicate = 0
+    skipped_no_range = 0
+    seen_codes = set()
+
+    for code, start_date in targets:
+        if not code or code in seen_codes:
+            continue
+        seen_codes.add(code)
+
+        if start_date >= end_date:
+            skipped_no_range += 1
+            continue
+
+        params = {
+            'code': code,
+            'start_date': start_date,
+            'end_date': end_date,
+            'adjust': '',   # stock_daily 只保存不复权行情
+        }
+        params_key = _task_params_key(params)
+        if params_key in active_keys:
+            skipped_duplicate += 1
+            continue
+
+        if dry_run:
+            generated += 1
+            active_keys.add(params_key)
+            continue
+
+        orm.create_task(
+            task_type=_TASK_TYPE,
+            task_desc=f"巡检修复补数 {code} {start_date}~{end_date}",
+            task_params=json.dumps(params, ensure_ascii=False),
+            priority=1,
+            status="待处理",
+        )
+        active_keys.add(params_key)
+        generated += 1
+
+    return {
+        'generated': generated,
+        'skipped_duplicate': skipped_duplicate,
+        'skipped_no_range': skipped_no_range,
+        'skipped_dataset': dataset_count,
+        'total': len(targets),
+        'dry_run': dry_run,
+        'end_date': end_date,
+        'recommendations': recommendations,
+    }

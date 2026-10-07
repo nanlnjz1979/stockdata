@@ -26,9 +26,10 @@ class IndexComponentsUpdateView(APIView):
     """
     指数成份更新API视图
     调用方式: POST /api/stocks/update/index_components/start
-    请求体（可选）: {"mode": "incremental" | "refresh"}
+    请求体（可选）: {"mode": "incremental" | "refresh" | "snapshot"}
       - incremental（默认）：跳过本地已有 CSV 的指数，用于断点续传
       - refresh：重新抓取全部指数成份，用于指数定期调样后的刷新
+      - snapshot：只抓因子研究支持的指数，并只追加成分快照
     功能: 更新指数的成份股数据
     """
 
@@ -44,12 +45,13 @@ class IndexComponentsUpdateView(APIView):
             # 指数成份会随定期调样变化，若永远「文件已存在就跳过」，
             # 首次抓取后再不更新，成分股会长期停留在旧快照。
             mode = str((request.data or {}).get('mode') or 'incremental').strip().lower()
-            if mode not in ('incremental', 'refresh'):
+            if mode not in ('incremental', 'refresh', 'snapshot'):
                 mode = 'incremental'
             logger.info(f"指数成份更新模式: {mode}")
+            snapshot_only = mode == 'snapshot'
 
             # 默认抓取完自动装载；传 auto_load=false 可只下载不装载。
-            auto_load = str((request.data or {}).get('auto_load', 'true')).strip().lower() \
+            auto_load = not snapshot_only and str((request.data or {}).get('auto_load', 'true')).strip().lower() \
                 not in ('false', '0', 'no')
 
             # 获取所有指数列表
@@ -59,7 +61,10 @@ class IndexComponentsUpdateView(APIView):
                 raise DataFetchError("无法获取指数列表，请检查 AkShare 数据源或网络连接")
             
             # 使用所有指数，保留代码和名称信息
-            indices_to_update = all_indices  # 直接使用包含代码和名称的指数列表
+            indices_to_update = all_indices
+            if snapshot_only:
+                from stocks.index_constituent_snapshots import select_snapshot_indices
+                indices_to_update = select_snapshot_indices(all_indices)
             
             # 创建保存指数成份数据的目录
             index_components_dir = os.path.join(settings.BASE_DIR, 'data', 'index_components')
@@ -113,6 +118,12 @@ class IndexComponentsUpdateView(APIView):
                     index_stocks = local_fetcher.fetch_index_stock_cons(symbol=index_code)
                     
                     if index_stocks:
+                        from db.db_pool import get_conn, put_conn
+                        from stocks.index_constituent_snapshots import (
+                            SUPPORTED_INDEX_CODES,
+                            build_snapshot_rows,
+                            insert_snapshot,
+                        )
                         # 保存处理后的数据到文件，文件名就是指数代码
                         import pandas as pd
                         df = pd.DataFrame(index_stocks)
@@ -120,8 +131,24 @@ class IndexComponentsUpdateView(APIView):
                         df['index_code'] = index_code
                         df['index_name'] = index_name
                         csv_file_path = os.path.join(index_components_dir, f"{index_code}.csv")
-                        df.to_csv(csv_file_path, index=False, encoding='utf-8')
-                        logger.info(f"成功处理并保存指数{index_code}({index_name})的成份股数据到{csv_file_path}，共{len(df)}条记录")
+                        if not snapshot_only:
+                            df.to_csv(csv_file_path, index=False, encoding='utf-8')
+                        # The legacy catalog can contain non-A-share indexes; only the six-digit
+                        # mainland index snapshots are eligible for factor-research universes.
+                        if index_code in SUPPORTED_INDEX_CODES:
+                            snapshot_rows = build_snapshot_rows(
+                                index_code, index_name, index_stocks,
+                                snapshot_date=start_time.date(), captured_at=start_time,
+                            )
+                            snapshot_conn = get_conn()
+                            try:
+                                insert_snapshot(snapshot_conn, snapshot_rows)
+                            finally:
+                                put_conn(snapshot_conn)
+                        logger.info(
+                            "成功处理指数%s(%s)成份股，共%d条记录，snapshot_only=%s",
+                            index_code, index_name, len(df), snapshot_only,
+                        )
                         with lock:
                             successful_indices += 1
                     else:

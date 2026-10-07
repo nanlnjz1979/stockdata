@@ -16,9 +16,7 @@ from stocks.utils import normalize_path, join_path, safe_join
 from views.restore_rows import (
     _get_restore_schema,
     _normalize_daily_row,
-    _normalize_sw_index_row,
     _resolve_restore_dir,
-    _rewrite_csv_with_header,
     _should_include_restore_csv,
 )
 
@@ -119,19 +117,6 @@ class GetRestoreStockFiles(APIView):
 
 
 
-SW_INDEX_TARGET_HEADER = [
-    'IndustryCode', 'date', 'lyrPe', 'lyrPeQuantile', 'ttmPe', 'ttmPeQuantile',
-    'pb', 'pbQuantile', 'dvRatio', 'dvRatioQuantile', 'dvTtm', 'dvTtmQuantile',
-    'addLyrPe', 'addLyrPeQuantile', 'addTtmPe', 'addTtmPeQuantile', 'addPb',
-    'addPbQuantile', 'addDvRatio', 'addDvTtm', 'turnoverRate', 'turnoverRateF',
-    'addTurnoverRate', 'addTurnoverRateF', 'turnoverRateFQuantile', 'totalMv',
-    'close', 'addClose', 'middleLyrPe', 'middleLyrPeQuantile', 'middleTtmPe',
-    'middleTtmPeQuantile', 'middlePb', 'middlePbQuantile', 'belowNetAssetPercent',
-    'belowNetAssetCount', 'total', 'value5', 'value10', 'value20', 'value60',
-    'indexClose', 'amount', 'amountCongestion', 'amountCongestionQuantile'
-]
-
-
 def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filename='all.csv'):
     """将目录下全部股票 CSV 合并成一个 all.csv。"""
     csv_files = []
@@ -149,8 +134,6 @@ def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filenam
 
     if table_name in ('stock_daily', 'stock_daily_all'):
         target_header = ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'turnover', 'outstanding_share']
-    elif table_name == 'sw_index':
-        target_header = SW_INDEX_TARGET_HEADER
     else:
         target_header = None
 
@@ -181,19 +164,6 @@ def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filenam
                         if not row_dict or not any(str(cell).strip() for cell in row_dict.values()):
                             continue
                         normalized_row = _normalize_daily_row(row_dict, filename)
-                        writer.writerow([normalized_row[column] for column in target_header])
-                        total_rows += 1
-                elif table_name == 'sw_index':
-                    if header is None:
-                        header = target_header
-                        writer.writerow(header)
-                    if list(file_header) != target_header:
-                        normalized_file_count += 1
-
-                    for row_dict in reader:
-                        if not row_dict or not any(str(cell).strip() for cell in row_dict.values()):
-                            continue
-                        normalized_row = _normalize_sw_index_row(row_dict, filename)
                         writer.writerow([normalized_row[column] for column in target_header])
                         total_rows += 1
                 else:
@@ -235,11 +205,14 @@ class RestoreStockData(APIView):
                     'success': False,
                     'message': '缺少表名参数'
                 }, status=400)
-            
-            if not (
-                (stock_code.isdigit() and len(stock_code) == 6) or
-                (stock_code.endswith('.SI') and stock_code[:-3].isdigit() and len(stock_code[:-3]) == 6)
-            ):
+
+            if table_name not in LOADABLE_TABLES:
+                return JsonResponse({
+                    'success': False,
+                    'message': f'不支持的表名: {table_name}'
+                }, status=400)
+
+            if not stock_code or not stock_code.isdigit() or len(stock_code) != 6:
                 return JsonResponse({
                     'success': False,
                     'message': '无效的股票代码格式'
@@ -265,34 +238,16 @@ class RestoreStockData(APIView):
             
             stock_schema, timestamp_col = _get_restore_schema(table_name)
 
-            import_path = csv_file_path
-            temp_import_path = None
-            try:
-                if table_name == 'sw_index':
-                    temp_import_path = _rewrite_csv_with_header(
-                        csv_file_path=csv_file_path,
-                        target_header=SW_INDEX_TARGET_HEADER,
-                        row_normalizer=_normalize_sw_index_row,
-                        temp_prefix='sw_index_restore_'
-                    )
-                    import_path = temp_import_path
-
-                success, message, data = import_csv_to_database(
-                    csv_file_path=import_path,
-                    table_name=table_name,
-                    schema=stock_schema,
-                    timestamp_col=timestamp_col,
-                    partition_by="DAY",
-                    delimiter=",",
-                    force_header=True,
-                    atomic=True
-                )
-            finally:
-                if temp_import_path:
-                    try:
-                        os.remove(temp_import_path)
-                    except OSError:
-                        logger.warning("删除 sw_index 临时导入文件失败: %s", temp_import_path)
+            success, message, data = import_csv_to_database(
+                csv_file_path=csv_file_path,
+                table_name=table_name,
+                schema=stock_schema,
+                timestamp_col=timestamp_col,
+                partition_by="DAY",
+                delimiter=",",
+                force_header=True,
+                atomic=True
+            )
             
             if success:
                 logger.info(f"股票 {stock_code} 导入成功")
@@ -340,6 +295,12 @@ class RestoreStockAllData(APIView):
                 return JsonResponse({
                     'success': False,
                     'message': '缺少表名参数'
+                }, status=400)
+
+            if table_name not in LOADABLE_TABLES:
+                return JsonResponse({
+                    'success': False,
+                    'message': f'不支持的表名: {table_name}'
                 }, status=400)
 
             full_path = _resolve_restore_dir(stock_path)
@@ -416,194 +377,6 @@ class RestoreStockAllData(APIView):
             }, status=500)
 
 
-class _MergeCodeListBase(APIView):
-    """合并「主目录 / 追加目录」下的代码文件列表，取追加目录的代码集合。
-
-    原先 MergeStockData 与 SwMergeData 各自复制了一份近 80 行、逐字相同的
-    实现（仅「股票代码 / 申万指数代码」的措辞与响应文案不同）。现共用本基类，
-    子类只需声明如何从文件名识别代码、以及响应文案。
-
-    注意：响应里同时保留 `stock_codes` 与 `formatted_stock_codes` 等字段，
-    两个接口的调用方（前端）依赖这些既有键名，故不做重命名。
-    """
-
-    # 响应字段名沿用历史值，两个接口都返回 stock_codes
-    response_code_key = "stock_codes"
-
-    # 是否输出 main_dir_file_count 等明细计数。
-    # MergeStockData 原本不返回这些字段，SwMergeData 返回——为保持两个接口的
-    # 响应与重构前逐字一致，用开关区分，而不是统一加字段。
-    include_detail_counts = False
-
-    def is_valid_code(self, code: str) -> bool:
-        """从文件名（去扩展名）判断是否为有效代码。默认接受任意非空名称。"""
-        return bool(code)
-
-    # ---- 子类用于拼接日志与响应文案的钩子 ----
-    def read_error_label(self) -> str:
-        return "代码"
-
-    def success_message(self, count: int) -> str:
-        return f"成功获取两个目录的代码列表，共{count}个代码"
-
-    def failure_log(self) -> str:
-        return "合并代码时发生异常"
-
-    def post(self, request):
-        try:
-            data = json.loads(request.body)
-            main_path = data.get('main_path')
-            append_path = data.get('append_path')
-
-            if not main_path or not append_path:
-                return JsonResponse({
-                    'success': False,
-                    'message': '缺少必要的路径参数'
-                }, status=400)
-
-            base_dir = getattr(settings, 'BASE_DIR', os.getcwd())
-            allowed_base = join_path(base_dir, 'data')
-
-            logger.info(f"[路径验证] base_dir: {base_dir}, allowed_base: {allowed_base}")
-
-            try:
-                main_full_path = _normalize_and_validate_path(main_path, allowed_base)
-                append_full_path = _normalize_and_validate_path(append_path, allowed_base)
-            except ValueError as e:
-                return JsonResponse({
-                    'success': False,
-                    'message': str(e)
-                }, status=400)
-
-            def read_codes(dir_path):
-                codes = []
-                try:
-                    for filename in os.listdir(dir_path):
-                        code = os.path.splitext(filename)[0]
-                        if self.is_valid_code(code):
-                            codes.append(code)
-                except Exception as e:
-                    logger.error(f"读取目录 {dir_path} 时发生错误: {str(e)}")
-                    raise ValueError(f"读取目录失败: {str(e)}")
-
-                return sorted(codes)
-
-            main_codes = read_codes(main_full_path)
-            append_codes = read_codes(append_full_path)
-
-            # 历史行为：以追加目录的代码为准（主目录仅用于计数展示）
-            merged_codes = append_codes
-
-            logger.info(
-                f"{self.read_error_label()}列表：追加目录({len(append_codes)}个)"
-            )
-
-            payload = {
-                'success': True,
-                'message': self.success_message(len(merged_codes)),
-                self.response_code_key: merged_codes,
-                'main_path_count': len(main_codes),
-                'append_path_count': len(append_codes),
-                'total_count': len(merged_codes),
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            }
-            if self.include_detail_counts:
-                payload.update({
-                    'main_dir_file_count': len(main_codes),
-                    'append_dir_file_count': len(append_codes),
-                    'merged_file_count': len(merged_codes),
-                    'formatted_stock_codes': ','.join(merged_codes),
-                })
-            return JsonResponse(payload)
-
-        except json.JSONDecodeError:
-            return JsonResponse({
-                'success': False,
-                'message': '无效的JSON请求体'
-            }, status=400)
-        except ValueError as e:
-            logger.error(f"参数验证错误: {str(e)}")
-            return JsonResponse({
-                'success': False,
-                'message': str(e)
-            }, status=400)
-        except Exception as e:
-            logger.exception(self.failure_log())
-            return JsonResponse({
-                'success': False,
-                'message': f'处理失败: {str(e)}'
-            }, status=500)
-
-
-def _normalize_and_validate_path(path, allowed_base):
-    """把用户传入的相对路径规范化为 allowed_base 下的真实目录路径。
-
-    以 data/ 开头的前缀会被去掉（避免与 allowed_base 重复拼接），随后经
-    safe_join 校验不得越出 allowed_base，最后要求目录真实存在。
-    """
-    logger.info(f"[路径验证] 输入路径: {path}")
-    normalized_input = normalize_path(path)
-    logger.info(f"[路径验证] 规范化后路径: {normalized_input}")
-
-    if normalized_input.startswith('data/'):
-        normalized_input = normalized_input[len('data/'):]
-        logger.info(f"[路径验证] 去掉 data/ 前缀后: {normalized_input}")
-
-    full_path = safe_join(allowed_base, normalized_input)
-    logger.info(f"[路径验证] 安全验证后路径: {full_path}")
-
-    if not os.path.exists(full_path) or not os.path.isdir(full_path):
-        logger.error(f"[路径验证] 路径不存在或不是目录: {full_path}")
-        raise ValueError(f'无效的路径: {path} (完整路径: {full_path})')
-
-    logger.info(f"[路径验证] 路径验证成功: {full_path}")
-    return full_path
-
-
-class MergeStockData(_MergeCodeListBase):
-    """
-    合并两个目录下的股票代码文件列表
-    URL: /api/restore/merge
-    方法: POST
-    请求体: {"main_path": "data/daily", "append_path": "data/daily_append"}
-    """
-
-    def is_valid_code(self, code: str) -> bool:
-        # 股票代码为 6 位数字；指数代码无此约束
-        return code.isdigit() and len(code) == 6
-
-    def read_error_label(self) -> str:
-        return "股票代码"
-
-    def success_message(self, count: int) -> str:
-        return f'成功获取两个目录的股票代码交集，共{count}个股票代码'
-
-    def failure_log(self) -> str:
-        return "合并股票代码时发生异常"
-
-
-class SwMergeData(_MergeCodeListBase):
-    """
-    获取两个目录下申万指数代码的交集
-    URL: /api/restore/sw_merge
-    方法: POST
-    请求体: {"main_path": "data/sw_index", "append_path": "data/sw_index_append"}
-    """
-
-    include_detail_counts = True
-
-    def read_error_label(self) -> str:
-        return "申万指数代码"
-
-    def success_message(self, count: int) -> str:
-        return f'成功获取追加目录的申万指数代码列表，共{count}个指数代码'
-
-    def failure_log(self) -> str:
-        return "合并申万指数代码时发生异常"
-
-
-
-# 合并单个股票数据API - 类视图实现
 class MergeStockItem(APIView):
     """
     合并单个股票代码的CSV文件，从追加目录合并到主目录
@@ -810,142 +583,19 @@ def _resolve_merge_directory(path):
     return full_path
 
 
-def _get_merge_stock_codes(append_path):
+def _get_merge_codes(append_path):
+    """列出追加目录里待合并的六位股票代码。"""
     append_full_path = _resolve_merge_directory(append_path)
-    stock_codes = []
+    codes = []
     for filename in os.listdir(append_full_path):
         code = os.path.splitext(filename)[0]
         if code.isdigit() and len(code) == 6:
-            stock_codes.append(code)
-    return sorted(stock_codes)
+            codes.append(code)
+    return sorted(codes)
 
 
-def _run_merge_job(job_id, main_path, append_path, stock_codes):
-    """Run the existing single-stock merge endpoint for each stock in a worker thread."""
-    global _active_merge_job_id
-    with _merge_jobs_lock:
-        job = _merge_jobs.get(job_id)
-        if not job:
-            return
-        job['status'] = 'running'
-        job['started_at'] = datetime.now().isoformat(timespec='seconds')
-
-    for stock_code in stock_codes:
-        with _merge_jobs_lock:
-            job = _merge_jobs.get(job_id)
-            if not job:
-                return
-            job['current_code'] = stock_code
-
-        try:
-            request = type('MergeRequest', (), {
-                'body': json.dumps({
-                    'main_path': main_path,
-                    'append_path': append_path,
-                    'stock_code': stock_code
-                }).encode('utf-8')
-            })()
-            response = MergeStockItem().post(request)
-            result = json.loads(response.content.decode('utf-8'))
-            succeeded = response.status_code < 400 and result.get('success') is True
-        except Exception as exc:
-            logger.exception("批量合并股票%s时发生异常", stock_code)
-            result = {'success': False, 'message': str(exc)}
-            succeeded = False
-
-        with _merge_jobs_lock:
-            job = _merge_jobs.get(job_id)
-            if not job:
-                return
-            job['completed'] += 1
-            if succeeded:
-                job['success_count'] += 1
-                job['total_new_lines'] += int(result.get('new_lines_added') or 0)
-                job['total_duplicate_lines'] += int(result.get('duplicate_lines_filtered') or 0)
-            else:
-                job['failed_count'] += 1
-                job['failed_codes'].append({
-                    'stock_code': stock_code,
-                    'message': result.get('message', '未知错误')
-                })
-            job['percent'] = round(job['completed'] * 100 / job['total'], 2) if job['total'] else 100
-
-    with _merge_jobs_lock:
-        job = _merge_jobs.get(job_id)
-        if job:
-            job['status'] = 'completed'
-            job['current_code'] = None
-            job['percent'] = 100
-            job['ended_at'] = datetime.now().isoformat(timespec='seconds')
-        if _active_merge_job_id == job_id:
-            _active_merge_job_id = None
 
 
-class MergeStockMergeStart(APIView):
-    """Start one background job that merges every stock in the append directory."""
-    def post(self, request):
-        global _active_merge_job_id
-        try:
-            data = json.loads(request.body)
-            main_path = data.get('main_path')
-            append_path = data.get('append_path')
-            if not main_path or not append_path:
-                return JsonResponse({'success': False, 'message': '缺少必要的路径参数'}, status=400)
-
-            _resolve_merge_directory(main_path)
-            stock_codes = _get_merge_stock_codes(append_path)
-
-            with _merge_jobs_lock:
-                if _active_merge_job_id:
-                    active_job = _merge_jobs.get(_active_merge_job_id)
-                    if active_job and active_job['status'] in ('queued', 'running'):
-                        return JsonResponse({'success': True, 'message': '已有批量合并任务正在执行', 'job': active_job})
-                    _active_merge_job_id = None
-
-                job_id = uuid.uuid4().hex
-                job = {
-                    'job_id': job_id,
-                    'status': 'queued',
-                    'total': len(stock_codes),
-                    'completed': 0,
-                    'success_count': 0,
-                    'failed_count': 0,
-                    'percent': 100 if not stock_codes else 0,
-                    'current_code': None,
-                    'total_new_lines': 0,
-                    'total_duplicate_lines': 0,
-                    'failed_codes': [],
-                    'started_at': None,
-                    'ended_at': None,
-                    'main_path': main_path,
-                    'append_path': append_path
-                }
-                _merge_jobs[job_id] = job
-                _active_merge_job_id = job_id
-
-            if not stock_codes:
-                with _merge_jobs_lock:
-                    now = datetime.now().isoformat(timespec='seconds')
-                    job['status'] = 'completed'
-                    job['started_at'] = now
-                    job['ended_at'] = now
-                    _active_merge_job_id = None
-            else:
-                threading.Thread(
-                    target=_run_merge_job,
-                    args=(job_id, main_path, append_path, stock_codes),
-                    daemon=True,
-                    name=f'merge-stock-{job_id[:8]}'
-                ).start()
-
-            return JsonResponse({'success': True, 'message': f'已启动批量合并，共{len(stock_codes)}个股票', 'job': job}, status=202)
-        except json.JSONDecodeError:
-            return JsonResponse({'success': False, 'message': '无效的JSON请求体'}, status=400)
-        except ValueError as exc:
-            return JsonResponse({'success': False, 'message': str(exc)}, status=400)
-        except Exception as exc:
-            logger.exception("启动批量合并任务时发生异常")
-            return JsonResponse({'success': False, 'message': f'处理失败: {str(exc)}'}, status=500)
 
 
 class MergeStockMergeStatus(APIView):
@@ -992,34 +642,36 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
             _stage('merging', percent=60, skipped_merge=True)
         else:
             _stage('merging', percent=5)
-            stock_codes = _get_merge_stock_codes(append_path)
-            total = len(stock_codes)
+            # 日线与其他股票数据集都按六位股票代码逐文件合并。
+            merge_view, code_param, code_label = MergeStockItem, 'stock_code', '股票'
+            merge_codes = _get_merge_codes(append_path)
+            total = len(merge_codes)
             failed = []
-            for index, stock_code in enumerate(stock_codes):
+            for index, merge_code in enumerate(merge_codes):
                 try:
                     request = type('MergeRequest', (), {
                         'body': json.dumps({
                             'main_path': main_path,
                             'append_path': append_path,
-                            'stock_code': stock_code
+                            code_param: merge_code
                         }).encode('utf-8')
                     })()
-                    response = MergeStockItem().post(request)
+                    response = merge_view().post(request)
                     result = json.loads(response.content.decode('utf-8'))
                     if response.status_code < 400 and result.get('success') is True:
                         merged_rows += int(result.get('new_lines_added') or 0)
                     else:
-                        failed.append({'stock_code': stock_code, 'message': result.get('message', '未知错误')})
+                        failed.append({'stock_code': merge_code, 'message': result.get('message', '未知错误')})
                 except Exception as exc:
-                    logger.exception("[日线装载] 合并股票%s失败", stock_code)
-                    failed.append({'stock_code': stock_code, 'message': str(exc)})
+                    logger.exception("[日线装载] 合并%s%s失败", code_label, merge_code)
+                    failed.append({'stock_code': merge_code, 'message': str(exc)})
 
                 with _merge_jobs_lock:
                     job = _merge_jobs.get(job_id)
                     if not job:
                         return
                     job['completed'] = index + 1
-                    job['current_code'] = stock_code
+                    job['current_code'] = merge_code
                     # 合并阶段占前 60%
                     job['percent'] = round((index + 1) * 60 / total, 2) if total else 60
 
@@ -1081,8 +733,10 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
 
 # 允许通过装载链路写入的表。新增表必须同时具备 _get_restore_schema 映射，
 # 否则导入阶段会因缺少列定义而失败。
+# 注：sw_index 已于 2026-10-06 从白名单移除——该表已重建为 14 列（akshare 源），
+# 旧 44 列 CSV 的导入路径会把新表写脏；申万指数改由 sw_akshare_update 定时更新。
 LOADABLE_TABLES = (
-    'stock_daily', 'stock_daily_all', 'fq_factor', 'sw_index',
+    'stock_daily', 'stock_daily_all', 'fq_factor',
     'stock_fin', 'stock_index',
 )
 
@@ -1202,207 +856,3 @@ class RunDailyLoadPipeline(APIView):
         except Exception as exc:
             logger.exception("启动装载任务时发生异常")
             return JsonResponse({'success': False, 'message': f'处理失败: {str(exc)}'}, status=500)
-
-
-class MergeSWIndexData(APIView):
-    """
-    合并单个申万指数代码的CSV文件，从追加目录合并到主目录
-    URL: /api/restore/sw_mergeItem/
-    方法: POST
-    请求体: {
-        "main_path": "data/sw_index",
-        "append_path": "data/sw_index_append",
-        "code": "801010.SI"
-    }
-    """
-    def post(self, request):
-        try:
-            data = json.loads(request.body)
-            main_path = data.get('main_path')
-            append_path = data.get('append_path')
-            code = data.get('code')
-            
-            if not all([main_path, append_path, code]):
-                return JsonResponse({
-                    'success': False,
-                    'message': '请提供完整的参数：main_path, append_path, code'
-                }, status=400)
-            
-            allowed_base = str(settings.BASE_DIR)
-            
-            def normalize_and_validate_path(path):
-                if path.startswith('/') or path.startswith('\\'):
-                    raise ValueError(f'不允许使用绝对路径: {path}')
-                
-                full_path = join_path(allowed_base, path)
-                full_path = safe_join(allowed_base, full_path.replace(allowed_base, '').lstrip('/'))
-                
-                if not os.path.exists(full_path) or not os.path.isdir(full_path):
-                    raise ValueError(f'无效的路径: {path}')
-                
-                return full_path
-            
-            try:
-                main_full_path = normalize_and_validate_path(main_path)
-                append_full_path = normalize_and_validate_path(append_path)
-            except ValueError as e:
-                return JsonResponse({
-                    'success': False,
-                    'message': str(e)
-                }, status=400)
-            
-            main_csv_path = join_path(main_full_path, f"{code}.csv")
-            append_csv_path = join_path(append_full_path, f"{code}.csv")
-            
-            if not os.path.exists(append_csv_path):
-                return JsonResponse({
-                    'success': False,
-                    'message': f'追加目录中未找到申万指数{code}的CSV文件'
-                }, status=404)
-            
-            if not os.path.exists(main_csv_path):
-                try:
-                    backup_dir = join_path(allowed_base, 'data', 'backup')
-                    if not os.path.exists(backup_dir):
-                        os.makedirs(backup_dir)
-                    
-                    merged_data = []
-                    with open(append_csv_path, 'r', encoding='utf-8') as f:
-                        merged_data = f.readlines()
-                    
-                    with open(main_csv_path, 'w', encoding='utf-8') as f:
-                        f.writelines(merged_data)
-                    
-                    return JsonResponse({
-                        'success': True,
-                        'message': f'申万指数{code}数据已从追加目录直接复制到主目录',
-                        'data': {
-                            'total_rows': len(merged_data),
-                            'new_rows': len(merged_data) - 1 if len(merged_data) > 0 else 0,
-                            'duplicate_rows': 0
-                        }
-                    })
-                except Exception as e:
-                    logger.error(f"复制申万指数{code}文件失败: {str(e)}")
-                    return JsonResponse({
-                        'success': False,
-                        'message': f'复制文件失败: {str(e)}'
-                    }, status=500)
-            
-            main_data = []
-            try:
-                with open(main_csv_path, 'r', encoding='utf-8') as f:
-                    main_data = f.readlines()
-            except Exception as e:
-                logger.error(f"读取主目录CSV文件失败: {str(e)}")
-                return JsonResponse({
-                    'success': False,
-                    'message': f'读取主目录CSV文件失败: {str(e)}'
-                }, status=500)
-            
-            if not main_data:
-                return JsonResponse({
-                    'success': False,
-                    'message': '主目录CSV文件为空'
-                }, status=400)
-            
-            append_data = []
-            try:
-                with open(append_csv_path, 'r', encoding='utf-8') as f:
-                    append_data = f.readlines()
-            except Exception as e:
-                logger.error(f"读取追加目录CSV文件失败: {str(e)}")
-                return JsonResponse({
-                    'success': False,
-                    'message': f'读取追加目录CSV文件失败: {str(e)}'
-                }, status=500)
-            
-            if len(main_data) > 0 and len(append_data) > 0:
-                if main_data[0].strip() != append_data[0].strip():
-                    logger.warning(f"申万指数{code}的两个CSV文件表头不一致")
-            
-            merged_data = main_data.copy()
-            
-            if len(append_data) > 1:
-                main_data_set = set(main_data[1:]) if len(main_data) > 1 else set()
-                new_lines_count = 0
-                for line in append_data[1:]:
-                    if line not in main_data_set:
-                        merged_data.append(line)
-                        new_lines_count += 1
-            else:
-                new_lines_count = 0
-            
-            if len(merged_data) > 1:
-                header = merged_data[0]
-                data_lines = merged_data[1:]
-                
-                header_parts = header.strip().split(',')
-                date_idx = -1
-                for i, col in enumerate(header_parts):
-                    if 'date' in col.lower() or 'date' in col.lower():
-                        date_idx = i
-                        break
-                
-                if date_idx >= 0:
-                    def sort_key(line):
-                        parts = line.strip().split(',')
-                        if len(parts) > date_idx:
-                            date_key = parts[date_idx] if date_idx < len(parts) else ''
-                            return date_key
-                        return ''
-                    
-                    data_lines.sort(key=sort_key)
-                    merged_data = [header] + data_lines
-            
-            try:
-                backup_path = join_path(main_full_path, f"{code}_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
-                with open(backup_path, 'w', encoding='utf-8') as f:
-                    f.writelines(main_data)
-                
-                with open(main_csv_path, 'w', encoding='utf-8') as f:
-                    f.writelines(merged_data)
-                
-                try:
-                    if os.path.exists(backup_path):
-                        os.remove(backup_path)
-                except Exception as e:
-                    logger.warning(f"删除备份文件失败: {str(e)}")
-            except Exception as e:
-                logger.error(f"保存合并后的CSV文件失败: {str(e)}")
-                return JsonResponse({
-                    'success': False,
-                    'message': f'保存合并后的CSV文件失败: {str(e)}'
-                }, status=500)
-            
-            logger.info(f"成功合并申万指数{code}的数据：主目录({len(main_data)}行) + 追加目录({len(append_data)-1}行) - 重复行 = 合并后({len(merged_data)}行)，新增{new_lines_count}行")
-            
-            return JsonResponse({
-                'success': True,
-                'message': f'申万指数{code}数据合并成功，过滤了{(len(append_data)-1)-new_lines_count}行重复数据',
-                'code': code,
-                'main_file_lines': len(main_data),
-                'append_file_lines': len(append_data),
-                'merged_file_lines': len(merged_data),
-                'new_lines_added': new_lines_count,
-                'duplicate_lines_filtered': (len(append_data)-1)-new_lines_count if len(append_data) > 1 else 0,
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            })
-        
-        except json.JSONDecodeError:
-            return JsonResponse({
-                'success': False,
-                'message': '无效的JSON请求体'
-            }, status=400)
-        except ValueError as e:
-            logger.error(f"参数验证错误: {str(e)}")
-            return JsonResponse({
-                'success': False,
-                'message': str(e)
-            }, status=400)
-        except Exception as e:
-            logger.exception(f"合并申万指数{code}数据时发生异常")
-            return JsonResponse({
-                'success': False,
-                'message': f'处理失败: {str(e)}'
-            }, status=500)

@@ -4,13 +4,18 @@ import logging
 import threading
 import time
 import uuid
-from datetime import date, datetime, timedelta
+from bisect import bisect_right
+from datetime import date, datetime, time as dtime, timedelta
 
 logger = logging.getLogger(__name__)
 
 CALENDAR_TABLE = "cn_trade_calendar"
 SNAPSHOT_TABLE = "cn_trade_calendar_snapshots"
 DEFAULT_START_DATE = date(1990, 12, 19)
+
+# 股票日线计划更新时间，与 global_config/config.py 的 STOCK_Update(16:30) 对齐。
+# 交易日此时间点前，当日数据尚未落库，基准日应回退到上一交易日。
+DATA_UPDATE_TIME = dtime(16, 30)
 
 # 日历覆盖边界由**数据源**决定，不再硬编码年份。
 #
@@ -458,3 +463,45 @@ def is_trading_day(day, market="CN_A"):
     if day not in calendar:
         raise CalendarSyncError(f"日期{day}超出交易日历覆盖范围")
     return calendar[day]
+
+
+def resolve_reference_date(now, open_days=None, calendar_available=False):
+    """判定基准日：数据「本应更新到」的最新交易日。
+
+    - 交易日 16:30 前：当日数据尚未落库，回退到上一交易日
+    - 交易日 16:30 后：取当日
+    - 非交易日（周末/法定节假日）：取最近一个交易日
+    - 交易日历不可用时降级为最近工作日
+
+    热力图的更新健康度判定与增量任务生成共用这一基准日，保证两边口径一致。
+    """
+    candidate = now.date()
+    if now.time() < DATA_UPDATE_TIME:
+        candidate -= timedelta(days=1)
+
+    if calendar_available and open_days:
+        idx = bisect_right(open_days, candidate) - 1
+        if idx >= 0:
+            return open_days[idx]
+
+    # 降级：回退到最近的工作日
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
+def latest_trading_day(now=None, market="CN_A"):
+    """按交易日历返回「数据本应更新到」的最近交易日（date）。
+
+    增量任务生成用它作结束日期：避免把假期/周末当成区间终点，也避免
+    end_date 逐日漂移使去重失效。交易日历不可用时降级为最近工作日。
+    """
+    now = now or datetime.now()
+    try:
+        calendar = get_published_calendar(market)
+        open_days = sorted(day for day, is_open in calendar.items() if is_open)
+        calendar_available = bool(open_days)
+    except Exception as exc:
+        logger.warning("交易日历不可用，latest_trading_day 降级为最近工作日: %s", exc)
+        open_days, calendar_available = None, False
+    return resolve_reference_date(now, open_days, calendar_available)

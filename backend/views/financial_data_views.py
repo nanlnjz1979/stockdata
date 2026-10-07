@@ -50,6 +50,9 @@ class FinancialDataUpdateView(APIView):
             auto_load = str((request.data or {}).get('auto_load', 'true')).strip().lower() \
                 not in ('false', '0', 'no')
 
+            dry_run = str((request.data or {}).get('dry_run', request.GET.get('dry_run', ''))).strip().lower() \
+                in ('1', 'true', 'yes')
+
             from global_config.stock_info import StockInfo
             import concurrent.futures
 
@@ -77,7 +80,19 @@ class FinancialDataUpdateView(APIView):
                 logger.info(f"已下载{len(downloaded_codes)}只股票的金融数据，本次需要下载{len(stock_codes)}只股票")
             else:
                 logger.info(f"refresh 模式：全量重下 {len(stock_codes)} 只股票的金融数据")
-            
+
+            # dry_run：只预览将处理的股票数量，不实际下载
+            if dry_run:
+                return Response({
+                    "success": True,
+                    "dry_run": True,
+                    "mode": mode,
+                    "generated": len(stock_codes),
+                    "total_stocks": len(stock_codes),
+                    "already_downloaded": len(downloaded_codes),
+                    "message": f"将更新 {len(stock_codes)} 只股票的金融数据（模式：{'强制刷新' if mode == 'refresh' else '增量'}）",
+                })
+
             # 如果没有需要下载的股票，直接返回
             if not stock_codes:
                 return Response({

@@ -12,7 +12,6 @@ class SuppressPollingAccessLog(logging.Filter):
     )
     SUPPRESS_SUCCESS_PATHS = (
         "/api/restore/mergeItem/",
-        "/api/restore/sw_mergeItem/",
     )
     SUPPRESSED_PATTERNS = (
         re.compile(r'"GET /api/stocks/update(?:/[^ ?"]+)?/status(?:[ ?"][^"]*)? HTTP/'),

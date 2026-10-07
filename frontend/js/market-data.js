@@ -26,25 +26,119 @@
     });
   });
   
+  // 申万指数更新（akshare）：开始 / 停止 / 状态轮询
+  (function initSwIndexUpdate() {
+    const startBtn = qs('#swIndexStartBtn');
+    if (!startBtn) return;
+    const stopBtn = qs('#swIndexStopBtn');
+    const refreshBtn = qs('#swIndexRefreshBtn');
+    const msgEl = qs('#swIndexMessage');
+    const progressEl = qs('#swIndexProgress');
+    const barEl = qs('#swIndexProgressBar');
+    const textEl = qs('#swIndexProgressText');
+    let timer = null;
+
+    function applyState(s) {
+      const total = s.total || 0, done = s.done || 0;
+      barEl.style.width = total ? `${Math.round(done / total * 100)}%` : '0%';
+      const range = s.start_date && s.end_date ? `${s.start_date} ~ ${s.end_date}` : '';
+      const failed = Array.isArray(s.failed) && s.failed.length ? `  失败层级: ${s.failed.join('、')}` : '';
+      textEl.textContent = `${done}/${total}  已写 ${s.rows || 0} 行  ${s.current || ''}  ${range}${failed}`;
+      msgEl.textContent = s.message || '';
+      startBtn.disabled = !!s.running;
+      stopBtn.disabled = !s.running;
+      progressEl.style.display = (s.running || s.started_at) ? 'block' : 'none';
+    }
+
+    function schedule() {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(refresh, 1500);
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch(`${API_BASE}/api/stocks/sw/index/status`);
+        const data = await res.json();
+        const s = data.data || {};
+        applyState(s);
+        if (s.running) schedule();
+        return s;
+      } catch (e) { return {}; }
+    }
+
+    startBtn.addEventListener('click', async () => {
+      startBtn.disabled = true;
+      try {
+        // 不带自定义头/请求体 → 浏览器按「简单请求」处理，不触发 CORS 预检
+        const res = await fetch(`${API_BASE}/api/stocks/sw/index/update`, { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        msgEl.textContent = data.message || '';
+        if (data.started) { progressEl.style.display = 'block'; schedule(); }
+        else startBtn.disabled = false;
+      } catch (e) {
+        msgEl.textContent = `启动失败: ${e.message}`;
+        startBtn.disabled = false;
+      }
+    });
+
+    stopBtn.addEventListener('click', async () => {
+      stopBtn.disabled = true;
+      try { await fetch(`${API_BASE}/api/stocks/sw/index/stop`, { method: 'POST' }); } catch (e) {}
+      refresh();
+    });
+    refreshBtn?.addEventListener('click', refresh);
+
+    refresh();  // 进入页面时恢复进度
+  })();
+
   // 生成申万分类数据
-  qs('#generateSwClassification')?.addEventListener('click', async () => {
+  qs('#generateSwClassification')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const resultEl = qs('#swClassificationResult');
+    button.disabled = true;
+    let step = '分类数据更新';
     try {
-      const resultEl = qs('#swClassificationResult');
-      resultEl.textContent = '正在生成分类数据...';
-      
-      const response = await fetch(`${API_BASE}/api/stocks/sw/generate`, {
+      resultEl.textContent = '步骤 1/2：正在更新行业分类与估值...';
+      const generateResponse = await fetch(`${API_BASE}/api/stocks/sw/generate`, {
         method: 'POST'
       });
-      
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+      if (!generateResponse.ok) {
+        throw new Error(`分类更新接口返回 HTTP ${generateResponse.status}`);
       }
-      
-      const data = await response.json();
-      resultEl.textContent = `生成完成！${data.message || '已成功生成申万分类数据'}`;
+      const generated = await generateResponse.json();
+      if (generated.success === false) {
+        throw new Error(generated.message || '分类数据更新失败');
+      }
+
+      step = '股票行业归属同步';
+      resultEl.textContent = '步骤 1/2：分类与估值已更新。步骤 2/2：正在同步股票行业归属...';
+      const syncResponse = await fetch(`${API_BASE}/api/stocks/sw/sync_industry_stocks`, {
+        method: 'POST'
+      });
+      if (!syncResponse.ok) {
+        throw new Error(`行业归属同步接口返回 HTTP ${syncResponse.status}`);
+      }
+      const synced = await syncResponse.json();
+      if (!synced.success) {
+        throw new Error(synced.message || '股票行业归属同步失败');
+      }
+
+      const counts = synced.data || {};
+      resultEl.replaceChildren();
+      [
+        `步骤 1/2：${generated.message || '行业分类与估值已更新'}`,
+        `步骤 2/2：行业 ${counts.industry_count ?? '-'} 个，股票 ${counts.stock_count ?? 0} 只，重复 ${counts.duplicate_count ?? 0} 只，失败行业 ${counts.failed_count ?? 0} 个`
+      ].forEach((message) => {
+        const line = document.createElement('div');
+        line.textContent = message;
+        resultEl.appendChild(line);
+      });
     } catch (error) {
-      console.error('生成分类数据失败:', error);
-      qs('#swClassificationResult').textContent = `生成失败: ${error.message}`;
+      console.error(`${step}失败:`, error);
+      resultEl.textContent = `${step}失败: ${error.message}`;
+    } finally {
+      button.disabled = false;
     }
   });
   
@@ -158,14 +252,13 @@
     thirdLevelContainer.className = 'third-level-industries';
     thirdLevelContainer.style.marginTop = '20px';
     thirdLevelContainer.style.padding = '15px';
-    thirdLevelContainer.style.backgroundColor = '#f5f5f5';
+    thirdLevelContainer.style.backgroundColor = 'var(--panel)';
     thirdLevelContainer.style.borderRadius = '4px';
     
     // 添加标题
     const titleEl = document.createElement('h3');
-    titleEl.textContent = `三级行业编号代码（共${industryCodes.length}个）`;
+    titleEl.textContent = `三级行业编号代码（共 ${industryCodes.length} 个）`;
     titleEl.style.marginTop = '0';
-    titleEl.style.color = '#333';
     thirdLevelContainer.appendChild(titleEl);
 
     const hintEl = document.createElement('div');
@@ -208,7 +301,7 @@
     // 添加同步按钮
     const callApiBtn = document.createElement('button');
     callApiBtn.className = 'btn primary';
-    callApiBtn.textContent = '同步申万三级股票分类';
+    callApiBtn.textContent = '同步股票行业归属';
     callApiBtn.style.marginTop = '15px';
     callApiBtn.onclick = async () => {
       // 禁用按钮防止重复点击
@@ -220,9 +313,9 @@
       resultsContainer.className = 'api-results';
       resultsContainer.style.marginTop = '15px';
       resultsContainer.style.padding = '10px';
-      resultsContainer.style.backgroundColor = '#fff';
+      resultsContainer.style.backgroundColor = 'var(--surface)';
       resultsContainer.style.borderRadius = '4px';
-      resultsContainer.style.border = '1px solid #ddd';
+      resultsContainer.style.border = '1px solid var(--border)';
       
       // 添加进度条容器
       const progressContainer = createProgressBar();
@@ -298,7 +391,7 @@
     progressText.style.textAlign = 'center';
     progressText.style.lineHeight = '20px';
     progressText.style.fontSize = '12px';
-    progressText.style.color = '#333';
+    progressText.style.color = 'var(--text)';
     progressText.textContent = '0%';
     
     container.style.position = 'relative';
@@ -328,7 +421,7 @@
     statusEl.style.padding = '8px';
     statusEl.style.backgroundColor = '#f9f9f9';
     statusEl.style.borderRadius = '4px';
-    statusEl.innerHTML = `<strong>同步申万三级股票分类</strong> - 正在处理 ${industryCodes.length} 个三级行业...`;
+    statusEl.innerHTML = `<strong>同步股票行业归属</strong> - 正在处理 ${industryCodes.length} 个三级行业...`;
     resultsList.appendChild(statusEl);
 
     const response = await fetch(`${API_BASE}/api/stocks/sw/sync_industry_stocks`, {
@@ -357,7 +450,8 @@
     const dataEl = document.createElement('pre');
     dataEl.style.marginTop = '5px';
     dataEl.style.padding = '5px';
-    dataEl.style.backgroundColor = '#fff';
+    dataEl.style.backgroundColor = 'var(--surface)';
+    dataEl.style.border = '1px solid var(--border)';
     dataEl.style.borderRadius = '3px';
     dataEl.style.fontSize = '12px';
     dataEl.style.overflow = 'auto';
@@ -625,519 +719,166 @@
 
 // 热力图分析模块
 (function initHeatmap() {
-  let heatmapChart = null;
-  let currentHeatmapPage = 1;  // 当前页码
-  let heatmapTotalPages = 1;  // 总页数
-  let heatmapStocksPerPage = 0;  // 每页股票数
-  let heatmapRowsPerPage = 0;  // 每页行数
   const API_BASE = 'http://127.0.0.1:8000';
   const CACHE_KEY = 'heatmap_full_data';
-  
-	  // 初始化热力图
-	  function initChart() {
-	    const container = document.getElementById('heatmapContainer');
-	    if (!container) return;
-	    
-	    if (heatmapChart) {
-	      heatmapChart.dispose();
-	      heatmapChart = null;
-	    }
-    
-    container.style.width = '100%';
-    container.style.height = '100%';
-    container.style.minHeight = '460px';
-    container.style.boxSizing = 'border-box';
-    container.style.display = 'block';
-    container.style.margin = '0';
-    container.style.padding = '0';
-    
-    // 立即刷新容器的布局计算
-    container.offsetWidth; // 触发重排
-    
-	    console.log('[HealthBoard] 容器已初始化');
-    
-    // 响应式处理 - 使用防抖处理resize事件
-    let resizeTimer;
-    const resizeHandler = function() {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(handleResize, 50); // 50ms防抖
-    };
-    MemoryManager.registerListener(window, 'resize', resizeHandler, 'heatmap_resize');
-    
-    // 立即执行一次调整大小，确保初始加载时的布局正确
-    handleResize();
-    
-    // 处理热力图调整大小
-    function handleResize() {
-      const cacheData = MemoryManager.caches.get(CACHE_KEY);
-	      if (cacheData) {
-        // 强制更新容器尺寸
-        container.style.width = '100%';
-        
-        // 触发重排以获取准确的容器尺寸
-        container.offsetWidth;
-        
-        const metrics = getHeatmapLayoutMetrics();
-        
-        // 更新缓存数据中的分页信息
-        cacheData.transformed.stocksPerRow = metrics.stocksPerRow;
-        cacheData.transformed.rowsPerPage = metrics.rowsPerPage;
-        cacheData.transformed.stocksPerPage = metrics.stocksPerPage;
-        cacheData.transformed.totalPages = Math.ceil(
-          cacheData.transformed.totalStockCount / cacheData.transformed.stocksPerPage
-        );
-        
-        // 重新设置全局分页变量
-        heatmapStocksPerPage = cacheData.transformed.stocksPerPage;
-        heatmapRowsPerPage = cacheData.transformed.rowsPerPage;
-        heatmapTotalPages = cacheData.transformed.totalPages;
-        
-        // 确保当前页不超过总页数
-        if (currentHeatmapPage > heatmapTotalPages) {
-          currentHeatmapPage = heatmapTotalPages;
-        }
-        
-	        // 重新渲染当前页
-	        const currentPageData = getHeatmapPageData(currentHeatmapPage);
-	        if (currentPageData) {
-	          renderHeatmap(currentPageData);
-	          updatePaginationInfo();
-	        }
-	      }
-	    }
-	  }
-  
-  // 缓存最近的数据，用于响应式调整
-  // 使用MemoryManager管理缓存
-  
-  // 获取热力图数据
+  const PAGE_SIZE = 50; // 固定每页行数，与容器尺寸解耦
+
+  // 状态枚举 -> 展示样式（判定本身由后端完成，这里只做呈现映射）
+  const STATUS_META = {
+    fresh:   { cls: 'health-status-fresh',  color: '#2f9e44' },
+    good:    { cls: 'health-status-good',   color: '#2f9e7d' },
+    recent:  { cls: 'health-status-recent', color: '#b78300' },
+    stale:   { cls: 'health-status-stale',  color: '#c96b20' },
+    lagged:  { cls: 'health-status-lagged', color: '#cf4f36' },
+    unknown: { cls: 'health-status-stale',  color: '#7a8d9c' }
+  };
+
+  let currentHeatmapPage = 1;
+  let heatmapTotalPages = 1;
+  let meta = null; // 后端返回的判定元信息（基准日等）
+
+  function getStatusMeta(status) {
+    return STATUS_META[status] || STATUS_META.unknown;
+  }
+
+  function getMarketLabel(item) {
+    if (item.market) {
+      return { SH: '沪市', SZ: '深市', BJ: '北交所' }[item.market] || item.market;
+    }
+    const code = String(item.code || '');
+    if (code.startsWith('6')) return '沪市';
+    if (code.startsWith('0') || code.startsWith('3')) return '深市';
+    if (code.startsWith('4') || code.startsWith('8')) return '北交所';
+    return '其他';
+  }
+
+  // 获取健康看板数据
   async function fetchHeatmapData() {
-    const period = document.getElementById('heatmapPeriod')?.value || '30';
-    console.log('获取热力图数据，周期:', period);
-    
+    const period = document.getElementById('heatmapPeriod')?.value || '10';
     try {
-      // 不设置limit参数，让后端返回所有股票数据
       const url = `${API_BASE}/api/stocks/data/heatmap?period=${period}&limit=50000`;
-      console.log('API请求URL:', url);
       const response = await fetch(url);
-      console.log('API响应状态:', response.status);
-      
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
       const backendData = await response.json();
-      console.log('后端返回原始数据:', backendData);
-      
-      // 转换后端返回的真实数据格式为前端需要的热力图格式
       const rawData = backendData.data || [];
-      const transformedData = transformToHeatmapFormat(rawData, parseInt(period));
-      console.log('转换后的热力图数据:', transformedData);
-      
-	      // 使用MemoryManager缓存数据
-	      MemoryManager.registerCache(CACHE_KEY, {
-	        raw: transformedData.fullBackendData || rawData,
-	        period: parseInt(period),
-	        transformed: transformedData
-	      });
-      
-      return transformedData;
-    } catch (error) {
-      console.error('获取热力图数据失败:', error);
-      toast('获取热力图数据失败，请稍后重试');
-      // 只返回空数据，不使用模拟数据
-      return {
-        stockLabels: [],
-        data: [],
-        dates: []
+
+      meta = {
+        referenceDate: backendData.reference_date || null,
+        referenceIsToday: !!backendData.reference_is_today,
+        dataUpdateTime: backendData.data_update_time || '16:30',
+        laggedThreshold: backendData.lagged_threshold ?? null,
+        calendarAvailable: backendData.calendar_available !== false,
+        generatedAt: backendData.generated_at || null
       };
+
+      MemoryManager.registerCache(CACHE_KEY, { raw: rawData, period: parseInt(period, 10), meta });
+      return rawData;
+    } catch (error) {
+      console.error('获取健康看板数据失败:', error);
+      toast('获取健康看板数据失败，请稍后重试');
+      meta = null;
+      MemoryManager.registerCache(CACHE_KEY, { raw: [], period: parseInt(period, 10), meta: null });
+      return [];
     }
-  }
-  
-  // 判断是否为交易日（周一到周五为交易日，周末不是交易日）
-  function isTradingDay(date) {
-    // 参数验证
-    if (!date) return false;
-    
-    const d = new Date(date);
-    // 检查日期是否有效
-    if (isNaN(d.getTime())) return false;
-    
-    const day = d.getDay();
-    // 周一到周五为交易日（0是周日，6是周六）
-    return day >= 1 && day <= 5;
-  }
-  
-  // 计算两个日期之间的交易日数量（去除非交易日如周末）
-  function getTradingDaysBetween(startDate, endDate) {
-    // 参数验证
-    if (!startDate || !endDate) return 0;
-    
-    let start = new Date(startDate);
-    let end = new Date(endDate);
-    
-    // 检查日期是否有效
-    if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-    
-    // 重置时间部分，只比较日期
-    start.setHours(0, 0, 0, 0);
-    end.setHours(0, 0, 0, 0);
-    
-    // 确保start <= end
-    if (start > end) {
-      [start, end] = [end, start];
-    }
-    
-    let tradingDays = 0;
-    
-    // 计算两个日期之间的交易日数量，只统计周一到周五
-    const current = new Date(start);
-    while (current <= end) {
-      if (isTradingDay(current)) {
-        tradingDays++;
-      }
-      // 前进一天
-      current.setDate(current.getDate() + 1);
-    }
-    
-    // 返回两个日期之间的交易日数量（不包括开始日期本身）
-    return tradingDays - 1;
   }
 
-  function getHeatmapLayoutMetrics(override = {}) {
-    const container = document.getElementById('heatmapContainer');
-    const containerWidth = Math.max(container?.clientWidth || 0, 360);
-    const containerHeight = Math.max(container?.clientHeight || 0, 420);
-    const stocksPerRow = override.stocksPerRow || Math.max(5, Math.min(18, Math.floor(containerWidth / 64)));
-    const rowsPerPage = override.rowsPerPage || Math.max(6, Math.min(14, Math.floor(containerHeight / 52)));
-
-    return {
-      containerWidth,
-      containerHeight,
-      stocksPerRow,
-      rowsPerPage,
-      stocksPerPage: stocksPerRow * rowsPerPage
-    };
-  }
-  
-  // 根据最后更新日期与今天的交易日差计算更新状态值
-  function calculateUpdateStatus(lastUpdateDateStr) {
-    if (!lastUpdateDateStr) return 0;
-    
-    const now = new Date();
-    const currentHour = now.getHours();
-    
-    // 创建今天的日期对象
-    const today = new Date();
-    
-    // 判断当前时间是否超过3点
-    // 如果超过3点，今天算作一个完整的交易日
-    // 如果没有超过3点，则使用昨天的日期作为结束日期
-    const endDate = currentHour >= 15 ? today : new Date(today);
-    if (currentHour < 15) {
-      endDate.setDate(endDate.getDate() - 1);
-    }
-    
-    // 重置时间部分，只比较日期
-    endDate.setHours(0, 0, 0, 0);
-    
-    const lastUpdate = new Date(lastUpdateDateStr);
-    lastUpdate.setHours(0, 0, 0, 0);
-    
-    // 计算交易日差
-    const tradingDaysDiff = getTradingDaysBetween(lastUpdate, endDate);
-    
-    // 根据交易日差计算更新状态值
-    if (tradingDaysDiff === 0) {
-      return 1.0; // 今天更新，状态良好
-    } else if (tradingDaysDiff === 1) {
-      return 0.8; // 昨天更新，状态良好
-    } else if (tradingDaysDiff === 2) {
-      return 0.6; // 前天更新，状态一般
-    } else if (tradingDaysDiff <= 5) {
-      return 0.3; // 5个交易日内更新，状态较差
-    } else {
-      return 0.0; // 超过5个交易日未更新，状态差
-    }
-  }
-  
-	  // 将后端数据转换为热力图需要的格式 - 每个股票一个格子
-	  function transformToHeatmapFormat(backendData, period, layoutOverride = null) {
-	    console.log('开始转换数据，后端数据数量:', backendData.length, '周期:', period);
-
-    const metrics = getHeatmapLayoutMetrics(layoutOverride || {});
-    const { containerWidth, containerHeight, stocksPerRow, rowsPerPage, stocksPerPage } = metrics;
-    
-    // 计算总页数
-    const totalPages = Math.ceil(backendData.length / stocksPerPage);
-    
-    console.log(`容器尺寸: ${containerWidth}x${containerHeight}px, 每行股票数: ${stocksPerRow}, 每页行数: ${rowsPerPage}, 每页股票数: ${stocksPerPage}, 总页数: ${totalPages}`);
-    
-	    // 按更新优先级排序：越滞后越靠前。
-	    const displayData = [...backendData].sort((a, b) => {
-	      const statusA = calculateUpdateStatus(a.last_update);
-	      const statusB = calculateUpdateStatus(b.last_update);
-	      if (statusA !== statusB) return statusA - statusB;
-	      return (Number(b.days_since_update) || 0) - (Number(a.days_since_update) || 0);
-	    });
-    
-    // 不限制显示的股票数量，显示所有股票
-    const limitedData = displayData;
-    
-    // 为每个股票创建一个格子的数据点
-    const data = [];
-    const stockLabels = [];
-    
-    limitedData.forEach((stock, index) => {
-      // 计算每个股票的坐标位置（x为列，y为行）
-      const x = index % stocksPerRow;
-      const y = Math.floor(index / stocksPerRow);
-      
-      // 根据最后更新日期计算更新状态值
-      const updateStatus = calculateUpdateStatus(stock.last_update);
-      
-      // 确定更新状态描述
-      let statusText;
-      if (updateStatus === 1.0) {
-        statusText = '今日已更新';
-      } else if (updateStatus === 0.8) {
-        statusText = '昨日已更新';
-      } else if (updateStatus >= 0.6) {
-        statusText = '近期已更新';
-      } else if (updateStatus > 0) {
-        statusText = '需要更新';
-      } else {
-        statusText = '严重滞后';
-      }
-      
-      // 存储股票信息
-      stockLabels.push({
-        x: x,
-        y: y,
-        code: stock.code,
-        name: stock.name,
-        update_status: updateStatus,
-        last_update: stock.last_update || '未知'
-      });
-      
-      // 计算交易日差，确保只计算实际的交易日
-      // 使用endDate而不是today以保持与calculateUpdateStatus函数一致
-      const now = new Date();
-      const currentHour = now.getHours();
-      const today = new Date();
-      const endDate = currentHour >= 15 ? today : new Date(today);
-      if (currentHour < 15) {
-        endDate.setDate(endDate.getDate() - 1);
-      }
-      endDate.setHours(0, 0, 0, 0);
-      
-      const tradingDaysDiff = getTradingDaysBetween(stock.last_update, endDate);
-      
-      // 添加热力图数据点，值使用计算出的更新状态
-      data.push([
-        x,  // x坐标
-        y,  // y坐标
-        updateStatus,  // 计算出的更新状态值（0-1）
-	        {
-	          code: stock.code,
-	          name: stock.name,
-	          update_status: updateStatus,
-	          status: statusText,
-	          last_update: stock.last_update || '未知',
-	          trading_days_diff: tradingDaysDiff || 0,
-	          days_since_update: stock.days_since_update ?? tradingDaysDiff ?? 0
-	        }
-	      ]);
-	    });
-    
-    console.log('数据转换完成，股票标签数量:', stockLabels.length, '数据点数量:', data.length);
-    
-    return {
-      stockLabels: stockLabels,
-      data: data,
-      stocksPerRow: stocksPerRow,
-      containerWidth: containerWidth,
-      containerHeight: containerHeight,
-      totalRows: Math.ceil(stockLabels.length / stocksPerRow),
-      totalStockCount: displayData.length, // 保存真实的总股票数量
-      // 分页相关信息
-	      fullBackendData: displayData,  // 保存完整且已按优先级排序的后端数据
-      rowsPerPage: rowsPerPage,
-      stocksPerPage: stocksPerPage,
-      totalPages: totalPages
-    };
-  }
-  
-  // 生成模拟数据（用于测试）
-
-  
-  // 计算统计数据
-  function calculateStatistics(data, totalCount) {
+  function calculateStatistics(items) {
     const stats = {
-      total: totalCount || data.length, // 使用传入的总数或默认使用数据长度
-      today: 0,
-      yesterday: 0,
-      recent: 0,
-      needUpdate: 0,
-      severelyLagged: 0
+      total: items.length,
+      fresh: 0, good: 0, recent: 0, stale: 0, lagged: 0, unknown: 0
     };
-    
-    data.forEach(item => {
-      const status = item[2]; // 更新状态值
-      if (status === 1.0) stats.today++;
-      else if (status === 0.8) stats.yesterday++;
-      else if (status >= 0.6) stats.recent++;
-      else if (status > 0) stats.needUpdate++;
-      else stats.severelyLagged++;
+    items.forEach(item => {
+      const status = item.status || 'unknown';
+      if (stats[status] === undefined) stats.unknown++;
+      else stats[status]++;
     });
-
-    stats.timely = stats.today + stats.yesterday;
-    stats.attention = stats.needUpdate + stats.severelyLagged;
+    stats.timely = stats.fresh + stats.good;
+    stats.attention = stats.stale + stats.lagged;
     stats.timelyRate = stats.total ? Math.round((stats.timely / stats.total) * 100) : 0;
     stats.attentionRate = stats.total ? Math.round((stats.attention / stats.total) * 100) : 0;
-    
     return stats;
   }
-  
-  // 创建并管理加载动画
-  function getLoadingSpinner() {
-    let spinner = document.getElementById('loadingSpinner');
-    if (!spinner) {
-      // 创建加载动画元素
-      spinner = document.createElement('div');
-      spinner.id = 'loadingSpinner';
-      spinner.style.cssText = `
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        width: 50px;
-        height: 50px;
-        border: 4px solid #f3f3f3;
-        border-top: 4px solid #3498db;
-        border-radius: 50%;
-        animation: spin 1s linear infinite;
-        z-index: 1000;
-        display: none;
-      `;
-      
-      // 添加动画样式
-      const style = document.createElement('style');
-      style.textContent = `
-        @keyframes spin {
-          0% { transform: translate(-50%, -50%) rotate(0deg); }
-          100% { transform: translate(-50%, -50%) rotate(360deg); }
-        }
-      `;
-      document.head.appendChild(style);
-      
-      // 添加到热力图容器中
-      const container = document.getElementById('heatmapContainer');
-      if (container) {
-        container.appendChild(spinner);
-      }
-    }
-    return spinner;
-  }
-  
-  // 显示加载动画
-  function showLoading() {
-    const spinner = getLoadingSpinner();
-    if (spinner) {
-      spinner.style.display = 'block';
-    }
-  }
-  
-  // 隐藏加载动画
-  function hideLoading() {
-    const spinner = document.getElementById('loadingSpinner');
-    if (spinner) {
-      spinner.style.display = 'none';
-    }
-  }
-  
-	  function renderSummaryCards(stats) {
+
+  function renderSummaryCards(stats) {
     const summaryContainer = document.getElementById('heatmapSummaryCards');
     if (!summaryContainer) return;
 
     const totalCount = stats.total || 0;
-    const startStock = totalCount ? ((currentHeatmapPage - 1) * heatmapStocksPerPage + 1) : 0;
-    const endStock = totalCount ? Math.min(currentHeatmapPage * heatmapStocksPerPage, totalCount) : 0;
+    const startStock = totalCount ? (currentHeatmapPage - 1) * PAGE_SIZE + 1 : 0;
+    const endStock = totalCount ? Math.min(currentHeatmapPage * PAGE_SIZE, totalCount) : 0;
+    const baseDate = meta?.referenceDate || '—';
 
     summaryContainer.innerHTML = `
-	      <div class="heatmap-kpi">
-	        <span class="heatmap-kpi-label">覆盖股票</span>
-	        <span class="heatmap-kpi-value">${totalCount}</span>
-	        <span class="heatmap-kpi-subtext">当前周期内纳入观察的股票总数</span>
+      <div class="heatmap-kpi">
+        <span class="heatmap-kpi-label">覆盖股票</span>
+        <span class="heatmap-kpi-value">${totalCount}</span>
+        <span class="heatmap-kpi-subtext">判定基准交易日 ${baseDate}</span>
       </div>
       <div class="heatmap-kpi">
         <span class="heatmap-kpi-label">及时更新</span>
         <span class="heatmap-kpi-value">${stats.timelyRate}%</span>
-        <span class="heatmap-kpi-subtext">今日 ${stats.today} 只，昨日 ${stats.yesterday} 只</span>
+        <span class="heatmap-kpi-subtext">最新 ${stats.fresh} 只，滞后1日 ${stats.good} 只</span>
       </div>
-	      <div class="heatmap-kpi">
-	        <span class="heatmap-kpi-label">待关注</span>
-	        <span class="heatmap-kpi-value">${stats.attention}</span>
-	        <span class="heatmap-kpi-subtext">占比 ${stats.attentionRate}% ，列表已优先展示</span>
-	      </div>
-	      <div class="heatmap-kpi">
-	        <span class="heatmap-kpi-label">当前页</span>
-	        <span class="heatmap-kpi-value">${startStock} - ${endStock}</span>
-	        <span class="heatmap-kpi-subtext">按滞后优先排序，第 ${currentHeatmapPage} / ${heatmapTotalPages} 页</span>
-	      </div>
-	    `;
-	  }
+      <div class="heatmap-kpi">
+        <span class="heatmap-kpi-label">待关注</span>
+        <span class="heatmap-kpi-value">${stats.attention}</span>
+        <span class="heatmap-kpi-subtext">占比 ${stats.attentionRate}%，列表已优先展示</span>
+      </div>
+      <div class="heatmap-kpi">
+        <span class="heatmap-kpi-label">当前页</span>
+        <span class="heatmap-kpi-value">${startStock} - ${endStock}</span>
+        <span class="heatmap-kpi-subtext">第 ${currentHeatmapPage} / ${heatmapTotalPages} 页</span>
+      </div>
+    `;
+  }
 
-	  function inferMarket(code = '') {
-	    const value = String(code || '');
-	    if (value.startsWith('6')) return '沪市';
-	    if (value.startsWith('0') || value.startsWith('3')) return '深市';
-	    if (value.startsWith('4') || value.startsWith('8') || value.startsWith('9')) return '北交所';
-	    return '其他';
-	  }
+  function renderMarketStats(items) {
+    const marketContainer = document.getElementById('heatmapMarketStats');
+    if (!marketContainer) return;
 
-	  function renderMarketStats(items = []) {
-	    const marketContainer = document.getElementById('heatmapMarketStats');
-	    if (!marketContainer) return;
+    const marketStats = {};
+    items.forEach((item) => {
+      const market = getMarketLabel(item);
+      if (!marketStats[market]) marketStats[market] = { total: 0, attention: 0 };
+      marketStats[market].total += 1;
+      if (item.status === 'stale' || item.status === 'lagged' || item.status === 'unknown') {
+        marketStats[market].attention += 1;
+      }
+    });
 
-	    const marketStats = {};
-	    items.forEach((item) => {
-	      const current = item?.[3] || {};
-	      const market = inferMarket(current.code);
-	      if (!marketStats[market]) marketStats[market] = { total: 0, attention: 0 };
-	      marketStats[market].total += 1;
-	      if ((current.update_status || 0) < 0.6) marketStats[market].attention += 1;
-	    });
+    const rows = Object.entries(marketStats)
+      .sort((a, b) => b[1].attention - a[1].attention || b[1].total - a[1].total);
 
-	    const rows = Object.entries(marketStats)
-	      .sort((a, b) => b[1].attention - a[1].attention || b[1].total - a[1].total);
+    marketContainer.innerHTML = rows.length ? rows.map(([market, stat]) => {
+      const rate = stat.total ? Math.round((stat.attention / stat.total) * 100) : 0;
+      return `
+        <div class="heatmap-stat-row">
+          <div class="heatmap-stat-head">
+            <span>${market}</span>
+            <span class="heatmap-stat-value">${stat.attention}/${stat.total} (${rate}%)</span>
+          </div>
+          <div class="heatmap-progress">
+            <div class="heatmap-progress-fill" style="width:${rate}%; background:#1890ff;"></div>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="muted">暂无市场分布数据</div>';
+  }
 
-	    marketContainer.innerHTML = rows.length ? rows.map(([market, stat]) => {
-	      const rate = stat.total ? Math.round((stat.attention / stat.total) * 100) : 0;
-	      return `
-	        <div class="heatmap-stat-row">
-	          <div class="heatmap-stat-head">
-	            <span>${market}</span>
-	            <span class="heatmap-stat-value">${stat.attention}/${stat.total} (${rate}%)</span>
-	          </div>
-	          <div class="heatmap-progress">
-	            <div class="heatmap-progress-fill" style="width:${rate}%; background:#1890ff;"></div>
-	          </div>
-	        </div>
-	      `;
-	    }).join('') : '<div class="muted">暂无市场分布数据</div>';
-	  }
-
-	  function renderStatistics(stats) {
+  function renderStatistics(stats) {
     const statsContainer = document.getElementById('heatmapStats');
     const narrativeContainer = document.getElementById('heatmapNarrative');
     if (!statsContainer) return;
 
     const rows = [
-      { label: '今日已更新', value: stats.today, color: '#2f9e44' },
-      { label: '昨日已更新', value: stats.yesterday, color: '#74c69d' },
-      { label: '近两日更新', value: stats.recent, color: '#ffd166' },
-      { label: '需要更新', value: stats.needUpdate, color: '#f4a261' },
-      { label: '严重滞后', value: stats.severelyLagged, color: '#e76f51' }
+      { label: '最新交易日已更新', value: stats.fresh, color: '#2f9e44' },
+      { label: '滞后 1 个交易日', value: stats.good, color: '#74c69d' },
+      { label: '滞后 2 个交易日', value: stats.recent, color: '#ffd166' },
+      { label: '需要更新', value: stats.stale, color: '#f4a261' },
+      { label: '严重滞后', value: stats.lagged, color: '#e76f51' },
+      { label: '数据缺失', value: stats.unknown, color: '#7a8d9c' }
     ];
 
     statsContainer.innerHTML = rows.map(row => {
@@ -1156,360 +897,345 @@
     }).join('');
 
     if (narrativeContainer) {
+      const baseDate = meta?.referenceDate || '—';
       let healthText = '整体更新状态偏弱，需要尽快排查更新链路。';
       if (stats.timelyRate >= 85) {
         healthText = '整体更新状态很稳，大部分股票都保持在最新或次新的状态。';
       } else if (stats.timelyRate >= 65) {
         healthText = '整体更新状态不错，但已经出现一些需要持续关注的积压。';
       } else if (stats.timelyRate >= 45) {
-        healthText = '更新覆盖一般，建议优先检查暖色块较集中的分页与区段。';
+        healthText = '更新覆盖一般，建议优先检查滞后股票较集中的分页与市场。';
       }
 
-      const laggedText = stats.severelyLagged > 0
-        ? `其中有 ${stats.severelyLagged} 只股票已严重滞后，建议优先处理。`
+      const laggedText = stats.lagged > 0
+        ? `其中有 ${stats.lagged} 只股票已严重滞后，建议优先处理。`
         : '当前没有出现严重滞后的股票，风险相对可控。';
 
-      narrativeContainer.textContent = `${healthText}${laggedText}`;
+      narrativeContainer.textContent = `以 ${baseDate} 为判定基准。${healthText}${laggedText}`;
     }
 
     renderSummaryCards(stats);
   }
-  
-	  function renderHeatmapEmptyState(message = '当前没有可展示的热力图数据') {
-	    const container = document.getElementById('heatmapContainer');
-	    if (!container) return;
 
-	    const emptyStats = calculateStatistics([], 0);
-	    renderStatistics(emptyStats);
-	    renderMarketStats([]);
-	    container.innerHTML = `
-	      <div style="height:100%; display:grid; place-items:center; text-align:center; color:#768a99;">
-	        <div>
-	          <div style="font-size:22px; font-weight:700; color:#30485e; margin-bottom:8px;">暂无数据</div>
-	          <div>${message}</div>
-	        </div>
-	      </div>
-	    `;
-	  }
-
-	  // 渲染热力图 - 每个股票一个格子
-	  function renderHeatmap(data) {
-	    console.log('渲染更新健康列表:', data);
-	    const container = document.getElementById('heatmapContainer');
-	    if (!container || !data || !data.data) {
-	      console.error('更新健康数据不完整或容器未初始化');
-	      hideLoading();
-	      return;
-	    }
-
-	    if (!data.data.length) {
-      renderHeatmapEmptyState('请尝试切换周期或确认数据库中已有股票日线数据。');
-      hideLoading();
+  function updateReferenceNote() {
+    const noteEl = document.getElementById('heatmapUpdatedAt');
+    if (!noteEl) return;
+    if (!meta) {
+      noteEl.textContent = '暂无判定基准信息';
       return;
-	    }
-
-	    const totalStockCount = data.totalStockCount || data.data.length;
-	    const fullStatsData = MemoryManager.caches.get(CACHE_KEY)?.transformed?.data || data.data;
-	    const stats = calculateStatistics(fullStatsData, totalStockCount);
-	    renderStatistics(stats);
-	    renderMarketStats(fullStatsData);
-
-	    const statusClassMap = {
-	      '今日已更新': 'health-status-fresh',
-	      '昨日已更新': 'health-status-good',
-	      '近期已更新': 'health-status-recent',
-	      '需要更新': 'health-status-stale',
-	      '严重滞后': 'health-status-lagged'
-	    };
-	    const rows = data.data.map((item, index) => {
-	      const current = item[3] || {};
-	      const statusClass = statusClassMap[current.status] || 'health-status-stale';
-	      const rank = (currentHeatmapPage - 1) * heatmapStocksPerPage + index + 1;
-	      return `
-	        <tr>
-	          <td>${rank}</td>
-	          <td>${current.code || '-'}</td>
-	          <td>${current.name || '-'}</td>
-	          <td>${inferMarket(current.code)}</td>
-	          <td>${current.last_update || '未知'}</td>
-	          <td>${current.trading_days_diff ?? current.days_since_update ?? 0} 天</td>
-	          <td><span class="health-status-pill ${statusClass}">${current.status || '-'}</span></td>
-	        </tr>
-	      `;
-	    }).join('');
-
-	    container.innerHTML = `
-	      <div class="health-table-wrap">
-	        <table class="health-table">
-	          <thead>
-	            <tr>
-	              <th>优先级</th>
-	              <th>代码</th>
-	              <th>名称</th>
-	              <th>市场</th>
-	              <th>最后数据日</th>
-	              <th>交易日差</th>
-	              <th>状态</th>
-	            </tr>
-	          </thead>
-	          <tbody>${rows}</tbody>
-	        </table>
-	      </div>
-	    `;
-	  }
-  
-  // 获取指定页的热力图数据
-  function getHeatmapPageData(pageNum) {
-    const cacheData = MemoryManager.caches.get(CACHE_KEY);
-    if (!cacheData || !cacheData.raw) return null;
-    
-    const startIndex = (pageNum - 1) * heatmapStocksPerPage;
-    const endIndex = Math.min(startIndex + heatmapStocksPerPage, cacheData.raw.length);
-    const pageData = cacheData.raw.slice(startIndex, endIndex);
-    
-    // 转换当前页的数据
-    const period = document.getElementById('heatmapPeriod')?.value || '30';
-    const transformed = transformToHeatmapFormat(pageData, period, {
-      stocksPerRow: cacheData.transformed.stocksPerRow,
-      rowsPerPage: cacheData.transformed.rowsPerPage
-    });
-    
-    // 使用全局分页信息
-    transformed.totalStockCount = cacheData.raw.length;
-    transformed.fullBackendData = cacheData.raw; // 这里需要，用于后续分页
-    transformed.totalPages = heatmapTotalPages;
-    transformed.rowsPerPage = heatmapRowsPerPage;
-    transformed.stocksPerPage = heatmapStocksPerPage;
-    
-    return transformed;
+    }
+    const parts = [];
+    if (meta.calendarAvailable === false) {
+      parts.push('⚠ 交易日历不可用，已降级为周历判定');
+    }
+    parts.push(`判定基准交易日 ${meta.referenceDate || '—'}`);
+    parts.push(meta.referenceIsToday
+      ? `（含当日，已过 ${meta.dataUpdateTime}）`
+      : `（数据本应更新至该交易日）`);
+    noteEl.textContent = parts.join(' · ');
   }
-  
-  // 更新分页信息显示
+
+  function renderHeatmapEmptyState(message = '当前没有可展示的数据') {
+    const container = document.getElementById('heatmapContainer');
+    if (!container) return;
+    renderStatistics(calculateStatistics([]));
+    renderMarketStats([]);
+    updateReferenceNote();
+    container.innerHTML = `
+      <div class="health-empty">
+        <div class="health-empty-title">暂无数据</div>
+        <div class="health-empty-desc">${message}</div>
+      </div>
+    `;
+  }
+
+  // 渲染当前页的更新健康列表（纯渲染，判定来自后端）
+  function renderHeatmapPage() {
+    const container = document.getElementById('heatmapContainer');
+    if (!container) return;
+
+    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const allItems = cacheData?.raw || [];
+
+    if (!allItems.length) {
+      renderHeatmapEmptyState('请尝试切换周期，或确认数据库中已有股票日线数据。');
+      return;
+    }
+
+    heatmapTotalPages = Math.max(1, Math.ceil(allItems.length / PAGE_SIZE));
+    if (currentHeatmapPage > heatmapTotalPages) currentHeatmapPage = heatmapTotalPages;
+
+    const startIndex = (currentHeatmapPage - 1) * PAGE_SIZE;
+    const pageItems = allItems.slice(startIndex, startIndex + PAGE_SIZE);
+
+    renderStatistics(calculateStatistics(allItems));
+    renderMarketStats(allItems);
+    updateReferenceNote();
+
+    const rows = pageItems.map((item, index) => {
+      const statusMeta = getStatusMeta(item.status);
+      const rank = startIndex + index + 1;
+      const diffText = item.trading_days_diff === null || item.trading_days_diff === undefined
+        ? '—'
+        : `${item.trading_days_diff} 个交易日`;
+      return `
+        <tr>
+          <td>${rank}</td>
+          <td>${item.code || '-'}</td>
+          <td>${item.name || '-'}</td>
+          <td>${getMarketLabel(item)}</td>
+          <td>${item.last_update || '未知'}</td>
+          <td>${diffText}</td>
+          <td><span class="health-status-pill ${statusMeta.cls}">${item.status_label || item.status || '-'}</span></td>
+        </tr>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="health-table-wrap">
+        <table class="health-table">
+          <thead>
+            <tr>
+              <th>优先级</th>
+              <th>代码</th>
+              <th>名称</th>
+              <th>市场</th>
+              <th>最后数据日</th>
+              <th>交易日差</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+
+    updatePaginationInfo();
+  }
+
   function updatePaginationInfo() {
     const cacheData = MemoryManager.caches.get(CACHE_KEY);
     const pageInfo = document.getElementById('heatmapPageInfo');
     const prevBtn = document.getElementById('heatmapPrevPage');
     const nextBtn = document.getElementById('heatmapNextPage');
-    
+
+    const totalCount = cacheData?.raw?.length || 0;
     if (pageInfo) {
-      const totalCount = cacheData?.raw?.length || 0;
-      const startStock = totalCount ? ((currentHeatmapPage - 1) * heatmapStocksPerPage + 1) : 0;
-      const endStock = totalCount ? Math.min(currentHeatmapPage * heatmapStocksPerPage, totalCount) : 0;
+      const startStock = totalCount ? (currentHeatmapPage - 1) * PAGE_SIZE + 1 : 0;
+      const endStock = totalCount ? Math.min(currentHeatmapPage * PAGE_SIZE, totalCount) : 0;
       pageInfo.textContent = totalCount
         ? `第 ${currentHeatmapPage} / ${heatmapTotalPages} 页 · ${startStock}-${endStock} / ${totalCount} 只股票`
         : '当前没有可展示的数据';
     }
-    
+
     if (prevBtn) prevBtn.disabled = currentHeatmapPage <= 1;
     if (nextBtn) nextBtn.disabled = currentHeatmapPage >= heatmapTotalPages;
   }
-  
-  // 上一页
+
   function heatmapPrevPage() {
     if (currentHeatmapPage > 1) {
       currentHeatmapPage--;
-      const pageData = getHeatmapPageData(currentHeatmapPage);
-      if (pageData) {
-        renderHeatmap(pageData);
-        updatePaginationInfo();
-      }
+      renderHeatmapPage();
     }
   }
-  
-  // 下一页
+
   function heatmapNextPage() {
     if (currentHeatmapPage < heatmapTotalPages) {
       currentHeatmapPage++;
-      const pageData = getHeatmapPageData(currentHeatmapPage);
-      if (pageData) {
-        renderHeatmap(pageData);
-        updatePaginationInfo();
-      }
+      renderHeatmapPage();
     }
   }
-  
-  // 刷新热力图
-	  async function refreshHeatmap() {
-    console.log('开始刷新热力图');
-    // 显示加载动画
+
+  // 刷新健康看板
+  async function refreshHeatmap() {
     showLoading();
-    
     try {
       await fetchHeatmapData();
-      console.log('获取热力图数据成功，准备渲染');
-      
-      // 使用MemoryManager的缓存，并初始化分页
-      const cacheData = MemoryManager.caches.get(CACHE_KEY);
-      if (cacheData && cacheData.transformed) {
-        currentHeatmapPage = 1;
-        heatmapTotalPages = cacheData.transformed.totalPages || 1;
-        heatmapStocksPerPage = cacheData.transformed.stocksPerPage || 0;
-        heatmapRowsPerPage = cacheData.transformed.rowsPerPage || 0;
-        
-        const container = document.getElementById('heatmapContainer');
-        if (container) {
-          container.style.width = '100%';
-          container.style.height = '100%';
-          container.style.position = 'relative';
-          container.offsetWidth;
-          
-          const firstPageData = getHeatmapPageData(1);
-          if (firstPageData) {
-            renderHeatmap(firstPageData);
-            updatePaginationInfo();
-          } else {
-            renderHeatmapEmptyState();
-          }
-          
-          setTimeout(() => {
-            if (heatmapChart) {
-              heatmapChart.resize();
-            }
-          }, 100);
-        }
-      }
+      currentHeatmapPage = 1;
+      renderHeatmapPage();
     } catch (error) {
-      console.error('刷新热力图失败:', error);
+      console.error('刷新健康看板失败:', error);
     } finally {
-      // 无论成功失败都隐藏加载动画
       hideLoading();
     }
-	  }
+  }
 
-	  async function generateIncrementalTasks() {
-	    const btn = document.getElementById('generateIncrementalTasks');
-	    const oldText = btn?.textContent || '';
-	    try {
-	      if (btn) {
-	        btn.disabled = true;
-	        btn.textContent = '生成中...';
-	      }
-	      const response = await fetch(`${API_BASE}/api/stocks/update/incremental/generate`, {
-	        method: 'POST'
-	      });
-	      const data = await response.json().catch(() => ({}));
-	      if (!response.ok || data.success === false) {
-	        throw new Error(data.message || `HTTP ${response.status}`);
-	      }
-	      toast(`${data.message || '增量任务生成完成'}，待处理 ${data.pending_after ?? '-'} 个`);
-	      await refreshHeatmap();
-	      if (typeof pollProgress === 'function') {
-	        pollProgress();
-	      }
-	    } catch (error) {
-	      console.error('生成增量更新任务失败:', error);
-	      toast(`生成增量更新任务失败：${error.message || error}`);
-	    } finally {
-	      if (btn) {
-	        btn.disabled = false;
-	        btn.textContent = oldText || '生成增量更新任务';
-	      }
-	    }
-	  }
-	  
-	  // 绑定事件
-	  function bindEvents() {
-	    const refreshBtn = document.getElementById('heatmapRefresh');
-	    if (refreshBtn) {
-	      refreshBtn.addEventListener('click', refreshHeatmap);
-	    }
+  // 生成增量任务：先 dry-run 预览，确认后再真正入队
+  // 确认对话框用 core.js 的全局 window.showConfirmDialog
+  async function generateIncrementalTasks() {
+    const btn = document.getElementById('generateIncrementalTasks');
+    const oldText = btn?.textContent || '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '预览中...';
+    }
+    try {
+      const previewResp = await fetch(`${API_BASE}/api/stocks/update/incremental/generate?dry_run=1`, {
+        method: 'POST'
+      });
+      const preview = await previewResp.json().catch(() => ({}));
+      if (!previewResp.ok || preview.success === false) {
+        throw new Error(preview.message || `HTTP ${previewResp.status}`);
+      }
 
-	    const generateIncrementalBtn = document.getElementById('generateIncrementalTasks');
-	    if (generateIncrementalBtn) {
-	      generateIncrementalBtn.addEventListener('click', generateIncrementalTasks);
-	    }
-    
-    // 周期改变时自动刷新
-    const periodSelect = document.getElementById('heatmapPeriod');
-    if (periodSelect) {
-      periodSelect.addEventListener('change', refreshHeatmap);
-    }
-    
-    // 翻页按钮事件
-    const prevBtn = document.getElementById('heatmapPrevPage');
-    const nextBtn = document.getElementById('heatmapNextPage');
-    if (prevBtn) {
-      prevBtn.addEventListener('click', heatmapPrevPage);
-    }
-    if (nextBtn) {
-      nextBtn.addEventListener('click', heatmapNextPage);
+      const willGenerate = preview.generated ?? 0;
+      if (willGenerate <= 0) {
+        toast(`没有需要生成的增量任务（跳过：无区间 ${preview.skipped_no_range ?? 0}，非交易日 ${preview.skipped_non_trading ?? 0}，重复 ${preview.skipped_duplicate ?? 0}）`);
+        return;
+      }
+
+      const bodyHtml = `
+        <p style="margin-top:0;">将为 <strong>${willGenerate}</strong> 只股票生成增量更新任务并入队。</p>
+        <ul style="margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9;">
+          <li>覆盖股票总数：${preview.total ?? '-'}</li>
+          <li>跳过·无新增区间：${preview.skipped_no_range ?? 0}</li>
+          <li>跳过·均为非交易日：${preview.skipped_non_trading ?? 0}</li>
+          <li>跳过·已存在相同任务：${preview.skipped_duplicate ?? 0}</li>
+          <li>当前待处理任务：${preview.pending_after ?? 0} 个</li>
+        </ul>
+        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只会入队，由更新队列实际执行下载。</p>
+      `;
+
+      window.showConfirmDialog({
+        title: '确认生成增量更新任务',
+        bodyHtml,
+        confirmText: `生成 ${willGenerate} 个任务`,
+        onConfirm: async () => {
+          const resp = await fetch(`${API_BASE}/api/stocks/update/incremental/generate`, {
+            method: 'POST'
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.success === false) {
+            throw new Error(data.message || `HTTP ${resp.status}`);
+          }
+          toast(`${data.message || '增量任务生成完成'}，待处理 ${data.pending_after ?? '-'} 个`);
+          await refreshHeatmap();
+          if (typeof pollProgress === 'function') {
+            pollProgress();
+          }
+        }
+      });
+    } catch (error) {
+      console.error('生成增量更新任务失败:', error);
+      toast(`生成增量更新任务失败：${error.message || error}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldText || '生成增量更新任务';
+      }
     }
   }
-  
-  // 初始化
+
+  // 加载动画
+  function getLoadingSpinner() {
+    let spinner = document.getElementById('loadingSpinner');
+    if (!spinner) {
+      spinner = document.createElement('div');
+      spinner.id = 'loadingSpinner';
+      spinner.className = 'heatmap-spinner';
+      const container = document.getElementById('heatmapContainer');
+      if (container) container.appendChild(spinner);
+    }
+    return spinner;
+  }
+
+  function showLoading() {
+    const spinner = getLoadingSpinner();
+    if (spinner) spinner.style.display = 'block';
+  }
+
+  function hideLoading() {
+    const spinner = document.getElementById('loadingSpinner');
+    if (spinner) spinner.style.display = 'none';
+  }
+
+  // 导出当前列表为 CSV
+  function exportHeatmapCsv() {
+    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const items = cacheData?.raw || [];
+    if (!items.length) {
+      toast('当前没有可导出的数据');
+      return;
+    }
+    const header = ['优先级', '代码', '名称', '市场', '最后数据日', '交易日差', '状态'];
+    const rows = items.map((item, index) => [
+      index + 1,
+      item.code || '',
+      item.name || '',
+      getMarketLabel(item),
+      item.last_update || '',
+      item.trading_days_diff ?? '',
+      item.status_label || item.status || ''
+    ]);
+    const csv = [header, ...rows]
+      .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `stock_health_${meta?.referenceDate || 'export'}.csv`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    toast('健康看板已导出 CSV');
+  }
+
+  function bindEvents() {
+    const refreshBtn = document.getElementById('heatmapRefresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', refreshHeatmap);
+
+    const generateIncrementalBtn = document.getElementById('generateIncrementalTasks');
+    if (generateIncrementalBtn) {
+      generateIncrementalBtn.addEventListener('click', generateIncrementalTasks);
+    }
+
+    const periodSelect = document.getElementById('heatmapPeriod');
+    if (periodSelect) periodSelect.addEventListener('change', refreshHeatmap);
+
+    const prevBtn = document.getElementById('heatmapPrevPage');
+    const nextBtn = document.getElementById('heatmapNextPage');
+    if (prevBtn) prevBtn.addEventListener('click', heatmapPrevPage);
+    if (nextBtn) nextBtn.addEventListener('click', heatmapNextPage);
+
+    // 顶栏“导出”按钮的全局处理器在 status-update.js，这里只暴露导出函数供其调用
+  }
+
+  // 供顶栏“导出”按钮在分析页时调用
+  window.exportHeatmap = exportHeatmapCsv;
+  // 供「数据健康」子页：点刷新时加载（refreshHealthBoard）、未加载时显示占位（showHealthIdle）
+  window.refreshHealthBoard = refreshHeatmap;
+
+  function showHealthIdle() {
+    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    if (cacheData && (cacheData.raw || []).length) return; // 已有数据则保留
+    const container = document.getElementById('heatmapContainer');
+    if (container) {
+      container.innerHTML = '<div class="stock-analysis-placeholder"><i class="ri-refresh-line"></i><span>点击右上角 ↻ 加载更新健康数据</span></div>';
+    }
+    const noteEl = document.getElementById('heatmapUpdatedAt');
+    if (noteEl) noteEl.textContent = '尚未加载';
+    renderStatistics(calculateStatistics([]));
+    renderMarketStats([]);
+    updatePaginationInfo();
+    const narrative = document.getElementById('heatmapNarrative');
+    if (narrative) narrative.textContent = '点击右上角刷新按钮加载更新健康数据。';
+  }
+  window.showHealthIdle = showHealthIdle;
+
   function initialize() {
-    // 等待DOM完全加载
+    const finishInit = () => {
+      bindEvents();
+      // 不再自动加载：进入「数据健康」子页时由 analysis-dashboard.js 调 window.showHealthIdle
+      // 显示占位，点右上角刷新按钮才真正抓数据。
+    };
+
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', finishInit);
     } else {
       finishInit();
     }
-    
-    function finishInit() {
-      initChart();
-      bindEvents();
-      
-      // 当分析页面被显示时自动加载数据
-      const analysisSection = document.getElementById('analysis');
-      const observer = new MutationObserver((mutations) => {
-        mutations.forEach((mutation) => {
-          if (mutation.attributeName === 'style') {
-            const displayStyle = analysisSection.style.display;
-            if (!displayStyle || displayStyle !== 'none') {
-              // 短暂延迟以确保DOM已渲染完成
-              setTimeout(() => {
-                // 确保容器尺寸正确
-                const container = document.getElementById('heatmapContainer');
-                if (container) {
-                  container.style.width = '100%';
-                  container.offsetWidth;
-                  refreshHeatmap();
-                }
-              }, 150); // 增加延迟以确保DOM完全渲染
-            }
-          }
-        });
-      });
-      
-      observer.observe(analysisSection, {
-        attributes: true
-      });
-      
-      // 如果当前已经在分析页面，立即加载数据
-      if (analysisSection && (!analysisSection.style.display || analysisSection.style.display !== 'none')) {
-        setTimeout(() => {
-          const container = document.getElementById('heatmapContainer');
-          if (container) {
-            container.style.width = '100%';
-            container.offsetWidth;
-            refreshHeatmap();
-          }
-        }, 200);
-      }
-    }
   }
-  
-  // 导出功能支持
-  window.exportHeatmap = function() {
-    if (heatmapChart) {
-      const link = document.createElement('a');
-      link.download = 'heatmap.png';
-      link.href = heatmapChart.getDataURL({
-        type: 'png',
-        pixelRatio: 2,
-        backgroundColor: '#fff'
-      });
-      link.click();
-      toast('热力图导出成功');
-    }
-  };
-  
-  // 启动初始化
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initialize);
-  } else {
-    initialize();
-  }
+
+  initialize();
 })();
 
 
@@ -1526,7 +1252,7 @@
 // 标签导航与标题更新
 (function initTabs(){
   const tabs = qsa('.sidebar .tab');
-  const titleMap = { query: '查询', analysis: '分析', profile: '个人中心', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'stock-sync': '股票数据同步', 'trading-calendar': '交易日历', 'sw-sync': '申万数据同步' };
+  const titleMap = { query: '查询', analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
@@ -1549,6 +1275,12 @@
   const statsSection = qs('#taskMonitorStats');
   const recentTasksTable = qs('#recentTasksTable');
   const schedulesTable = qs('#schedulesTable');
+
+  // 「结果」单元格默认截断为 3 行，点击展开/收起查看完整内容
+  recentTasksTable.addEventListener('click', (e) => {
+    const cell = e.target.closest('.clamp');
+    if (cell) cell.classList.toggle('expanded');
+  });
   
   // 自动刷新相关变量 - 使用MemoryManager管理
   const AUTO_REFRESH_KEY = 'taskMonitorAutoRefresh';
@@ -1628,6 +1360,12 @@
   window.addEventListener('unload', stopAutoRefresh);
 
   // 格式化时间
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+  }
+
   function formatDateTime(dateTime) {
     if (!dateTime) return '-';
     const date = new Date(dateTime);
@@ -1641,15 +1379,24 @@
     });
   }
 
-  // 获取状态样式类名
-  function getStatusClass(status) {
-    const statusMap = {
-      '成功': 'status-success',
-      '失败': 'status-failed',
-      '运行中': 'status-started',
-      '排队中': 'status-queued'
+  // 任务状态胶囊（避免纯文字被窄列挤到竖排换行）
+  function statusBadge(status) {
+    const map = {
+      '成功': ['ok', '成功'],
+      '失败': ['fail', '失败'],
+      '运行中': ['run', '运行中'],
+      '排队中': ['queue', '排队中'],
     };
-    return statusMap[status] || '';
+    const [cls, label] = map[status] || ['disabled', status || '-'];
+    return `<span class="task-status ${cls}">${escapeHtml(label)}</span>`;
+  }
+
+  // 调度重复状态胶囊
+  function repeatsBadge(text) {
+    let cls = 'limited';
+    if (text === '已禁用') cls = 'disabled';
+    else if (text === '无限重复') cls = 'infinite';
+    return `<span class="task-status ${cls}">${escapeHtml(text || '未知')}</span>`;
   }
 
   // 加载任务统计
@@ -1690,17 +1437,15 @@
         
         sortedTasks.forEach(task => {
           const tr = document.createElement('tr');
-          const statusClass = getStatusClass(task.status);
-          
           tr.innerHTML = `
-            <td>${task.name || '未命名任务'}</td>
-            <td>${task.func || '-'}</td>
-            <td class="${statusClass}">${task.status}</td>
-            <td>${formatDateTime(task.started)}</td>
-            <td>${formatDateTime(task.stopped)}</td>
-            <td>${task.result || '-'}</td>
+            <td class="ellip" title="${escapeHtml(task.name || '')}">${escapeHtml(task.name || '未命名任务')}</td>
+            <td class="ellip" title="${escapeHtml(task.func || '')}">${escapeHtml(task.func || '-')}</td>
+            <td class="nowrap">${statusBadge(task.status)}</td>
+            <td class="nowrap">${formatDateTime(task.started)}</td>
+            <td class="nowrap">${formatDateTime(task.stopped)}</td>
+            <td><div class="clamp" title="${escapeHtml(task.result || '')}">${escapeHtml(task.result || '-')}</div></td>
           `;
-          
+
           recentTasksTable.appendChild(tr);
         });
       }
@@ -1721,27 +1466,19 @@
         
         data.schedules.forEach(schedule => {
           const tr = document.createElement('tr');
-          // 根据repeats_status设置状态样式
-          let statusClass = '';
-          if (schedule.repeats_status === '已禁用') {
-            statusClass = 'status-disabled';
-          } else if (schedule.repeats_status === '无限重复') {
-            statusClass = 'status-infinite';
-          } else {
-            statusClass = 'status-limited';
-          }
-          
-          // 根据是否有错误日志决定名称颜色
-          const nameClass = schedule.err_log ? 'status-failed' : 'status-success';
-          
+          // 名称前的状态点：有错误日志标红，否则绿（不再把整名列染成绿/红）
+          const dot = schedule.err_log
+            ? `<span class="sched-dot err" title="${escapeHtml(schedule.err_log)}"></span>`
+            : '<span class="sched-dot ok"></span>';
+
           tr.innerHTML = `
-            <td class="${nameClass}">${schedule.name}</td>
-            <td>${schedule.schedule_type}</td>
-            <td>${schedule.func || '-'}</td>
-            <td>${formatDateTime(schedule.next_run)}</td>
-            <td class="${statusClass}">${schedule.repeats_status || '未知'}</td>
+            <td><span class="sched-name">${dot}${escapeHtml(schedule.name)}</span></td>
+            <td class="nowrap">${escapeHtml(schedule.schedule_type || '-')}</td>
+            <td class="ellip" title="${escapeHtml(schedule.func || '')}">${escapeHtml(schedule.func || '-')}</td>
+            <td class="nowrap">${formatDateTime(schedule.next_run)}</td>
+            <td class="nowrap">${repeatsBadge(schedule.repeats_status)}</td>
           `;
-          
+
           schedulesTable.appendChild(tr);
         });
       }
@@ -1779,261 +1516,6 @@
     refreshAll();
   }, 30000);
 
-})();
-
-// 历史行情查询
-// 查询界面选项卡切换功能
-(function initQueryTabs() {
-  const queryRoot = document.querySelector('#query');
-  if (!queryRoot) return;
-  const tabBtns = queryRoot.querySelectorAll('.tab-btn');
-  
-  tabBtns.forEach(btn => {
-    btn.addEventListener('click', function() {
-      const tab = this.getAttribute('data-tab');
-      
-      tabBtns.forEach(b => b.classList.remove('active'));
-      queryRoot.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-      
-      // 添加当前激活状态
-      this.classList.add('active');
-      queryRoot.querySelector(`#${tab}`)?.classList.add('active');
-    });
-  });
-})();
-
-// 历史行情查询
-(function initQuery() {
-  console.log('初始化历史行情查询功能');
-  const btn = qs('#queryBtn');
-  const codeEl = qs('#queryCode');
-  const startDateEl = qs('#startDate');
-  const endDateEl = qs('#endDate');
-  const tbody = qs('#queryTable');
-  const adjustTypeEls = document.getElementsByName('adjustType');
-  const dataSourceEls = document.getElementsByName('dailyDataSource');
-  const dataSourceStatusEl = qs('#historicalDataSourceStatus');
-  
-  // 分页相关元素
-  const prevPageBtn = qs('#prevPage');
-  const nextPageBtn = qs('#nextPage');
-  const currentPageEl = qs('#currentPage');
-  const totalPagesEl = qs('#totalPages');
-  const pageSizeEl = qs('#pageSize');
-  
-  // 全局变量用于分页
-  let allData = []; // 存储完整查询结果
-  let currentPage = 1;
-  let pageSize = 20;
-  
-  console.log('DOM元素状态:', { btn, codeEl, startDateEl, endDateEl, tbody, adjustTypeEls, dataSourceEls });
-  
-  if (!btn || !codeEl || !startDateEl || !endDateEl || !tbody || adjustTypeEls.length === 0 || dataSourceEls.length === 0) {
-    console.warn('查询相关DOM元素未找到');
-    return;
-  }
-  
-  // 获取选中的复权类型
-  function getAdjustType() {
-    for (const el of adjustTypeEls) {
-      if (el.checked) {
-        // 根据用户要求处理复权类型
-        if (el.value === 'qfq') return 'qfq'; // 前复权
-        if (el.value === 'hfq') return 'hfq'; // 后复权
-        return ''; // 不复权，返回空字符串
-      }
-    }
-    return 'qfq'; // 默认前复权
-  }
-
-  function getDataSource() {
-    for (const el of dataSourceEls) {
-      if (el.checked) {
-        return el.value === 'database' ? 'database' : 'csv';
-      }
-    }
-    return 'csv';
-  }
-
-  function updateDataSourceStatus() {
-    if (!dataSourceStatusEl) return;
-    dataSourceStatusEl.textContent = getDataSource() === 'database'
-      ? '数据来源：后端数据库'
-      : '数据来源：CSV 文件';
-  }
-
-  dataSourceEls.forEach((el) => {
-    el.addEventListener('change', updateDataSourceStatus);
-  });
-  updateDataSourceStatus();
-  
-  // 设置默认日期范围（最近7天）
-  function setDefaultDates() {
-    const endDate = new Date();
-    const startDate = new Date();
-    startDate.setDate(startDate.getDate() - 7);
-    
-    startDateEl.valueAsDate = startDate;
-    endDateEl.valueAsDate = endDate;
-  }
-  
-  // 初始化时设置默认日期
-  setDefaultDates();
-  
-  // 移除可能存在的旧事件监听器，防止重复绑定
-  const newBtn = btn.cloneNode(true);
-  btn.parentNode.replaceChild(newBtn, btn);
-  
-  // 渲染表格数据（支持分页）
-  function renderTableData(page = 1) {
-    if (allData.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;">暂无数据</td></tr>';
-      return;
-    }
-    
-    // 计算分页参数
-    const totalPages = Math.ceil(allData.length / pageSize);
-    const currentPageNum = Math.max(1, Math.min(page, totalPages));
-    const startIndex = (currentPageNum - 1) * pageSize;
-    const endIndex = Math.min(startIndex + pageSize, allData.length);
-    const currentData = allData.slice(startIndex, endIndex);
-    
-    // 更新页码信息
-    currentPage = currentPageNum;
-    currentPageEl.textContent = currentPageNum;
-    totalPagesEl.textContent = totalPages;
-    
-    // 更新按钮状态
-    prevPageBtn.disabled = currentPageNum <= 1;
-    nextPageBtn.disabled = currentPageNum >= totalPages;
-    
-    // 渲染当前页数据
-    tbody.innerHTML = '';
-    currentData.forEach(function(row) {
-      // 根据后端返回的数组格式解析数据：[trade_date, open, close, high, low, volume, amount, outstanding_share, turnover]
-      const date = row[0] || '-';
-      const open = row[1] || '-';
-      const close = row[4] || '-'; // 注意索引位置，根据后端代码调整
-      const high = row[2] || '-';
-      const low = row[3] || '-';
-      const volume = row[5] || '-';
-      // 新增字段
-      const amount = row[6] || '-';
-      const outstandingShare = row[8] || '-';
-      const turnover = row[7] || '-';
-      
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>${date}</td>
-        <td>${open}</td>
-        <td>${close}</td>
-        <td>${high}</td>
-        <td>${low}</td>
-        <td>${volume}</td>
-        <td>${amount}</td>
-        <td>${outstandingShare}</td>
-        <td>${turnover}</td>
-      `;
-      tbody.appendChild(tr);
-    });
-  }
-  
-  // 绑定分页事件
-  function bindPaginationEvents() {
-    // 上一页
-    prevPageBtn.addEventListener('click', function() {
-      if (currentPage > 1) {
-        renderTableData(currentPage - 1);
-      }
-    });
-    
-    // 下一页
-    nextPageBtn.addEventListener('click', function() {
-      const totalPages = Math.ceil(allData.length / pageSize);
-      if (currentPage < totalPages) {
-        renderTableData(currentPage + 1);
-      }
-    });
-    
-    // 每页条数变化
-    pageSizeEl.addEventListener('change', function() {
-      pageSize = parseInt(this.value);
-      renderTableData(1); // 重置到第一页
-    });
-  }
-  
-  // 初始化分页功能
-  bindPaginationEvents();
-  
-  newBtn.addEventListener('click', async function() {
-    console.log('查询按钮被点击');
-    const code = (codeEl.value || '').trim();
-    console.log('查询股票代码:', code);
-    if (!code) {
-      toast('请输入股票代码');
-      return;
-    }
-    
-    // 获取日期并格式化
-    const startDate = startDateEl.value ? startDateEl.value.replace(/-/g, '') : '';
-    const endDate = endDateEl.value ? endDateEl.value.replace(/-/g, '') : '';
-    
-    // 获取复权类型与数据来源
-    const adjustType = getAdjustType();
-    const dataSource = getDataSource();
-    console.log('复权类型:', adjustType, '数据来源:', dataSource);
-    
-    // 构建API请求URL
-    console.log('使用API_BASE:', API_BASE);
-    let url = `${API_BASE}/api/stocks/data/daily?code=${encodeURIComponent(code)}&adjust=${adjustType}&data_source=${encodeURIComponent(dataSource)}`;
-    if (startDate) url += `&start_date=${startDate}`;
-    if (endDate) url += `&end_date=${endDate}`;
-    console.log('最终请求URL:', url);
-    
-    // 设置加载状态
-    newBtn.disabled = true;
-    newBtn.textContent = '查询中...';
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;">查询中...</td></tr>';
-    
-    try {
-      // 发送请求
-      const res = await fetch(url);
-      
-      if (!res.ok) {
-        throw new Error(`HTTP错误，状态码: ${res.status}`);
-      }
-      
-      const data = await res.json();
-      
-      // 检查响应数据格式
-      if (Array.isArray(data)) {
-        // 保存完整数据用于分页
-        allData = data;
-        
-        // 重置到第一页并渲染
-        renderTableData(1);
-        
-        toast(`查询完成：${data.length} 条记录`);
-      } else {
-        // 如果不是预期的数组格式，尝试转换为JSON字符串以便调试
-        console.log('返回的数据格式:', data);
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;">数据格式错误</td></tr>';
-        toast('后端返回的数据格式不正确');
-        allData = [];
-        renderTableData(1); // 重置分页状态
-      }
-    } catch (e) {
-      console.error('查询错误:', e);
-      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;">查询失败</td></tr>';
-      toast('查询失败：' + (e.message || '未知错误'));
-      allData = [];
-      renderTableData(1); // 重置分页状态
-    } finally {
-      // 恢复按钮状态
-      newBtn.disabled = false;
-      newBtn.textContent = '查询';
-    }
-  });
 })();
 
 // 龙虎榜机构追踪
