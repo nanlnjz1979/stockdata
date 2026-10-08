@@ -1,3 +1,9 @@
+"""指数日线数据接口。
+
+IndexDailyDataView 返回单只指数的时间序列；IndexDailySummaryView 返回全部指数
+的概况（数量/最新日期/最新收盘）。数据来自 ClickHouse 的 index_daily 表。
+"""
+
 from datetime import datetime
 
 from rest_framework import status
@@ -6,6 +12,7 @@ from rest_framework.views import APIView
 
 
 def _day_text(value) -> str:
+    """把 ClickHouse 返回的日期/时间截断为 'YYYY-MM-DD' 文本。"""
     text = str(value)
     if "T" in text or " " in text:
         text = text.split("T")[0].split(" ")[0]
@@ -13,6 +20,8 @@ def _day_text(value) -> str:
 
 
 class IndexDailySummaryView(APIView):
+    """指数概况：指数数量、总行数、最新日期，以及各指数最新收盘。"""
+
     def get(self, request):
         from db.db_pool import get_conn, put_conn
 
@@ -56,6 +65,8 @@ class IndexDailySummaryView(APIView):
 
 
 class IndexDailyDataView(APIView):
+    """单只指数的日线序列，按日期倒序返回。"""
+
     def get(self, request):
         from db.db_pool import get_conn, put_conn
 
@@ -73,6 +84,7 @@ class IndexDailyDataView(APIView):
         conn = None
         try:
             conn = get_conn()
+            # code 已校验为 6 位数字、日期已格式化为 YYYY-MM-DD，无注入面
             rows = conn.execute(
                 f"""
                 SELECT

@@ -1,3 +1,15 @@
+"""ClickHouse 连接池（进程内全局单例）。
+
+- `get_conn()` 借出、`put_conn()` 归还；**借出的连接必须在 finally 里归还**，否则会逐步耗尽池。
+- 连接有存活上限（默认 1 小时），借出/归还时用 `SELECT 1` 探活；探活带
+  `max_execution_time=2`，避免卡死的连接把连接池锁一直占住。
+- 池满时最多等待 `connection_timeout` 秒，超时抛 TimeoutError。
+- 每 60 秒最多清理一次过期/无效连接，避免频繁探活。
+
+只连 ClickHouse 原生 TCP（9000）；CSV 的 HTTP 导入（8123）走 `views/restore_import.py`，
+不走这里。
+"""
+
 import threading
 import logging
 import time

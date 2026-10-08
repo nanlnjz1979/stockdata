@@ -1,3 +1,15 @@
+/**
+ * 前端基础工具层（全局共享，须最先加载，见 index.html 的加载顺序）。
+ *
+ * 职责：内存治理（MemoryManager 统一注册/回收定时器、图表、缓存、监听器）、
+ * 通用 DOM 助手(qs/qsa/toast)、统一确认对话框(showConfirmDialog)、
+ * dry-run 预览请求(fetchDryRun)、亮/暗主题切换。
+ *
+ * 注意：本文件以经典脚本(非 ES module)方式加载，MemoryManager / API_BASE / qs /
+ * qsa / toast / showConfirmDialog / fetchDryRun 均为全局符号，被 market-data、
+ * analysis-dashboard、status-update、tasks-config、backup-sync 等模块直接引用。
+ */
+
 // =======================================
 // 内存管理模块 - 优化长时间运行的内存占用
 // =======================================
@@ -203,6 +215,8 @@ console.log('[MemoryManager] 内存管理模块已初始化');
 // =======================================
 function qs(sel) { return document.querySelector(sel); }
 function qsa(sel) { return Array.from(document.querySelectorAll(sel)); }
+// 轻量提示：写入 #toast 元素，timeout 毫秒后自动隐藏；隐藏用的定时器注册进
+// MemoryManager，便于统一回收。
 function toast(msg, timeout = 2200) {
   const el = qs('#toast');
   el.textContent = msg;
@@ -210,6 +224,7 @@ function toast(msg, timeout = 2200) {
   const toastTimeout = setTimeout(() => { el.style.display = 'none'; }, timeout);
   MemoryManager.registerTimeout('toast_' + Date.now(), toastTimeout);
 }
+// 后端 API 基址；各业务模块的 fetch 均以此为前缀拼接（本地开发固定端口）。
 const API_BASE = 'http://127.0.0.1:8000';
 
 // 统一的确认对话框：复用 .dialog-overlay/.dialog 样式（主题安全）。

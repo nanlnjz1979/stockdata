@@ -1,23 +1,31 @@
+"""日志过滤器：抑制前端轮询等高频访问日志，避免刷屏。
+
+由 settings 的 LOGGING 配置挂到 django.server（访问日志）handler 上。
+"""
 import logging
 import re
 
 
 class SuppressPollingAccessLog(logging.Filter):
-    """Hide noisy frontend polling endpoints from Django's access log."""
+    """把前端的轮询类访问日志从 Django 访问日志里过滤掉，避免刷屏。"""
 
+    # 无条件丢弃的轮询类访问日志
     SUPPRESSED_PATHS = (
         "/api/tasks/schedules",
         "/api/tasks/monitor",
         "/api/tasks/recent",
     )
+    # 仅在成功（HTTP < 400）时丢弃；失败保留，便于排查
     SUPPRESS_SUCCESS_PATHS = (
         "/api/restore/mergeItem/",
     )
+    # 正则匹配（含动态路径段），命中即无条件丢弃
     SUPPRESSED_PATTERNS = (
         re.compile(r'"GET /api/stocks/update(?:/[^ ?"]+)?/status(?:[ ?"][^"]*)? HTTP/'),
     )
 
     def filter(self, record):
+        """返回 False 表示丢弃该日志记录，True 表示保留。"""
         message = record.getMessage()
         if any(path in message for path in self.SUPPRESSED_PATHS):
             return False

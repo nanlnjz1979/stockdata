@@ -1,3 +1,9 @@
+"""指数日线任务：全量下载 / 增量更新指数日线。
+
+数据源 akshare（stock_zh_index_spot_sina 取指数目录、stock_zh_index_daily 取日线），
+写入 ClickHouse 表 index_daily。批量插入按「月」分批（每批最多 80 个月），避免
+单条 INSERT 过大。
+"""
 import json
 import logging
 import random
@@ -11,6 +17,7 @@ from stocks.trading_calendar import latest_trading_day
 
 logger = logging.getLogger(__name__)
 
+# 指数行情代码形如 sh000001 / sz399001，仅接受沪深两市 6 位数字
 _SYMBOL_RE = re.compile(r"^(sh|sz)(\d{6})$")
 _INSERT_SQL = """
 INSERT INTO index_daily (
@@ -35,6 +42,7 @@ def _stored_int(value) -> int:
 
 
 def _as_datetime(value) -> Optional[datetime]:
+    """把多种日期表示（datetime/date/字符串/NaT）统一成 naive datetime；无法解析返回 None。"""
     if value is None or (isinstance(value, float) and value != value):
         return None
     if isinstance(value, datetime):
@@ -78,6 +86,7 @@ def index_daily_rows(code: str, name: str, frame) -> list:
 
 
 def parse_index_catalog(frame) -> List[Dict[str, str]]:
+    """从 akshare 指数快照里筛出合法沪深指数，返回 [{code, symbol, name}]（按 code 去重）。"""
     if frame is None or getattr(frame, "empty", True):
         return []
     catalog = []
@@ -97,6 +106,7 @@ def parse_index_catalog(frame) -> List[Dict[str, str]]:
 
 
 def bars_after(frame, start_date: Optional[str]):
+    """只保留 date >= start_date 的行（start_date 为 YYYYMMDD）；start_date 为空则原样返回。"""
     if frame is None or getattr(frame, "empty", True) or not start_date:
         return frame
     start = datetime.strptime(str(start_date), "%Y%m%d")
@@ -105,6 +115,10 @@ def bars_after(frame, start_date: Optional[str]):
 
 
 def insert_index_daily(conn, rows) -> int:
+    """按日期排序后分批写入 index_daily，返回写入行数。
+
+    每累计约 80 个不同月份就落一批，控制单条 INSERT 的数据量。
+    """
     if not rows or conn is None:
         return 0
     ordered = sorted(rows, key=lambda row: row[2])
@@ -127,6 +141,10 @@ def insert_index_daily(conn, rows) -> int:
 
 
 def incremental_ranges(catalog, last_dates, today) -> List[Dict[str, Any]]:
+    """计算每个指数的增量区间：start_date = 库内最新日期+1 天；无历史则为 None（全量）。
+
+    起点已不早于 today 的指数跳过（无新数据）。
+    """
     if isinstance(today, datetime):
         today_text = today.strftime("%Y%m%d")
     elif hasattr(today, "strftime"):
@@ -151,6 +169,7 @@ def incremental_ranges(catalog, last_dates, today) -> List[Dict[str, Any]]:
 
 
 def load_index_last_dates(conn) -> Dict[str, datetime]:
+    """返回 index_daily 中每个指数的最新日期映射 {code: last_date}。"""
     result = {}
     if conn is None:
         return result
@@ -175,10 +194,12 @@ def _params_key(params: Dict[str, Any]) -> str:
 
 
 def _pause_before_index_request() -> None:
+    """请求前随机停顿，降低被数据源限流的概率。"""
     time.sleep(random.uniform(0.5, 1.5))
 
 
 def _fetch_index_daily(symbol: str, fetch=None):
+    """取单个指数的日线；fetch 可注入以便测试，缺省用 akshare。"""
     if fetch is not None:
         return fetch(symbol)
     _pause_before_index_request()
@@ -187,6 +208,7 @@ def _fetch_index_daily(symbol: str, fetch=None):
 
 
 def _active_param_keys(orm, task_type: str) -> set:
+    """返回队列中（待处理/处理中）同类型任务的参数指纹集合，用于生成前去重。"""
     keys = set()
     if not hasattr(orm, "list_tasks"):
         return keys
@@ -206,10 +228,13 @@ def _active_param_keys(orm, task_type: str) -> set:
 
 
 class _IndexTask(BaseTask):
+    """指数任务基类：封装入队与「按增量区间取数并写库」的公共逻辑。"""
+
     def __init__(self, orm=None):
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
 
     def _enqueue(self, task_type: str, desc: str, params: Dict[str, Any], priority: int) -> str:
+        """设置任务字段并生成任务记录，返回 task_id。"""
         self.task_type = task_type
         self.task_desc = desc
         self.params_str = self._ensure_json_str(params)
@@ -218,6 +243,7 @@ class _IndexTask(BaseTask):
         return super().generate()
 
     def _read_params(self, params_str: Optional[str]) -> Dict[str, Any]:
+        """读取任务参数；params_str 非空时覆盖实例上的 params_str。"""
         if params_str:
             self.params_str = params_str
         try:
@@ -226,6 +252,7 @@ class _IndexTask(BaseTask):
             return {}
 
     def _store_frame(self, conn, params: Dict[str, Any], frame) -> bool:
+        """按 start_date 截断后写入 index_daily；无新数据视为成功（True）。"""
         code = params.get("code")
         symbol = params.get("symbol")
         if not code or not symbol:
@@ -249,11 +276,14 @@ class _IndexTask(BaseTask):
 
 
 class IndexDownloadTask(_IndexTask):
+    """全量下载单个指数日线（手动指定 code/symbol/name）。"""
+
     @classmethod
     def taskID(cls) -> str:
         return "INDEX_Download"
 
     def enqueue(self, code: str, symbol: str, name: str, priority: int = 0) -> str:
+        """手动入队一个指数下载任务，返回 task_id。"""
         return self._enqueue(
             self.taskID(),
             f"下载指数 {code} 日线",
@@ -262,6 +292,7 @@ class IndexDownloadTask(_IndexTask):
         )
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:
+        """下载指数全量日线并写库；缺 code/symbol 或下载失败返回 False。"""
         params = self._read_params(params_str)
         if not params.get("code") or not params.get("symbol"):
             logger.error("指数任务缺少代码或下载符号: %s", params)
@@ -275,11 +306,17 @@ class IndexDownloadTask(_IndexTask):
 
 
 class IndexUpdateTask(_IndexTask):
+    """增量更新全部指数：生成阶段扫描目录与库内最新日期，逐个入队。"""
+
     @classmethod
     def taskID(cls) -> str:
         return "INDEX_Update"
 
     def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
+        """扫描指数目录与库内最新日期，为有增量区间的指数入队，返回各计数。
+
+        dry_run=True 只统计不入队。
+        """
         from global_config.utils import is_all_holiday
 
         catalog = fetch_index_catalog()
@@ -326,6 +363,7 @@ class IndexUpdateTask(_IndexTask):
         }
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:
+        """下载指数增量日线并写库；缺 code/symbol 或下载失败返回 False。"""
         params = self._read_params(params_str)
         if not params.get("code") or not params.get("symbol"):
             logger.error("指数任务缺少代码或下载符号: %s", params)

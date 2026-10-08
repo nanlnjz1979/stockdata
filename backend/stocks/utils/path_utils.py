@@ -99,7 +99,8 @@ def get_backup_dir() -> str:
     获取数据库备份目录
     
     Returns:
-        备份目录的完整路径
+        备份目录的完整路径；优先取 settings.DB_BACKUP_DIR，未配置时回退到
+        <BASE_DIR>/data/backups
     """
     default_dir = join_path(settings.BASE_DIR, 'data', 'backups')
     return getattr(settings, 'DB_BACKUP_DIR', default_dir)

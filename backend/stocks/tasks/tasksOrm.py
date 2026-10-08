@@ -1,3 +1,8 @@
+"""任务表（MongoDB tasks 集合）的 ORM 适配器。
+
+QtasksOrm 是线程安全单例，供 BaseTask 与队列消费端使用；任务状态取值见
+TASK_STATUSES。任务以 _id=task_id 存储，task_params 为 JSON 字符串。
+"""
 from typing import Optional, List, Dict, Any, Tuple
 import threading
 import logging
@@ -222,6 +227,7 @@ class QtasksOrm:
 
     # 查询/列表
     def _build_task_query(self, status: Optional[str] = None, task_type: Optional[str] = None, task_params: Optional[str] = None, param_contains: Optional[str] = None) -> Dict[str, Any]:
+        """组装查询条件；param_contains 做子串匹配，用 re.escape 转义以防正则注入。"""
         query: Dict[str, Any] = {}
         if status:
             query['status'] = status
@@ -234,6 +240,7 @@ class QtasksOrm:
         return query
 
     def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """按 task_id 查询单条任务（不含 _id），不存在返回 None。"""
         with self._lock:
             if not hasattr(self, '_conn') or not self._conn:
                 # 连接已关闭，重新初始化
@@ -247,6 +254,7 @@ class QtasksOrm:
             return task if task else None
 
     def list_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None, task_params: Optional[str] = None, limit: int = 10000, offset: int = 0, param_contains: Optional[str] = None, sort_order: Optional[List[Tuple[str, int]]] = None) -> List[Dict[str, Any]]:
+        """按条件分页列出任务；默认按优先级降序、开始时间降序。limit=0 表示不限量。"""
         
         if not hasattr(self, '_conn') or not self._conn:
             # 连接不存在或已关闭，重新初始化
@@ -413,6 +421,7 @@ class QtasksOrm:
 
     # 便捷创建/更新/删除
     def create_task(self, task_type: str, task_desc: str = "", task_params: str = "{}", priority: int = 0, status: str = "待处理", task_id: Optional[str] = None) -> str:
+        """便捷创建：自动生成 task_id 并插入，返回 task_id。"""
         import uuid
         tid = uuid.uuid4().hex
         self.insert_task(tid, task_type, task_desc, task_params, priority, status)

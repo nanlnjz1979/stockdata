@@ -1,3 +1,10 @@
+"""交易日历同步接口（查询状态 / 触发同步）。
+
+路由：``GET|POST /api/stocks/trading-calendar``。同步任务由 scheduler_light
+调度、记录落在 ``stocks.models.TaskRun``；本视图只读取快照状态与最近任务，
+不直接执行同步逻辑。
+"""
+
 import logging
 
 from rest_framework import status
@@ -14,11 +21,20 @@ from stocks.trading_calendar import (
 )
 
 logger = logging.getLogger(__name__)
+# 同步任务的函数路径与展示名；TaskRun.func 以此筛选本任务的历次记录
 SYNC_FUNCTION = "stocks.tasks.trading_calendar.sync_trading_calendar_job"
 SYNC_TASK_NAME = "手动同步交易日历"
 
 
 class TradingCalendarView(APIView):
+    """交易日历快照状态 + 最近一次同步任务。
+
+    GET  /api/stocks/trading-calendar   读取快照与最近任务（可选 ?task_id=）
+    POST /api/stocks/trading-calendar   触发一次同步；已有排队/运行中的任务则直接返回
+
+    快照读取失败不抛错，改由 ``calendar_error`` 字段回传，供前端提示。
+    """
+
     def get(self, request):
         calendar = None
         calendar_error = None

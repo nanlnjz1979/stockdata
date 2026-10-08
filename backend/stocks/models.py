@@ -33,13 +33,13 @@ class TaskRun(models.Model):
     """
 
     name = models.CharField(max_length=200, blank=True)
-    func = models.CharField(max_length=255, db_index=True)
-    args = models.TextField(blank=True)
-    kwargs = models.TextField(blank=True)
-    started = models.DateTimeField(null=True, blank=True)
-    stopped = models.DateTimeField(null=True, blank=True)
-    success = models.BooleanField(null=True, blank=True)
-    result = models.TextField(blank=True)
+    func = models.CharField(max_length=255, db_index=True)   # 可调用对象的点分路径
+    args = models.TextField(blank=True)                      # JSON 数组文本
+    kwargs = models.TextField(blank=True)                    # JSON 对象文本
+    started = models.DateTimeField(null=True, blank=True)    # 开始时间；为空表示尚未开始
+    stopped = models.DateTimeField(null=True, blank=True)    # 结束时间；与 started 共同推导 status
+    success = models.BooleanField(null=True, blank=True)     # 仅在 stopped 非空时有意义
+    result = models.TextField(blank=True)                    # 结果或异常摘要，写入时截断
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -68,10 +68,10 @@ class ScheduledJob(models.Model):
     next_run 由调度器在每次执行后重算并写回，便于前端展示与排查。
     """
 
-    name = models.CharField(max_length=200, unique=True)
-    func = models.CharField(max_length=255)
-    args = models.TextField(blank=True)
-    schedule_type = models.CharField(max_length=20, default='daily')
+    name = models.CharField(max_length=200, unique=True)     # 唯一；同名注册即更新
+    func = models.CharField(max_length=255)                  # 可调用对象的点分路径
+    args = models.TextField(blank=True)                      # JSON 数组文本
+    schedule_type = models.CharField(max_length=20, default='daily')  # daily / hourly / minutes
     next_run = models.DateTimeField(null=True, blank=True)
     last_run = models.DateTimeField(null=True, blank=True)
     repeats = models.IntegerField(default=-1)          # -1 表示无限重复
@@ -108,7 +108,7 @@ class IntegrityRun(models.Model):
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, default=STATUS_QUEUED)
-    trigger = models.CharField(max_length=20, default=TRIGGER_MANUAL)
+    trigger = models.CharField(max_length=20, default=TRIGGER_MANUAL)  # manual / schedule
     total = models.IntegerField(default=0)
     checked = models.IntegerField(default=0)
     passed = models.IntegerField(default=0)
@@ -150,7 +150,7 @@ class IntegrityFinding(models.Model):
     status = models.CharField(max_length=20)          # complete / partial / missing
     severity = models.CharField(max_length=16, default=SEVERITY_WARNING)
     total_records = models.IntegerField(default=0)
-    last_date = models.CharField(max_length=32, blank=True)
+    last_date = models.CharField(max_length=32, blank=True)   # 该股票最新数据日期（'YYYY-MM-DD'）
     issues = models.TextField(blank=True)             # JSON 文本
 
     class Meta:

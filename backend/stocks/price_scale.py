@@ -1,8 +1,14 @@
-"""Decide whether a downloaded daily bar is still on the unadjusted price scale."""
+"""Decide whether a downloaded daily bar is still on the unadjusted price scale.
+
+判断新下载的日线是否仍落在未复权（历史存储）的价格尺度上：若相邻收盘价出现
+>=AMPLIFY_LIMIT 倍的跳变，说明该批数据被复权/换了尺度，不能直接落库。
+"""
 
 from datetime import date, datetime
 
 
+# 相邻收盘价之比超过该倍数（或低于其倒数）即判为「尺度跳变」。
+# 取 3.0：正常日涨跌幅远小于此，而前/后复权因子错位通常造成数倍差异。
 AMPLIFY_LIMIT = 3.0
 
 
@@ -16,7 +22,10 @@ def _as_date(value):
 
 
 def frame_first_close(frame):
-    """Return the earliest close, accepting either AkShare column layout."""
+    """Return the earliest close, accepting either AkShare column layout.
+
+    兼容「date/close」与「日期/收盘」两套列名；无有效收盘价（非正/NaN/缺失）时返回 None。
+    """
     if frame is None or getattr(frame, "empty", True):
         return None
     date_column = "date" if "date" in frame.columns else "日期" if "日期" in frame.columns else None
@@ -35,7 +44,10 @@ def frame_first_close(frame):
 
 
 def is_amplified(close, previous_close, limit=AMPLIFY_LIMIT):
-    """A 3x jump or drop means this bar is not on the same scale as the stored history."""
+    """A 3x jump or drop means this bar is not on the same scale as the stored history.
+
+    判据为比值 > limit 或 < 1/limit；任一价格为非正或无法解析时返回 False。
+    """
     if previous_close is None or close is None:
         return False
     try:
@@ -54,6 +66,9 @@ def select_unadjusted_frame(primary, alternate, previous_close, limit=AMPLIFY_LI
 
     When the first source is amplified, the other source is used if it matches.
     Both amplified, or no usable alternate, means the batch must not be stored.
+
+    返回可用的 DataFrame；两个来源都被判为跳变（或备用不可用）时返回 None，
+    表示该批数据不得落库。
     """
     if primary is None or getattr(primary, "empty", True):
         return None
@@ -69,6 +84,9 @@ def repair_ranges(points, limit=AMPLIFY_LIMIT):
 
     ``points`` is ``(code, date, close)`` sorted by code and date. The repaired
     span starts on the jump and ends on the last amplified day, before the drop.
+
+    按 code 分组扫描：出现 >=limit 倍上跳即开启区间，回落到 <1/limit 时收尾；
+    未回落的区间延伸到该股票最后一天。返回 [start, end] 闭区间列表。
     """
     ranges = []
     current_code = None
@@ -106,6 +124,8 @@ def repair_ranges_from_breaks(breaks, limit=AMPLIFY_LIMIT):
     A jump down ends the range on ``previous_day``. A jump that never comes
     back is returned with ``end=None`` so the caller can extend it to the
     stock's latest stored date.
+
+    end=None 表示该区间尚未回落，调用方应延伸到该股票最新入库日期。
     """
     ranges = []
     current_code = None

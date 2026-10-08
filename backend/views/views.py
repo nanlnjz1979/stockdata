@@ -1,3 +1,9 @@
+"""股票数据更新相关视图（状态、全量/增量任务生成、队列控制、数据状态）。
+
+路由均挂在 ``/api/`` 下，见 stocks/urls.py。全量任务生成在后台线程内只
+「生成任务入队」，真正的下载/写库由队列消费者执行。
+"""
+
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -10,7 +16,7 @@ import logging
 # 保留会让人误以为有可用的股票基础数据接口。
 
 
-# 占位：按时间范围查询历史K线（后续接入TimescaleDB）
+# 按时间范围查询历史K线（数据在 ClickHouse）
 
 
 import threading
@@ -21,6 +27,7 @@ logger = logging.getLogger(__name__)
 # 导入队列更新相关功能
 from stocks.tasks.QueueUpdateTask import get_queue_ctrl, get_queue_performance, reconcile_queue_state, request_queue_stop
 
+# 全量任务生成线程的进程内状态；worker 线程会并发读写，无锁保护
 _update_ctrl = {
     'thread': None,
     'stop_event': threading.Event(),
@@ -37,6 +44,10 @@ _update_ctrl = {
 }
 
 def _start_full_update_thread():
+    """启动「生成全量更新任务」后台线程。
+
+    只入队任务、不下载；已有同类任务待处理/处理中时直接返回，避免重复生成。
+    """
     if _update_ctrl['thread'] and _update_ctrl['state']['running']:
         return {
             'started': False,
@@ -165,6 +176,10 @@ def _start_full_update_thread():
 # 从QueueUpdateTask导入队列更新视图
 
 class UpdateStatusView(APIView):
+    """GET /api/stocks/update/status —— 汇总更新状态。
+
+    返回连接池状态、全量生成线程状态、队列控制器状态与待处理/处理中计数。
+    """
     
     def get(self, request):
         
@@ -244,8 +259,12 @@ class UpdateStatusView(APIView):
         })
 
 class UpdateFullView(APIView):
+    """POST /api/stocks/update/full —— 生成全量日线更新任务。
+
+    请求体可选 ``dry_run=true`` 只预览将入队的股票数量，不启动线程。
+    """
     def post(self, request):
-        """触发全量更新：可暂停/继续/停止。若QuestDB连接失败，返回错误。
+        """触发全量更新任务生成：可暂停/继续/停止（暂停/继续/停止见队列接口）。
 
         传 dry_run=true 时只预览将入队的股票数量，不启动后台线程。
         """
@@ -317,6 +336,10 @@ class UpdateFullView(APIView):
 
 
 class IncrementalTaskGenerateView(APIView):
+    """POST /api/stocks/update/incremental/generate —— 生成股票增量更新任务。
+
+    只入队不下载；``dry_run=true`` 只预览将生成/跳过的数量。
+    """
     def post(self, request):
         """生成增量更新任务：只入队，不直接下载。
 
@@ -374,6 +397,10 @@ class IncrementalTaskGenerateView(APIView):
 
 
 class IndexFullGenerateView(APIView):
+    """POST /api/stocks/update/index/full —— 生成指数全量日线任务。
+
+    ``dry_run=true`` 只返回将入队的指数数量。
+    """
     def post(self, request):
         """生成指数全量任务：只入队，由队列写入 index_daily。
 
@@ -427,6 +454,10 @@ class IndexFullGenerateView(APIView):
 
 
 class IndexIncrementalGenerateView(APIView):
+    """POST /api/stocks/update/index/incremental —— 生成指数增量任务。
+
+    只入队，由队列把新日期写入 index_daily；``dry_run=true`` 只预览。
+    """
     def post(self, request):
         """生成指数增量任务：只入队，由队列把新日期写入 index_daily。
 
@@ -474,6 +505,7 @@ class IndexIncrementalGenerateView(APIView):
 
 
 class QueueUpdatePauseView(APIView):
+    """POST /api/stocks/update/queue/pause —— 暂停队列消费。"""
     def post(self, request):
         queue_ctrl = get_queue_ctrl()
         if queue_ctrl['state']['running'] and not queue_ctrl['state']['paused']:
@@ -481,6 +513,7 @@ class QueueUpdatePauseView(APIView):
         return Response({'running': queue_ctrl['state']['running'], 'paused': queue_ctrl['state']['paused']})
 
 class QueueUpdateResumeView(APIView):
+    """POST /api/stocks/update/queue/resume —— 恢复队列消费。"""
     def post(self, request):
         queue_ctrl = get_queue_ctrl()
         if queue_ctrl['state']['running'] and queue_ctrl['state']['paused']:
@@ -488,6 +521,7 @@ class QueueUpdateResumeView(APIView):
         return Response({'running': queue_ctrl['state']['running'], 'paused': queue_ctrl['state']['paused']})
 
 class QueueUpdateStopView(APIView):
+    """POST /api/stocks/update/queue/stop —— 停止队列并回传待处理/处理中计数。"""
     def post(self, request):
         result = request_queue_stop()
         queue_ctrl = get_queue_ctrl()['state']
@@ -515,6 +549,7 @@ class QueueUpdateStopView(APIView):
 # QuotePlaceholderView已移除，实时行情功能已取消
 
 class DataStatusView(APIView):
+    """GET /api/stocks/status —— 精简的数据与连接池状态。"""
     def get(self, request):
         from db.db_pool import get_pool_stats
         from global_config.stock_info import StockInfo

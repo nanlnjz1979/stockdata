@@ -10,13 +10,20 @@ from datetime import date, datetime
 from global_config.utils import make_symbol
 
 
+# 指数成分股不可变快照表：只追加，不更新/删除；同一批内容以 batch_id 归组。
 TABLE = "default.stock_index_constituent_snapshots"
+# 各指数成分股的预期数量，用于拒绝残缺快照（数据源偶发只返回部分成分）
 EXPECTED_INDEX_COMPONENTS = {"000300": 300, "000016": 50, "000905": 500, "000852": 1000}
 SUPPORTED_INDEX_CODES = frozenset(EXPECTED_INDEX_COMPONENTS)
 
 
 def build_snapshot_rows(index_code, index_name, constituents, *, snapshot_date=None, captured_at=None, expected_count=None):
-    """Validate a complete constituent response and give the batch a stable identity."""
+    """Validate a complete constituent response and give the batch a stable identity.
+
+    校验：指数代码须为受支持的 6 位数字、成分股代码合法且不重复、数量须与预期
+    一致，任一不满足即抛 ValueError（残缺快照拒绝落库）。
+    batch_id 取规范化成员列表的 sha256 前段：内容相同则 batch_id 相同，便于幂等归组。
+    """
     if not isinstance(index_code, str) or not re.fullmatch(r"\d{6}", index_code):
         raise ValueError("index code must contain six digits")
     expected_count = expected_count or EXPECTED_INDEX_COMPONENTS.get(index_code)
@@ -59,6 +66,7 @@ def build_snapshot_rows(index_code, index_name, constituents, *, snapshot_date=N
 
 
 def insert_snapshot(conn, rows):
+    """追加写入快照行，返回写入行数（空输入不写库）。表只追加，不做去重。"""
     if not rows:
         return 0
     conn.execute(
@@ -69,4 +77,5 @@ def insert_snapshot(conn, rows):
 
 
 def select_snapshot_indices(indices):
+    """从指数列表中筛出受支持的指数（其余不生成快照）。"""
     return [item for item in indices if item.get("code") in SUPPORTED_INDEX_CODES]

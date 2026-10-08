@@ -1,3 +1,7 @@
+"""全局配置相关的通用工具函数。
+
+包含日期/股票代码归一化、交易日判断与行情 CSV 落盘等无状态辅助函数。
+"""
 import logging
 from datetime import datetime, date, timedelta
 from typing import Optional, Any, Union
@@ -10,6 +14,8 @@ logger = logging.getLogger(__name__)
 def norm_date(d: any) -> Optional[str]:
     """
     归一化日期格式
+
+    注意：仅做字符串层面的去横线处理，并不校验合法性，非法输入会原样返回。
     
     Args:
         d: 日期对象、字符串或其他可转换为日期的对象
@@ -84,6 +90,8 @@ def make_symbol(c: str, m: str = '') -> str:
         # 根据股票代码前缀自动推断市场
         code = str(c).strip()
         if len(code) == 6:
+            # 6 位代码按前缀推断：60x/688 沪市（含科创板）、110/113 沪市可转债、
+            # 00x/30x 深市、127/128 深市可转债、83x/87x/920 北交所
             if code.startswith(('600', '601', '603', '605', '688', '110', '113')):
                 return 'sh' + code
             elif code.startswith(('000', '001', '002', '003', '004', '300', '301','302', '127', '128')):
@@ -178,7 +186,7 @@ def save_to_csv(code, df, file_name:str=None):
     Args:
         code: 股票代码
         df: 包含股票数据的DataFrame
-        adj: 复权类型（已废弃，仅用于兼容旧代码）
+        file_name: 目标目录路径；为 None 时默认落到 <本模块>/../data/daily
         
     Returns:
         保存的行数，如果失败返回0
@@ -258,6 +266,7 @@ def save_to_csv(code, df, file_name:str=None):
         
         # 保存到CSV文件，使用QUOTE_ALL确保所有字段都用双引号包围
         # float_format=None让pandas自动选择合适的数值格式，可能包括科学计数法
+        # encoding=utf-8-sig 带 BOM，便于 Excel 直接正确识别中文列名
         df.to_csv(csv_file, index=False, encoding='utf-8-sig', quoting=csv.QUOTE_ALL, float_format=None)
         
         return len(df)

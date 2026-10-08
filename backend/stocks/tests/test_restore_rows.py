@@ -1,8 +1,8 @@
 """恢复用行规范化测试（views/restore_rows.py）。
 
-这些函数把 CSV/akshare 的原始字段转成 ClickHouse 导入所需的形态。注意它们的
-返回值多为**字符串**（由 ClickHouse HTTP 接口负责类型转换），函数本身只做
-「映射 + 校验 + 脏值回填」。转换或校验出错会静默写入脏数据，故边界值重点覆盖。
+这些函数把 CSV 的原始字段转成 ClickHouse 导入所需的形态。注意它们的返回值多为
+**字符串**（由 ClickHouse HTTP 接口负责类型转换），函数本身只做「映射 + 校验 +
+脏值回填」。转换或校验出错会静默写入脏数据，故边界值重点覆盖。
 """
 
 import csv
@@ -13,13 +13,9 @@ import tempfile
 from django.test import SimpleTestCase
 
 from views.restore_rows import (
-    _coerce_sw_index_epoch_datetime_string,
     _get_restore_schema,
     _is_stock_restore_file,
     _normalize_daily_row,
-    _normalize_float_string,
-    _normalize_int_string,
-    _normalize_sw_index_row,
     _rewrite_csv_with_header,
     _should_include_restore_csv,
 )
@@ -41,6 +37,21 @@ class RestoreSchemaTests(SimpleTestCase):
         self.assertEqual(columns, "(code, date, hfq, qfq)")
         self.assertEqual(date_col, "date")
 
+    def test_sw_index_schema_matches_new_14_column_table(self):
+        # sw_index 已重建为 14 列（akshare 源）；导入列不含带默认值的 _version，
+        # 故 schema 为 13 列，与采集器 INSERT_COLUMNS 一致。
+        columns, date_col = _get_restore_schema("sw_index")
+        self.assertEqual(date_col, "date")
+        for name in ("IndustryCode", "indexClose", "dividendYield", "turnoverRate"):
+            self.assertIn(name, columns)
+        # 旧 44 列字段不应再出现
+        self.assertNotIn("lyrPe", columns)
+        self.assertNotIn("middlePb", columns)
+        self.assertNotIn("amountCongestion", columns)
+        # _version 由表默认值生成，不进入导入列
+        self.assertNotIn("_version", columns)
+        self.assertEqual(columns.count(",") + 1, 13)
+
     def test_stock_index_uses_code_as_date_column(self):
         # stock_index 没有日期列，按 code 分区
         _, date_col = _get_restore_schema("stock_index")
@@ -56,7 +67,7 @@ class StockFileFilterTests(SimpleTestCase):
         self.assertTrue(_is_stock_restore_file("600000.csv"))
 
     def test_si_suffix_is_stock_file(self):
-        # 申万指数代码带 .SI 后缀
+        # 申万指数历史归档代码带 .SI 后缀
         self.assertTrue(_is_stock_restore_file("801010.SI.csv"))
 
     def test_non_stock_files_rejected(self):
@@ -75,6 +86,13 @@ class StockFileFilterTests(SimpleTestCase):
             with self.subTest(table=table):
                 self.assertTrue(_should_include_restore_csv("600000.csv", table))
                 self.assertFalse(_should_include_restore_csv("junk.csv", table))
+
+    def test_sw_index_per_index_files_accepted(self):
+        # 申万按指数落盘：<6位代码>.csv
+        for name in ("801010.csv", "850111.csv", "801811.csv"):
+            with self.subTest(name=name):
+                self.assertTrue(_should_include_restore_csv(name, "sw_index"))
+        self.assertFalse(_should_include_restore_csv("all.csv", "sw_index"))
 
     def test_stock_index_accepts_any_csv(self):
         # stock_index 的文件名不是 6 位代码，故不套用代码过滤
@@ -131,106 +149,6 @@ class DailyRowTests(SimpleTestCase):
         self.assertIn("600001.csv", str(ctx.exception))
 
 
-class FloatStringTests(SimpleTestCase):
-    def _call(self, value, default="0"):
-        return _normalize_float_string(value, "f", "x.csv", {}, default=default)
-
-    def test_valid_value_passes_through_as_string(self):
-        self.assertEqual(self._call("1.25"), "1.25")
-
-    def test_scientific_notation_accepted(self):
-        self.assertEqual(self._call("1e9"), "1e9")
-
-    def test_negative_accepted(self):
-        self.assertEqual(self._call("-3.5"), "-3.5")
-
-    def test_blank_returns_default(self):
-        self.assertEqual(self._call(""), "0")
-
-    def test_none_returns_default(self):
-        self.assertEqual(self._call(None), "0")
-
-    def test_invalid_returns_default(self):
-        self.assertEqual(self._call("abc"), "0")
-
-    def test_custom_default_used(self):
-        self.assertEqual(self._call("abc", default="-1"), "-1")
-
-
-class IntStringTests(SimpleTestCase):
-    def _call(self, value, default="0"):
-        return _normalize_int_string(value, "f", "x.csv", {}, default=default)
-
-    def test_valid_integer_passes_through(self):
-        self.assertEqual(self._call("1000"), "1000")
-
-    def test_large_volume_accepted(self):
-        self.assertEqual(self._call("17127737300"), "17127737300")
-
-    def test_float_string_rejected(self):
-        # 整数字段收到 "1000.9" 视为脏值，回填默认值
-        self.assertEqual(self._call("1000.9"), "0")
-
-    def test_blank_returns_default(self):
-        self.assertEqual(self._call(""), "0")
-
-    def test_invalid_returns_default(self):
-        self.assertEqual(self._call("xyz"), "0")
-
-
-class EpochDatetimeTests(SimpleTestCase):
-    def test_iso_string_in_totalmv_is_converted_to_epoch(self):
-        # 历史脏数据：totalMv 被误写成 ISO 时间字符串
-        out = _coerce_sw_index_epoch_datetime_string(
-            "2026-01-02T00:00:00Z", "totalMv", "x.csv", {}
-        )
-        self.assertTrue(out.isdigit())
-        self.assertNotIn("T", out)
-
-    def test_other_fields_are_untouched(self):
-        value = "2026-01-02T00:00:00Z"
-        self.assertEqual(
-            _coerce_sw_index_epoch_datetime_string(value, "lyrPe", "x.csv", {}), value
-        )
-
-    def test_non_iso_value_passes_through(self):
-        self.assertEqual(
-            _coerce_sw_index_epoch_datetime_string("123.45", "totalMv", "x.csv", {}), "123.45"
-        )
-
-    def test_blank_passes_through(self):
-        self.assertEqual(
-            _coerce_sw_index_epoch_datetime_string("", "totalMv", "x.csv", {}), ""
-        )
-
-    def test_malformed_iso_passes_through(self):
-        value = "not-a-dateZ"
-        self.assertEqual(
-            _coerce_sw_index_epoch_datetime_string(value, "totalMv", "x.csv", {}), value
-        )
-
-
-class SwIndexRowTests(SimpleTestCase):
-    def test_maps_and_validates(self):
-        out = _normalize_sw_index_row(
-            {"IndustryCode": "801010", "date": "2026-01-02", "lyrPe": "12.5"}, "x.csv"
-        )
-        self.assertEqual(out["IndustryCode"], "801010")
-        self.assertEqual(out["lyrPe"], "12.5")
-
-    def test_dirty_float_is_backfilled(self):
-        out = _normalize_sw_index_row(
-            {"IndustryCode": "801010", "date": "2026-01-02", "lyrPe": "garbage"}, "x.csv"
-        )
-        self.assertEqual(out["lyrPe"], "0")
-
-    def test_lowercase_industry_code_accepted(self):
-        out = _normalize_sw_index_row(
-            {"industryCode": "801010", "date": "2026-01-02"}, "x.csv"
-        )
-        self.assertEqual(out["IndustryCode"], "801010")
-
-
 class RewriteHeaderTests(SimpleTestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="rows-")
@@ -268,20 +186,10 @@ class RewriteHeaderTests(SimpleTestCase):
         self.assertEqual(open(path, encoding="utf-8").read(), before)
 
 
-class SwIndexLoadGuardTests(SimpleTestCase):
-    """sw_index 已从可装载表白名单移除。
+class SwIndexLoadableTests(SimpleTestCase):
+    """sw_index 于 2026-10-07 重新纳入可装载表（14 列、按指数落盘）。"""
 
-    该表 2026-10-06 重建为 14 列（akshare 源），旧 44 列 CSV 的导入路径会把新表
-    写脏，故从 LOADABLE_TABLES 摘除；申万指数改由 sw_akshare_update 定时更新。
-    """
-
-    def test_sw_index_not_loadable(self):
+    def test_sw_index_is_loadable(self):
         from views.restore_backup import LOADABLE_TABLES
 
-        self.assertNotIn("sw_index", LOADABLE_TABLES)
-
-    def test_start_load_pipeline_rejects_sw_index(self):
-        from views import restore_backup
-
-        with self.assertRaises(ValueError):
-            restore_backup.start_load_pipeline("data/daily", "data/daily_append", "sw_index")
+        self.assertIn("sw_index", LOADABLE_TABLES)

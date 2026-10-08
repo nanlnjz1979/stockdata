@@ -1,3 +1,13 @@
+"""调度配置（GlobalConfig）。
+
+调度配置的**真值源是 MongoDB 的 `schedule_configs` 集合**：`GlobalConfig()` 初始化时读入
+内存字典，缺省项用 `DEFAULT_SCHEDULE_CONFIGS` 补全后回写；`stocks/tasks/scheduler.py`
+据此注册定时任务。
+
+注意：顶部直接 `from db.mongodb_pool import ...`（而非 `from db import ...`）是为了避开
+global_config → db → global_config.file_config 的循环导入，不要改回去。
+"""
+
 from typing import Dict
 
 # 直接指向 db.mongodb_pool 子模块，不经 db 包的 __init__。

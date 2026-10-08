@@ -1,3 +1,9 @@
+"""机构交易龙虎榜跟踪任务。
+
+数据源 akshare（stock_lhb_jgzz_sina），按 5/10/30/60 天窗口抓取每日龙虎榜，
+按股票代码聚合买入/卖出额与次数、净额，写入 ClickHouse 表 inst_trading_tracker
+（不使用 SQLite）。金额单位以「万」计。
+"""
 import logging
 import json
 from typing import Any, Dict, List, Optional, Tuple
@@ -11,7 +17,7 @@ try:
 except Exception:
     ak = None
 
-# QuestDB 连接池
+# 行情库连接池（ClickHouse）
 
 
 logger = logging.getLogger(__name__)
@@ -67,6 +73,11 @@ def _aggregate_lhb(day: str) -> List[Tuple[str, str, float, float, float, float,
 
 
 def _insert_inst_trading(rows: List[Tuple[str, str, float, float, float, float, float]], day: int, conn=None) -> int:
+    """把聚合行批量写入 inst_trading_tracker，返回写入行数（失败为 0）。
+
+    day 为查询窗口（5/10/30/60），落到 query_type 列；ingest_date 取当前时间。
+    conn 由调用方传入时复用且不归还，否则内部从连接池取用后归还。
+    """
     if not rows:
         return 0
     conn_local = conn or get_conn()
@@ -127,7 +138,7 @@ class DTBInstTradingTrackerTask(BaseTask):
     机构交易龙虎榜跟踪任务：
     - 下载指定时间窗（query_type=5/10/30/60）的每日龙虎榜明细
     - 按代码聚合为：累积买入额/卖出额/净额（单位: 万）及买入/卖出次数
-    - 写入 QuestDB 表 inst_trading_tracker（不使用 sqlite）
+    - 写入 ClickHouse 表 inst_trading_tracker（不使用 sqlite）
 
     params:
       - codes: ["000001", "600000", ...]（或提供单个 'code'）
@@ -139,7 +150,12 @@ class DTBInstTradingTrackerTask(BaseTask):
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
 
     def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 2,conn=None) -> str:
-        #priority 默认优先级是1，要比股票数据下载的优先级小
+        """生成任务记录，忽略传入 params，改为把上次更新日期写入 task_params。
+
+        副作用：先查 inst_trading_tracker 的 max(ingest_date)，把 last_update_date
+        序列化进 task_params；run() 据此判断当天是否已跑过。
+        """
+        # 默认优先级 2；队列按 priority 降序取（值越大越先执行），下载默认 0、增量更新默认 1
         self.task_type = task_type
         self.task_desc = task_desc
         self.priority = priority
@@ -161,7 +177,7 @@ class DTBInstTradingTrackerTask(BaseTask):
         try:
             conn = get_conn()
             if not conn:
-                logger.warning("QuestDB 连接失败，无法获取最后更新日期")
+                logger.warning("ClickHouse 连接失败，无法获取最后更新日期")
                 return None
             # ClickHouse客户端直接使用execute方法，不需要cursor
             result = conn.execute("SELECT max(ingest_date) FROM inst_trading_tracker")
@@ -191,6 +207,7 @@ class DTBInstTradingTrackerTask(BaseTask):
         return "LHB_InstituteTrack"
 
     def run(self, conn=None) -> bool:
+        """执行抓取与入库；当日已更新过（last_update_date >= 今天）时直接返回 True。"""
         # 读取任务参数
         if conn is None:
             conn = get_conn()
@@ -223,7 +240,7 @@ class DTBInstTradingTrackerTask(BaseTask):
                     logger.info("未找到指定天数 %s 的龙虎榜数据", day)
                     continue
                 
-                # 写入 QuestDB
+                # 写入 ClickHouse
                 inserted = _insert_inst_trading(aggregated, int(day), conn=conn)
                 logger.info("成功写入 %s 条机构龙虎榜聚合记录 (day=%s)", inserted, day)
                 

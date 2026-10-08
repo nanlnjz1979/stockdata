@@ -1,3 +1,10 @@
+"""stocks 应用的路由表。
+
+路径同时服务前端页面与外部调用方（QWeSDK 数据接口、Helix 数据集登记）。
+注意若干 path 复用同一个 View，靠 HTTP 方法与路径参数区分行为
+（如 TaskListView、TaskItemView、DatasetVersion* 等）。
+"""
+
 from django.urls import path
 from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView
 from stocks.tasks.QueueUpdateTask import QueueUpdateStartView
@@ -103,7 +110,7 @@ urlpatterns = [
     path('stocks/sw/third_level_industry_codes', SWThirdLevelIndustryCodesAPI.as_view()),# 获取三级行业成分股
     path('stocks/sw/sync_industry_stocks', SWIndustryStocksSyncAPI.as_view()),# 同步申万三级股票分类
 
-    # 申万指数数据抓取（乐咕乐股，token+Cookie）
+    # 申万指数数据抓取（akshare）
     path('stocks/sw/index/update', SWIndexUpdateStartView.as_view()),
     path('stocks/sw/index/status', SWIndexUpdateStatusView.as_view()),
     path('stocks/sw/index/stop', SWIndexUpdateStopView.as_view()),

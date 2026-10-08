@@ -1,3 +1,9 @@
+"""全量下载股票日线数据任务。
+
+按股票代码逐只从 akshare 抓取指定日期区间的日线，写入 ClickHouse 表 stock_daily
+（仅不复权）。可经 FileConfig 切换为落 CSV；写库路径为每只股票起一个线程并发保存，
+结果通过带锁的 result_dict 汇总。
+"""
 import json
 import logging
 import threading
@@ -47,6 +53,7 @@ def _stored_float(value):
 
 
 def _stored_int(value):
+    """规整为整型；空值/非数/NaN 一律落 0（目标列为非空整型）。"""
     number = _int(value)
     if number is None:
         number = _num(value)
@@ -57,6 +64,11 @@ def _stored_int(value):
 
 
 def _insert_daily(code, df, conn=None):
+    """把单只股票的日线 DataFrame 规范化后批量写入 stock_daily，返回写入行数。
+
+    中文列名先映射为英文列；日期无法解析的行跳过；数值列统一走 _stored_* 兜底
+    （目标列非空）。conn 为 None 时内部自建连接并在结束时关闭，传入时复用不关闭。
+    """
     if df is None or getattr(df, 'empty', True):
         return 0
     conn_local = conn 
@@ -163,14 +175,14 @@ def _format_failed_codes(failed_codes: List[Any], limit: int = 5) -> str:
 class DownloadDailyTask(BaseTask):
     """
     下载所有股票日期的数据，一般是第一次运行时使用。
-    从 BaseTask 派生的任务：下载并写入股票日线数据到 QuestDB。
+    从 BaseTask 派生的任务：下载并写入股票日线数据到 ClickHouse（stock_daily）。
     params 支持：
       - code: 单个股票代码（字符串）
       - codes: 多个股票代码（列表）
       - market: 市场标识（可选，'SH'/'SZ'/'BJ'，默认空）
       - start_date: 开始日期（'YYYYMMDD'或'YYYY-MM-DD'）
       - end_date: 结束日期（'YYYYMMDD'或'YYYY-MM-DD'）
-    执行逻辑：为每个股票调用 ak.stock_zh_a_hist 并写入 QuestDB。
+    执行逻辑：为每个股票调用 ak.stock_zh_a_hist 并写入 ClickHouse。
     """
 
     def __init__(self, orm = None):
@@ -194,6 +206,10 @@ class DownloadDailyTask(BaseTask):
     def taskID(cls) -> str:
         return "Download_Full_Daily"
     def run(self, conn=None,params_str: str = None) -> bool:
+        """执行下载：解析参数取代码列表与日期区间，逐只抓取并按配置落库/落 CSV。
+
+        返回是否至少写入一行（全部失败或无数据返回 False）。
+        """
         started_at = time.perf_counter()
         # 检查依赖
         if params_str:

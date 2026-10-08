@@ -1,3 +1,14 @@
+/**
+ * 数据库备份/恢复页模块。
+ *
+ * 覆盖五个数据源（股票日线 / 复权因子 / 财务 / 指数成份 / 申万指数）的三种恢复
+ * 方式：逐文件(process)、整目录合并导入(process_all)、一键装载(合并追加目录→
+ * 打包 all.csv→导入 ClickHouse，runLoadPipeline)。另含「引导式流程桥接层」
+ * (RESTORE_BRIDGE)：把「选数据源→选方式」的界面选择翻译成对既有按钮的 click()，
+ * 恢复逻辑本身不动。末尾还包含指数日线页(initIndexDailyPage)。
+ *
+ * 依赖全局：qs、API_BASE、toast、fetchDryRun、window.showConfirmDialog。
+ */
 (function initDatabaseBackup() {
   console.log('初始化数据库备份恢复功能');
 
@@ -256,6 +267,7 @@
     });
   }
 
+  // 恢复目标表名：勾选「集群」时写入聚合表 stock_daily_all，否则写单机表 stock_daily。
   function getStockRestoreTableName() {
     const useClusterCheckbox = document.getElementById('useCluster');
     const useCluster = useClusterCheckbox ? useClusterCheckbox.checked : false;
@@ -545,6 +557,137 @@
           restoreBtn.disabled = false;
           restoreAllBtn.disabled = false;
           restoreStatus.textContent = '就绪';
+        }, 3000);
+      }
+    });
+  }
+
+  // 申万数据恢复：按指数落盘（sw_index_download/<code>.csv 完整 + sw_index_append/<code>.csv 增量）。
+  // 复用与股票相同的三条链路：合并后导入（runLoadPipeline）/ 整目录导入（process_all）/ 逐文件（process）。
+  const swFileName = qs('#swFileName');
+  const swRestoreStatus = qs('#swRestoreStatus');
+  const swRestoreBtn = qs('#swRestoreBtn');
+  const swRestoreAllBtn = qs('#swRestoreAllBtn');
+  const swPipelineBtn = qs('#swPipelineBtn');
+  const swRestoreProgressContainer = qs('#swRestoreProgressContainer');
+  const swRestoreProgressBar = qs('#swRestoreProgressBar');
+  const swRestoreProgressText = qs('#swRestoreProgressText');
+  const swPipelineProgressContainer = qs('#swPipelineProgressContainer');
+  const swPipelineProgressBar = qs('#swPipelineProgressBar');
+  const swPipelineProgressText = qs('#swPipelineProgressText');
+  const swPipelineStageText = qs('#swPipelineStageText');
+  const swPipelineLog = qs('#swPipelineLog');
+
+  function swDataDir() {
+    return (swFileName?.value.trim() || 'data/sw_index_download').replace(/[\\/]+$/, '');
+  }
+
+  if (swPipelineBtn) {
+    swPipelineBtn.addEventListener('click', () => {
+      runLoadPipeline({
+        mainPath: swDataDir(),
+        appendPath: 'data/sw_index_append',
+        tableName: 'sw_index',
+        button: swPipelineBtn,
+        statusEl: swRestoreStatus,
+        progressContainer: swPipelineProgressContainer,
+        progressBar: swPipelineProgressBar,
+        progressText: swPipelineProgressText,
+        stageText: swPipelineStageText,
+        logEl: swPipelineLog,
+        logSource: '申万',
+      });
+    });
+  }
+
+  if (swRestoreAllBtn) {
+    swRestoreAllBtn.addEventListener('click', () => {
+      runRestoreAllTask({
+        path: swDataDir(),
+        tableName: 'sw_index',
+        dataType: '申万',
+        statusElement: swRestoreStatus,
+        progressContainer: swRestoreProgressContainer,
+        progressBar: swRestoreProgressBar,
+        progressText: swRestoreProgressText,
+        buttons: [swRestoreBtn, swRestoreAllBtn, swPipelineBtn],
+        initialMessage: '正在合并目录下的申万指数 CSV 为 all.csv ...',
+        showMergedFile: true,
+      });
+    });
+  }
+
+  if (swRestoreBtn) {
+    swRestoreBtn.addEventListener('click', async () => {
+      const path = swDataDir();
+      try {
+        swRestoreBtn.disabled = true;
+        swRestoreStatus.textContent = '正在执行恢复...';
+        addLogEntry('', `开始恢复申万数据，路径: ${path}`, 'info', null, null, '申万');
+        addLogEntry('', '正在查询路径下的指数文件...', 'info', null, null, '申万');
+
+        const response = await fetch(`${API_BASE}/api/restore/get_stock_files/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        });
+        if (!response.ok) {
+          throw new Error(`API请求失败: ${response.status}`);
+        }
+        const data = await response.json();
+
+        if (data.success && data.stock_codes && data.stock_codes.length > 0) {
+          addLogEntry('', `成功获取 ${data.stock_codes.length} 个指数代码`, 'info', null, null, '申万');
+          displayStockList(data.stock_codes);
+          swRestoreProgressContainer.style.display = 'block';
+
+          const total = data.stock_codes.length;
+          let successCount = 0;
+          let failCount = 0;
+          for (let i = 0; i < total; i++) {
+            const code = data.stock_codes[i];
+            const logEntry = addLogEntry(code, '开始恢复数据...', 'info', null, null, '申万');
+            try {
+              const res = await fetch(`${API_BASE}/api/restore/process/`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code, path, table_name: 'sw_index' }),
+              });
+              if (res.ok) {
+                const result = await res.json();
+                updateLogEntry(logEntry, result.message || '恢复成功', 'success');
+                successCount++;
+              } else {
+                updateLogEntry(logEntry, `恢复可能有问题，状态码: ${res.status}`, 'warning');
+                failCount++;
+              }
+            } catch (err) {
+              updateLogEntry(logEntry, `恢复失败: ${err.message}`, 'error');
+              failCount++;
+            }
+            const progress = Math.round(((i + 1) / total) * 100);
+            swRestoreProgressBar.style.width = `${progress}%`;
+            swRestoreProgressText.textContent = `${progress}% (${i + 1}/${total})`;
+          }
+
+          swRestoreStatus.textContent = '恢复完成！';
+          const summary = `所有指数处理完成。成功: ${successCount}, 失败: ${failCount}, 总数: ${total}`;
+          addLogEntry('', summary, failCount > 0 ? 'warning' : 'success', null, null, '申万');
+          setTimeout(() => { swRestoreProgressContainer.style.display = 'none'; }, 1000);
+          toast(summary);
+        } else {
+          addLogEntry('', '未找到指数文件或路径不存在', 'warning', null, null, '申万');
+          swRestoreStatus.textContent = '恢复完成';
+        }
+      } catch (error) {
+        console.error('申万数据恢复失败:', error);
+        swRestoreStatus.textContent = '恢复失败！';
+        addLogEntry('', `恢复过程中发生错误: ${error.message}`, 'error', null, null, '申万');
+        toast(`申万数据恢复失败: ${error.message}`);
+      } finally {
+        setTimeout(() => {
+          swRestoreBtn.disabled = false;
+          swRestoreStatus.textContent = '就绪';
         }, 3000);
       }
     });
@@ -1056,29 +1199,6 @@
     });
   }
 
-  // 模拟恢复过程的函数
-  async function simulateRestoreProcess(fileName) {
-    // 模拟不同阶段的恢复过程
-    const steps = [
-      `开始验证备份文件: ${fileName}`,
-      '连接到数据库...',
-      '备份文件验证通过',
-      '准备恢复环境...',
-      '开始数据恢复...',
-      '正在恢复表结构...',
-      '正在恢复数据...',
-      '正在重建索引...',
-      '恢复完成，正在验证数据一致性...',
-      '数据一致性验证通过'
-    ];
-    
-    for (let i = 0; i < steps.length; i++) {
-      restoreLog.innerHTML += steps[i] + '<br>';
-      // 模拟每一步的延迟
-      await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 800));
-    }
-  }
-  
   // 侧栏切换到数据库备份恢复分组时（无额外初始化动作，保留日志便于排查）
   const dbTab = document.querySelector('.sidebar .tab[data-target="backup"]');
   if (dbTab) {
@@ -1112,6 +1232,11 @@
       run: '#indexComponentsRestoreRun',
       modeInput: 'input[name="indexComponentsMode"]',
       actions: { all: '#indexComponentsRestoreAllBtn', perFile: '#indexComponentsRestoreBtn' },
+    },
+    swIndex: {
+      run: '#swRestoreRun',
+      modeInput: 'input[name="swIndexMode"]',
+      actions: { pipeline: '#swPipelineBtn', all: '#swRestoreAllBtn', perFile: '#swRestoreBtn' },
     },
   };
 

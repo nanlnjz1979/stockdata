@@ -83,6 +83,7 @@ def _load_calendar_dates():
 
 
 def _latest_open_day(calendar: Optional[Dict]) -> Optional[date]:
+    """取已发布日历里最近的一个开市日；日历缺失或无开市日返回 None。"""
     if not calendar:
         return None
     open_days = [day for day, is_open in calendar.items() if is_open]
@@ -102,6 +103,7 @@ DATASET_NAME = '数据集一致性'
 
 
 def _max_date(conn, table: str) -> Optional[date]:
+    """取某表 date 列的最大值并规整为 date；table 来自固定常量，非用户输入。"""
     rows = conn.execute(f"SELECT max(date) FROM {table}")
     if not rows or rows[0][0] is None:
         return None

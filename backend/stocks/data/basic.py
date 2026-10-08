@@ -1,3 +1,9 @@
+"""股票基础数据接口（SH/SZ/BJ），供前端与 QWeSDK 读取。
+
+数据来自 global_config.stock_info.StockInfo（非本应用的 ORM 表）。
+StockInfo 返回 error 字典时转为 500，否则原样返回 JSON 数组。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status

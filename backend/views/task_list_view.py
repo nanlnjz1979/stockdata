@@ -1,3 +1,9 @@
+"""下载任务队列的列表 / 重试 / 删除接口（数据源为 SQLite 任务表）。
+
+路由：``/api/stocks/tasks``、``/api/stocks/tasks/list``、``/api/stocks/tasks/retry``
+及 ``/api/stocks/tasks/<task_id>``。删除为不可恢复操作，详见各方法 docstring。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status

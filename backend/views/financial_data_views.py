@@ -1,3 +1,9 @@
+"""金融（财务）数据更新接口（抓取 -> CSV -> 可选自动装载）。
+
+路由：``/api/stocks/update/financial_data/{start,status,pause,resume}``。
+支持 incremental（跳过已下载）/refresh（全量重下）两种模式。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -10,7 +16,7 @@ from global_config.data_fetch import AkshareFetcher
 
 logger = logging.getLogger(__name__)
 
-# 定义全局状态变量，用于跟踪金融数据更新状态
+# 进程内共享的更新进度；多线程并发读写，未加锁
 financial_update_status = {
     "running": False,
     "paused": False,
@@ -172,9 +178,6 @@ class FinancialDataUpdateView(APIView):
                 for code in stock_codes:
                     future = executor.submit(process_stock, code)
                     future_to_code[future] = code
-                    # 中间间隔1秒钟
-                    #import time
-                    #time.sleep(1)
                 
                 # 获取结果
                 for future in concurrent.futures.as_completed(future_to_code):

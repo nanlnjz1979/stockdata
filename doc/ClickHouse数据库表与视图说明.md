@@ -44,7 +44,7 @@ flowchart LR
 |---|---|---:|---:|---|---|---|
 | `stock_daily` | ReplacingMergeTree | 18,413,186 | 536.60 MiB | `toYYYYMM(date)` / `(code,date)` | `date + 40 年` | 股票日线原始行情 |
 | `stock_fin` | ReplacingMergeTree | 498,326 | 266.99 MiB | `toYYYYMM(date)` / `(code,date)` | `date + 40 年` | 股票财务指标原始快照 |
-| `sw_index` | ReplacingMergeTree | 373,854 | 56.29 MiB | `toYYYYMM(date)` / `(IndustryCode,date)` | `date + 40 年` | 申万行业指数及估值指标 |
+| `sw_index` | ReplacingMergeTree | 待复核 | 待复核 | `toYYYYMM(date)` / `(IndustryCode,date)` | `date + 40 年` | 申万指数日频（2026-10-06 重建为 14 列，akshare 源） |
 | `stock_index` | ReplacingMergeTree | 251,772 | 5.28 MiB | `index_name` / `(code,index_code)` | 无 TTL | 股票与指数成分关系 |
 | `fq_factor` | ReplacingMergeTree | 58,908 | 5.29 MiB | `code` / `(code,date)` | `date + 50 年` | 前复权、后复权因子 |
 | `sw_industry_data` | MergeTree | 9,960 | 149.09 KiB | `toYYYYMM(timestamp)` / `(industry_code,timestamp)` | `timestamp + 10 年` | 申万行业汇总估值数据 |
@@ -144,15 +144,30 @@ flowchart LR
 | `_version` | UInt64 | 版本号 |
 | `_updated` | DateTime | 写入/更新时间 |
 
-### 5.6 `sw_index`：申万行业指数数据
+### 5.6 `sw_index`：申万指数日频数据
 
-按 `(IndustryCode,date)` 保存行业指数行情、估值、分位数、成交和拥挤度指标。`lyrPe`/`ttmPe` 是静态/滚动市盈率，`pb` 是市净率，`dvRatio`/`dvTtm` 是股息相关指标，`add*` 表示全收益/调整口径字段，`middle*` 表示中位数统计。
+**2026-10-06 已迁移为 14 列**（akshare 源）。旧表（46 列，由浏览器插件从乐咕乐股导出）重命名为 `sw_index_legacy`（保留，不删）；新 `sw_index` 由 `python manage.py migrate_sw_index --apply` 建成，数据由 `stocks/tasks/sw_akshare_update.py` 每日定时写入。
 
-除维度列外的字段如下：
+按 `(IndustryCode,date)` 保存，字段：
 
-`lyrPe`, `lyrPeQuantile`, `ttmPe`, `ttmPeQuantile`, `pb`, `pbQuantile`, `dvRatio`, `dvRatioQuantile`, `dvTtm`, `dvTtmQuantile`, `addLyrPe`, `addLyrPeQuantile`, `addTtmPe`, `addTtmPeQuantile`, `addPb`, `addPbQuantile`, `addDvRatio`, `addDvTtm`, `turnoverRate`, `turnoverRateF`, `addTurnoverRate`, `addTurnoverRateF`, `turnoverRateFQuantile`, `totalMv`, `close`, `addClose`, `middleLyrPe`, `middleLyrPeQuantile`, `middleTtmPe`, `middleTtmPeQuantile`, `middlePb`, `middlePbQuantile`, `belowNetAssetPercent`, `belowNetAssetCount`, `total`, `value5`, `value10`, `value20`, `value60`, `indexClose`, `amount`, `amountCongestion`, `amountCongestionQuantile`。
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `IndustryCode` | String | 指数/行业代码 |
+| `date` | DateTime | 数据日期 |
+| `indexClose` | Float64 | 收盘指数 |
+| `volume` | Float64 | 成交量（亿股） |
+| `pctChange` | Float64 | 涨跌幅（%） |
+| `turnoverRate` | Float64 | 换手率（%） |
+| `pe` | Float64 | 市盈率（倍） |
+| `pb` | Float64 | 市净率（倍） |
+| `avgPrice` | Float64 | 均价（元） |
+| `amountRatio` | Float64 | 成交额占比（%） |
+| `floatMv` | Float64 | 流通市值（亿元） |
+| `avgFloatMv` | Float64 | 平均流通市值（亿元） |
+| `dividendYield` | Float64 | 股息率（%） |
+| `_version` | UInt64 | 写入版本（ReplacingMergeTree 去重键） |
 
-其中 `IndustryCode` 为行业代码，`date` 为数据日期，`belowNetAsset*` 表示破净统计，`value5/10/20/60` 为原始字符串形式的区间/周期值，`amount` 和 `amountCongestion` 在当前表中也是 `String`，使用时不要按数值列假设。
+> 旧的 `lyrPe`/`ttmPe`/`*Quantile`/`add*`/`middle*`/`belowNetAsset*`/`value5..60`/`amount`/`amountCongestion` 等字段 akshare 不提供，**已随重建移除**；若需要需另找数据源。
 
 ### 5.7 `sw_industry_data`：申万行业汇总估值
 
@@ -217,7 +232,7 @@ flowchart LR
 | `stock_info_v` | 5 | 按 `(code,market)` 聚合基础信息，输出最新名称、公司名和上市日期。 |
 | `sw_industry_stocks_v` | 7 | 按 `code` 聚合行业归属，分类字段取最新版本，`update_time` 取最大值；适合作为股票行业维度表。 |
 | `sw_industry_data_v` | 9 | 按 `industry_code` 聚合，返回每个行业最新的一组名称、层级、成分数和估值数据。 |
-| `sw_index_v` | 45 | 按 `(IndustryCode,date)` 对申万行业指数的全部数值/字符串指标做版本去重。 |
+| `sw_index_v` | 13 | 按 `(IndustryCode,date)` 对 sw_index 的 13 个业务列做 `argMax(...,_version)` 去重（2026-10-06 随表重建同步重写）。 |
 
 ### 6.4 综合股票快照视图
 
@@ -255,6 +270,7 @@ flowchart LR
 | 最新财务指标 | `stock_fin_v1` |
 | 股票行业归属 | `sw_industry_stocks_v` |
 | 股票综合列表 | `stock_daily_vvv` 或 `stock_data_vv` |
+| 指数成分快照（按采集批次） | `stock_index_constituent_snapshots` |
 
 ### 7.2 风险提示
 
@@ -264,6 +280,7 @@ flowchart LR
 4. `stock_daily_vvv` 和 `stock_data_vv` 是重复定义，后续应统一一个名称，避免应用层出现口径分叉。
 5. `sw_industry_data` 使用普通 `MergeTree`，不会按 `_version` 自动替换；如需“最新一条”，应使用 `sw_industry_data_v` 或显式按业务时间筛选。
 6. SQL 文件中的 `inst_trading_tracker`、`inst_trading_tracker_local`、`stock_daily_all` 是 `ATTACH`/分布式表脚本，当前 `default.system.tables` 未发现对应对象，不应视为当前库已存在的表。
+7. `stock_index_constituent_snapshots` 由 AkShare 当前成分接口逐次追加；启用采集前没有可用历史成分，不能据此声称已回补历史调样。首次建库由 `shell/create_clickhouse_tables.sh` 创建，已有实例可执行 `backend/db_script/stock_index_constituent_snapshots.sql`。
 
 ## 8. 常用核对 SQL
 

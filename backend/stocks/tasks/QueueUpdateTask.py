@@ -1,3 +1,9 @@
+"""任务队列消费端：多线程消费 MongoDB 里「待处理」的任务。
+
+_start_queue_update_thread 启动线程池，_worker_thread 原子认领并执行任务；
+_queue_ctrl 保存内存态进度，get_queue_performance 据此估算速度与 ETA。队列只
+消费、不生产任务（任务由各任务的 generate() 入队）。
+"""
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.response import Response
@@ -15,9 +21,11 @@ from db.db_pool import get_conn, put_conn
 # 配置日志
 logger = logging.getLogger(__name__)
 
+# 队列消费默认并发；默认不额外限速（请求前延迟区间为 0）
 DEFAULT_QUEUE_MAX_WORKERS = 10
 DEFAULT_REQUEST_DELAY_MIN = 0.0
 DEFAULT_REQUEST_DELAY_MAX = 0.0
+# 计算实时消费速度所用的滑动窗口（秒）
 QUEUE_SPEED_WINDOW_SECONDS = 300
 
 
@@ -44,6 +52,7 @@ def _get_queue_max_workers(total_tasks):
 
 
 def _get_request_delay_range():
+    """读取请求前随机延迟区间（秒），保证非负且 min<=max。"""
     delay_min = _get_float_setting("QUEUE_UPDATE_DELAY_MIN", DEFAULT_REQUEST_DELAY_MIN)
     delay_max = _get_float_setting("QUEUE_UPDATE_DELAY_MAX", DEFAULT_REQUEST_DELAY_MAX)
     delay_min = max(0.0, delay_min)
@@ -54,6 +63,7 @@ def _get_request_delay_range():
 
 
 def _wait_random_request_delay(task_type, code):
+    """请求前随机等待以错峰；若等待期间收到停止信号返回 True（调用方应放弃本次任务）。"""
     delay_min, delay_max = _get_request_delay_range()
     if delay_max <= 0:
         return False
@@ -85,7 +95,9 @@ _queue_ctrl = {
         'message': '空闲',
     },
     'active_threads': 0,
+    # 队列启动的单调时钟，用于计算消费速度与已耗时
     'started_monotonic': None,
+    # 最近完成时间点（单调时钟），配合滑动窗口估算速度
     'completion_times': deque(maxlen=5000),
     'thread_lock': threading.Lock()  # 用于线程安全操作
 }
@@ -141,12 +153,14 @@ def get_queue_performance(pending_count=None, processing_count=None):
 
 
 def _refresh_failure_rate_locked():
+    """重算失败率（failed / (success+failed)）。调用方须已持有 thread_lock。"""
     processed = (_queue_ctrl['state'].get('success_count') or 0) + (_queue_ctrl['state'].get('failed_count') or 0)
     failed = _queue_ctrl['state'].get('failed_count') or 0
     _queue_ctrl['state']['failure_rate'] = round(failed / processed, 4) if processed else 0.0
 
 
 def _shutdown_executor(executor):
+    """关闭线程池：取消尚未开始的任务，不等已在执行的任务结束。"""
     if not executor:
         return
     try:
@@ -462,9 +476,7 @@ def _start_queue_update_thread():
             else:
                 needs_stale_reset = False
 
-            if needs_stale_reset:
-                pass
-            else:
+            if not needs_stale_reset:
                 logger.info("[队列启动] 队列已在运行中，跳过启动")
                 return {
                     'started': False,

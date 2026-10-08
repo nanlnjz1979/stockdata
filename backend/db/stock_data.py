@@ -1,3 +1,11 @@
+"""股票日线 CSV 读取（进程内按代码缓存）。
+
+从 `data/daily/<code>.csv` 读个股日线，按股票代码缓存 DataFrame，并用文件 mtime
+判断缓存是否过期——文件更新后自动重读，避免长时间运行读到旧数据。
+
+注意：`GetData` 的 `adjust` 参数目前不参与筛选（复权已在上游处理，原字段已从库中移除）。
+"""
+
 import pandas as pd
 import os
 from typing import Dict, Optional

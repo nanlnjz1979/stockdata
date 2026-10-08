@@ -1,3 +1,10 @@
+"""Django 配置。
+
+本项目只做本机开发/测试，默认取最保守的值（DEBUG 关、仅本机 host、CORS 白名单），
+需要放开时用 `STOCKDATA_*` 环境变量显式打开。业务行情存 ClickHouse；这里的 SQLite
+只给 Django ORM 自己的表用（见 `DATABASES` 与 `stocks/models.py` 注释）。
+"""
+
 import os
 from pathlib import Path
 

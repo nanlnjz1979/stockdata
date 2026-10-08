@@ -35,7 +35,10 @@ def _alert_if_expiring():
 
 
 def sync_trading_calendar_job():
-    """django-q entry point for the daily full calendar snapshot."""
+    """轻量调度器入口：每日同步一份完整交易日历快照，并做到期检查。
+
+    返回本次快照的 snapshot_id。
+    """
     conn = get_conn()
     try:
         snapshot_id = sync_trading_calendar(conn)

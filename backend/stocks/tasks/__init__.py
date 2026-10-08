@@ -1,3 +1,4 @@
+"""stocks.tasks 包入口：统一导出任务基类、具体任务实现与轻量调度入口 run_config_job。"""
 import logging
 
 from .base import BaseTask

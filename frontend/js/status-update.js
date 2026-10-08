@@ -1,3 +1,14 @@
+/**
+ * 数据状态与数据更新页模块（按 IIFE 分段）。
+ *
+ * 分段：数据状态(完整性/格式标准化/CSV异常值检测)、服务端批量巡检
+ * (initIntegrityScan：启动/进度/历史/明细/导出/生成补数任务)、导出(图表PNG +
+ * 表格CSV，initExport)、数据更新板块(initUpdate：全量、下载队列、复权因子、
+ * 财务、指数成份各自的启动/暂停与进度轮询)。
+ *
+ * 对外暴露：window.pollProgress（供市场页「生成增量更新任务」刷新进度）。
+ * 依赖全局：API_BASE、qs、toast、MemoryManager、fetchDryRun、window.showConfirmDialog。
+ */
 (function initMA(){
   const btn = qs('#ma5Btn');
   const input = qs('#ma5Input');
@@ -2208,8 +2219,8 @@
   // 指数成份更新功能 - 简化版本，确保按钮点击能正常触发
   console.log('开始初始化指数成份更新功能');
   
-  // 直接绑定按钮点击事件，不使用可选链
-  document.getElementById('updateIndexComponents').addEventListener('click', async function() {
+  // 直接绑定按钮点击事件（可选链保护，元素缺失时不抛错）
+  document.getElementById('updateIndexComponents')?.addEventListener('click', async function() {
     console.log('更新指数成份按钮被直接点击');
 
     // 获取状态元素
@@ -2279,9 +2290,9 @@
     
     // 判断当前按钮文本，决定是暂停还是继续
     const isPause = this.textContent === '暂停';
-    const url = isPause ? 
-      'http://127.0.0.1:8000/api/stocks/update/index_components/pause' : 
-      'http://127.0.0.1:8000/api/stocks/update/index_components/resume';
+    const url = isPause ?
+      `${API_BASE}/api/stocks/update/index_components/pause` :
+      `${API_BASE}/api/stocks/update/index_components/resume`;
     
     try {
       const response = await fetch(url, { method: 'POST' });
@@ -2514,5 +2525,3 @@
   pollIndexComponentsProgress();
   setupRefreshMode();
 })();
-
-// 计划任务模块（列表 + 过滤）

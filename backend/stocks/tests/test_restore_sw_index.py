@@ -1,0 +1,132 @@
+"""申万按指数落盘接入恢复链路的测试。
+
+覆盖：`_merge_stock_csvs_to_all` 对 sw_index 的拼接（14 列、原始拼接分支）、
+导入成功后删除临时文件 `_remove_merged_temp`。
+"""
+
+import csv
+import os
+import tempfile
+
+from django.conf import settings
+from django.test import SimpleTestCase
+from rest_framework.test import APIRequestFactory
+
+from views import restore_backup
+
+SW_HEADER = [
+    "IndustryCode", "date", "indexClose", "volume", "pctChange", "turnoverRate",
+    "pe", "pb", "avgPrice", "amountRatio", "floatMv", "avgFloatMv", "dividendYield",
+]
+
+
+def _write_sw_csv(directory, code, dates):
+    path = os.path.join(directory, f"{code}.csv")
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(SW_HEADER)
+        for day in dates:
+            writer.writerow([code, f"{day} 00:00:00", "1200.5", "10", "1.2", "0.5",
+                             "15", "2", "1200", "3", "1000", "900", "1.5"])
+    return path
+
+
+class SwIndexPackTests(SimpleTestCase):
+    def test_packs_per_index_files_into_all_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _write_sw_csv(directory, "801010", ["2021-01-04", "2021-01-05"])
+            _write_sw_csv(directory, "850111", ["2021-01-04"])
+
+            merged_path, file_count, row_count, normalized = restore_backup._merge_stock_csvs_to_all(
+                directory, table_name="sw_index"
+            )
+
+            self.assertEqual(os.path.basename(merged_path), "all.csv")
+            self.assertEqual(file_count, 2)
+            self.assertEqual(row_count, 3)
+            self.assertEqual(normalized, 0)
+            with open(merged_path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.reader(fh))
+            self.assertEqual(rows[0], SW_HEADER)
+            self.assertEqual(len(rows), 4)  # 表头 + 3 行
+            self.assertEqual({r[0] for r in rows[1:]}, {"801010", "850111"})
+
+    def test_ignores_legacy_level_dirs_and_all_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _write_sw_csv(directory, "801010", ["2021-01-04"])
+            # 旧的按层级目录应被忽略（不是 .csv 文件）
+            os.makedirs(os.path.join(directory, "level1"))
+            # 已存在的 all.csv 不应被再次并入
+            with open(os.path.join(directory, "all.csv"), "w", encoding="utf-8") as fh:
+                fh.write("garbage\n")
+
+            _, file_count, row_count, _ = restore_backup._merge_stock_csvs_to_all(
+                directory, table_name="sw_index"
+            )
+
+            self.assertEqual(file_count, 1)
+            self.assertEqual(row_count, 1)
+
+
+class RemoveMergedTempTests(SimpleTestCase):
+    def test_removes_existing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "all.csv")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("x")
+            restore_backup._remove_merged_temp(path)
+            self.assertFalse(os.path.exists(path))
+
+    def test_missing_file_is_noop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            restore_backup._remove_merged_temp(os.path.join(directory, "nope.csv"))
+
+    def test_none_is_noop(self):
+        restore_backup._remove_merged_temp(None)
+
+
+class LoadableTablesTests(SimpleTestCase):
+    def test_sw_index_is_loadable(self):
+        self.assertIn("sw_index", restore_backup.LOADABLE_TABLES)
+
+    def test_register_load_job_rejects_unknown_table(self):
+        with self.assertRaises(ValueError):
+            restore_backup._register_load_job("data/daily", "data/daily", "no_such_table")
+
+
+class ProcessAllSwIndexTests(SimpleTestCase):
+    """整目录导入 sw_index：打包 → HTTP 导入 → 删临时文件（导入用 mock）。"""
+
+    def test_pack_import_then_delete_temp(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(settings, "BASE_DIR", directory):
+            data_dir = os.path.join(directory, "data", "sw_index_download")
+            os.makedirs(data_dir)
+            _write_sw_csv(data_dir, "801010", ["2021-01-04", "2021-01-05"])
+            _write_sw_csv(data_dir, "850111", ["2021-01-04"])
+
+            captured = {}
+
+            def fake_import(csv_file_path, **kwargs):
+                captured["path"] = csv_file_path
+                captured["existed_during_import"] = os.path.isfile(csv_file_path)
+                captured["schema"] = kwargs.get("schema")
+                return True, "ok", {"row_count": 3}
+
+            request = APIRequestFactory().post(
+                "/api/restore/process_all/",
+                {"path": "data/sw_index_download", "table_name": "sw_index"},
+                format="json",
+            )
+            with patch("views.restore_backup.import_csv_to_database", side_effect=fake_import):
+                response = restore_backup.RestoreStockAllData().post(request)
+
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(captured["existed_during_import"])
+            self.assertIn("indexClose", captured["schema"])
+            self.assertNotIn("lyrPe", captured["schema"])
+            # 导入成功后临时文件被删除
+            self.assertFalse(os.path.exists(captured["path"]))
+            self.assertEqual(os.path.basename(captured["path"]), "all.csv")

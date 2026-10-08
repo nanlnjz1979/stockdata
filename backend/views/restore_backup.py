@@ -1,3 +1,9 @@
+"""恢复/装载接口（CSV 合并 -> 打包 all.csv -> 导入 ClickHouse）。
+
+路由：``/api/restore/...``（见 stocks/urls.py）。装载链路的状态保存在进程
+内 ``_merge_jobs``（重启即丢失），同一时刻只允许一个装载任务在跑。
+"""
+
 from django.http import JsonResponse
 from rest_framework.views import APIView
 import os
@@ -185,6 +191,18 @@ def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filenam
     return output_path, len(csv_files), total_rows, normalized_file_count
 
 
+def _remove_merged_temp(path):
+    """导入成功后删除合并出的临时 all.csv；失败时保留，便于排查。"""
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+            logger.info("[装载] 已删除临时文件 %s", path)
+    except OSError:
+        logger.warning("[装载] 删除临时文件失败 %s", path, exc_info=True)
+
+
 # 处理单个股票代码API - 类视图实现
 class RestoreStockData(APIView):
     """
@@ -347,6 +365,7 @@ class RestoreStockAllData(APIView):
                 }, status=500)
 
             logger.info("全量恢复成功，合并文件: %s，文件数: %s，数据行数: %s", merged_csv_path, merged_file_count, merged_row_count)
+            _remove_merged_temp(merged_csv_path)
             return JsonResponse({
                 'success': True,
                 'message': f'全量恢复成功，已合并 {merged_file_count} 个文件并导入 {table_name}',
@@ -570,7 +589,7 @@ class MergeStockItem(APIView):
 
 
 def _resolve_merge_directory(path):
-    """Resolve a restore directory while keeping it below BASE_DIR/data."""
+    """把路径解析为绝对路径并限制在 BASE_DIR 之下；绝对路径或非法目录抛 ValueError。"""
     if not path or path.startswith('/') or path.startswith('\\'):
         raise ValueError(f'不允许使用绝对路径: {path}')
 
@@ -599,7 +618,7 @@ def _get_merge_codes(append_path):
 
 
 class MergeStockMergeStatus(APIView):
-    """Return progress for a background stock merge job."""
+    """GET /api/restore/pipeline/status —— 查询后台装载任务的进度（?job_id=）。"""
     def get(self, request):
         job_id = request.GET.get('job_id')
         if not job_id:
@@ -722,6 +741,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
                     ended_at=datetime.now().isoformat(timespec='seconds'))
             return
 
+        _remove_merged_temp(merged_csv_path)
         _update(status='completed', percent=100, import_message=message,
                 ended_at=datetime.now().isoformat(timespec='seconds'))
         logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s", job_id, merged_rows, table_name)
@@ -733,11 +753,12 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
 
 # 允许通过装载链路写入的表。新增表必须同时具备 _get_restore_schema 映射，
 # 否则导入阶段会因缺少列定义而失败。
-# 注：sw_index 已于 2026-10-06 从白名单移除——该表已重建为 14 列（akshare 源），
-# 旧 44 列 CSV 的导入路径会把新表写脏；申万指数改由 sw_akshare_update 定时更新。
+# 注：sw_index 于 2026-10-07 重新纳入——表已重建为 14 列（akshare 源），本地按
+# 指数落盘（sw_index_download/<code>.csv 完整 + sw_index_append/<code>.csv 增量），
+# 申万代码为 6 位数字，可直接复用 MergeStockItem 合并、_merge_stock_csvs_to_all 打包。
 LOADABLE_TABLES = (
     'stock_daily', 'stock_daily_all', 'fq_factor',
-    'stock_fin', 'stock_index',
+    'stock_fin', 'stock_index', 'sw_index',
 )
 
 
@@ -745,12 +766,10 @@ class PipelineBusy(RuntimeError):
     """已有装载任务在排队或运行。"""
 
 
-def start_load_pipeline(main_path, append_path, table_name):
-    """启动「合并 -> 打包 -> 导入」后台任务，返回 job 字典。
+def _register_load_job(main_path, append_path, table_name):
+    """校验参数并登记一个装载任务，返回 job 字典（不启动执行）。
 
-    下载类接口在抓取完成后调用本函数，把数据真正写进 ClickHouse；
-    HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时抛 PipelineBusy，
-    避免两批导入互相争用连接与临时文件。
+    已有任务在跑时抛 PipelineBusy，避免两批导入互相争用连接与临时文件。
     """
     global _active_merge_job_id
 
@@ -789,15 +808,38 @@ def start_load_pipeline(main_path, append_path, table_name):
         }
         _merge_jobs[job_id] = job
         _active_merge_job_id = job_id
+    return job
+
+
+def start_load_pipeline(main_path, append_path, table_name):
+    """启动「合并 -> 打包 -> 导入」后台任务，返回 job 字典。
+
+    下载类接口在抓取完成后调用本函数，把数据真正写进 ClickHouse；
+    HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时抛 PipelineBusy。
+    """
+    job = _register_load_job(main_path, append_path, table_name)
 
     threading.Thread(
         target=_run_daily_load_pipeline,
-        args=(job_id, main_path, append_path, table_name),
+        args=(job['job_id'], main_path, append_path, table_name),
         daemon=True,
-        name=f'daily-load-{job_id[:8]}'
+        name=f'daily-load-{job["job_id"][:8]}'
     ).start()
 
     return job
+
+
+def run_load_pipeline_sync(main_path, append_path, table_name):
+    """同步跑完「合并 -> 打包 -> 导入」链路，返回完成后的 job 字典。
+
+    供采集器（如申万 akshare）等后台任务调用：它需要在本线程内拿到装载结果，
+    再决定是否清理增量目录。已有任务在跑时抛 PipelineBusy。
+    """
+    job = _register_load_job(main_path, append_path, table_name)
+    _run_daily_load_pipeline(job['job_id'], main_path, append_path, table_name)
+    with _merge_jobs_lock:
+        return dict(_merge_jobs.get(job['job_id'], job))
+
 
 
 def trigger_load_after_download(response_data, main_path, append_path, table_name):

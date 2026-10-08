@@ -1,17 +1,22 @@
 """申万指数日频数据抓取（数据源：akshare index_analysis_daily_sw）。
 
-每日定时或手动触发：按申万指数层级逐年下载日频 CSV，再通过恢复导入器装载到
-ClickHouse `sw_index` 表（ReplacingMergeTree，按 (IndustryCode,date) 去重）。
+每日定时或手动触发：按申万指数层级逐年下载，把记录**按指数代码**落到本地增量目录
+`data/sw_index_append/<code>.csv`（14 列），随后复用装载链路把「增量 → 完整」合并、
+打包成一个临时 all.csv、经 HTTP 导入 ClickHouse `sw_index`（ReplacingMergeTree，按
+(IndustryCode,date) 去重），导入成功后删除临时文件。
 
-与旧链路的关系：旧表由浏览器插件导出 CSV、经 restore 导入；本模块改为
-akshare 直取，旧表已归档为 `sw_index_legacy`（见 db_script/sw_index.sql）。
+本地落盘（2026-10-07 起，按指数）：
+- `data/sw_index_download/<code>.csv` —— 每个指数的完整历史；
+- `data/sw_index_append/<code>.csv` —— 每个指数待装载的增量（装载成功后清空）。
+
+旧的「按层级/年区间」碎片文件（`sw_index_download/<level>/<起>_<止>.csv`）已废弃；
+旧表由浏览器插件导出、经 restore 导入，已归档为 `sw_index_legacy`（见 db_script/sw_index.sql）。
 """
 
 import logging
 import math
 import csv
 import os
-import tempfile
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -25,6 +30,9 @@ from db.db_pool import get_conn, put_conn
 logger = logging.getLogger(__name__)
 
 TABLE = 'sw_index'
+# 本地落盘目录（相对 BASE_DIR）
+MAIN_DIR = 'data/sw_index_download'
+APPEND_DIR = 'data/sw_index_append'
 # 申万指数层级（akshare symbol 取值）；三级行业已实测可用
 SYMBOLS = ['一级行业', '二级行业', '三级行业', '风格指数']
 SYMBOL_KEYS = {
@@ -37,9 +45,11 @@ SYMBOL_KEYS = {
 DEFAULT_START = date(2021, 1, 1)
 # 层级之间的间隔，避免连续请求过快
 SYMBOL_DELAY_SECONDS = 1.0
+# 分页大小、最大尝试次数、各次重试前的等待秒数
 PAGE_SIZE = 1000
 REQUEST_ATTEMPTS = 3
 RETRY_DELAYS_SECONDS = (1.0, 2.0)
+# 申万研究所指数分析接口（不走 akshare，直接 HTTP 请求）
 INDEX_ANALYSIS_URL = 'https://www.swsresearch.com/institute-sw/api/index_analysis/index_analysis_report/'
 INDEX_ANALYSIS_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -70,8 +80,8 @@ _state = {
     'stopping': False,
     'total': 0,       # 总层级数
     'done': 0,
-    'rows': 0,        # 累计写入行数
-    'failed': [],     # 抓取/写入失败的层级
+    'rows': 0,        # 累计写入增量行数
+    'failed': [],     # 抓取/装载失败的层级
     'current': '',
     'message': '空闲',
     'started_at': None,
@@ -83,11 +93,13 @@ _thread: Optional[threading.Thread] = None
 
 
 def get_state() -> dict:
+    """返回当前更新状态的快照副本（加锁读取，避免调用方读到半更新状态）。"""
     with _lock:
         return dict(_state)
 
 
 def _to_date(value) -> Optional[date]:
+    """把 date/datetime/字符串统一成 date；无法解析返回 None。"""
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -128,6 +140,7 @@ def _row_tuple(record: dict) -> tuple:
 
 
 def _year_ranges(start: date, end: date):
+    """把 [start, end] 切成按自然年对齐的区间，逐段 yield (段起, 段止)。"""
     current = start
     while current <= end:
         chunk_end = min(date(current.year, 12, 31), end)
@@ -135,48 +148,77 @@ def _year_ranges(start: date, end: date):
         current = chunk_end + timedelta(days=1)
 
 
-def _stage_csv_path(symbol: str, start: date, end: date) -> str:
-    directory = os.path.join(
-        str(settings.BASE_DIR), 'data', 'sw_index_download', SYMBOL_KEYS[symbol]
-    )
+def _append_dir() -> str:
+    directory = os.path.join(str(settings.BASE_DIR), *APPEND_DIR.split('/'))
     os.makedirs(directory, exist_ok=True)
-    return os.path.join(directory, f'{start.isoformat()}_{end.isoformat()}.csv')
+    return directory
 
 
-def _write_stage_csv(path: str, records: List[dict]) -> int:
-    directory = os.path.dirname(path)
-    with tempfile.NamedTemporaryFile(
-        mode='w', encoding='utf-8', newline='', suffix='.tmp',
-        prefix='.sw-index-', dir=directory, delete=False,
-    ) as staged:
-        temp_path = staged.name
-        writer = csv.writer(staged)
-        writer.writerow(INSERT_COLUMNS)
-        rows = [_row_tuple(record) for record in records]
-        writer.writerows(rows)
-    os.replace(temp_path, path)
-    return len(rows)
+def _append_csv_path(code: str) -> str:
+    return os.path.join(_append_dir(), f'{code}.csv')
 
 
-def _count_stage_rows(path: str) -> int:
-    with open(path, 'r', encoding='utf-8', newline='') as staged:
-        return max(0, sum(1 for _ in csv.reader(staged)) - 1)
+def _append_records_by_code(records: List[dict]) -> int:
+    """把一批抓取记录按指数代码分组，追加到 `sw_index_append/<code>.csv`。
+
+    新文件先写表头；返回实际写入的行数。重复行交由合并阶段（按行去重）消解。
+    """
+    grouped: dict = {}
+    for record in records:
+        code = str(record.get('指数代码') or '').strip()
+        if not code:
+            continue
+        grouped.setdefault(code, []).append(record)
+
+    written = 0
+    for code, recs in grouped.items():
+        path = _append_csv_path(code)
+        is_new = not os.path.exists(path)
+        with open(path, 'a', encoding='utf-8', newline='') as staged:
+            writer = csv.writer(staged)
+            if is_new:
+                writer.writerow(INSERT_COLUMNS)
+            for record in recs:
+                writer.writerow(_row_tuple(record))
+        written += len(recs)
+    return written
 
 
-def _load_stage_csv(path: str):
-    from views.restore_import import import_csv_to_database
+def _clear_append_dir() -> None:
+    """装载成功后清空增量目录，使 append 只保留「待装载」的增量。"""
+    directory = _append_dir()
+    for name in os.listdir(directory):
+        if name.lower().endswith('.csv'):
+            try:
+                os.remove(os.path.join(directory, name))
+            except OSError:
+                logger.warning("[申万akshare] 清理增量文件失败 %s", name)
 
-    schema = f"({', '.join(INSERT_COLUMNS)})"
-    return import_csv_to_database(
-        csv_file_path=path,
-        table_name=TABLE,
-        schema=schema,
-        timestamp_col='date',
-        partition_by='MONTH',
-        delimiter=',',
-        force_header=True,
-        atomic=True,
+
+def _load_into_clickhouse() -> bool:
+    """合并增量→完整、打包临时 all.csv、HTTP 导入、删临时文件（复用装载链路）。
+
+    成功（无失败层级）时清空增量目录。返回是否成功。
+    """
+    from views.restore_backup import run_load_pipeline_sync, PipelineBusy
+
+    with _lock:
+        _state['message'] = '装载 ClickHouse（合并 → 打包 → 导入）'
+    try:
+        job = run_load_pipeline_sync(MAIN_DIR, APPEND_DIR, TABLE)
+    except PipelineBusy:
+        logger.warning("[申万akshare] 已有装载任务在执行，本次跳过自动装载")
+        return False
+
+    if job.get('status') == 'completed' and not job.get('failed_count'):
+        _clear_append_dir()
+        logger.info("[申万akshare] 装载完成，增量目录已清空")
+        return True
+    logger.error(
+        "[申万akshare] 装载未完成 status=%s failed=%s error=%s",
+        job.get('status'), job.get('failed_count'), job.get('error'),
     )
+    return False
 
 
 def _fetch_symbol(symbol: str, start: date, end: date, on_progress=None,
@@ -192,6 +234,7 @@ def _fetch_symbol(symbol: str, start: date, end: date, on_progress=None,
                 on_progress(page, total_pages, params['start_date'], params['end_date'])
             for attempt in range(1, REQUEST_ATTEMPTS + 1):
                 try:
+                    # 该站点证书链不被本环境信任，这里关闭 TLS 校验（verify=False）
                     response = requests.get(
                         INDEX_ANALYSIS_URL, params=params, headers=INDEX_ANALYSIS_HEADERS,
                         verify=False,
@@ -265,6 +308,11 @@ def _fetch_symbol(symbol: str, start: date, end: date, on_progress=None,
 
 
 def _run(start: date, end: date) -> None:
+    """后台线程主体：按层级逐年抓取落盘，全部完成后触发一次装载。
+
+    单个层级失败不中断整体（记入 failures）；_state 的 running/stopping 由外部
+    读写，本函数只负责在结束时复位状态。
+    """
     total_rows = 0
     failures: List[str] = []
     try:
@@ -278,59 +326,56 @@ def _run(start: date, end: date) -> None:
                 for chunk_start, chunk_end in _year_ranges(start, end):
                     if _state['stopping']:
                         break
-                    stage_path = _stage_csv_path(symbol, chunk_start, chunk_end)
-                    if os.path.exists(stage_path):
-                        staged_rows = _count_stage_rows(stage_path)
+
+                    def report_page(page, total_pages, period_start, period_end):
+                        with _lock:
+                            page_count = str(total_pages) if total_pages else '等待数据源响应'
+                            _state['message'] = (
+                                f'下载 {symbol}（{period_start[:4]} 年，'
+                                f'数据页 {page}/{page_count}）'
+                            )
+
+                    def report_retry(page, attempt, max_attempts, period_start, period_end):
                         with _lock:
                             _state['message'] = (
-                                f'装载本地 CSV {symbol}（{chunk_start.year} 年，{staged_rows} 行）'
+                                f'下载 {symbol}（{period_start[:4]} 年，数据页 {page}，请求失败，'
+                                f'重试 {attempt}/{max_attempts}）'
                             )
-                    else:
-                        def report_page(page, total_pages, period_start, period_end):
-                            with _lock:
-                                page_count = str(total_pages) if total_pages else '等待数据源响应'
-                                _state['message'] = (
-                                    f'下载 {symbol}（{period_start[:4]} 年，'
-                                    f'数据页 {page}/{page_count}）'
-                                )
 
-                        def report_retry(page, attempt, max_attempts, period_start, period_end):
-                            with _lock:
-                                _state['message'] = (
-                                    f'下载 {symbol}（{period_start[:4]} 年，数据页 {page}，请求失败，'
-                                    f'重试 {attempt}/{max_attempts}）'
-                                )
-
-                        records = _fetch_symbol(
-                            symbol, chunk_start, chunk_end,
-                            on_progress=report_page, on_retry=report_retry,
-                        )
-                        staged_rows = _write_stage_csv(stage_path, records)
-                        logger.info(
-                            "[申万akshare] %s %s 年下载 %d 行到 %s",
-                            symbol, chunk_start.year, staged_rows, stage_path,
-                        )
-
-                    if staged_rows:
-                        with _lock:
-                            _state['message'] = (
-                                f'装载 ClickHouse {symbol}（{chunk_start.year} 年，{staged_rows} 行）'
-                            )
-                        success, message, _ = _load_stage_csv(stage_path)
-                        if not success:
-                            raise RuntimeError(f'{chunk_start.year} 年 CSV 装载失败: {message}')
-                    total_rows += staged_rows
+                    records = _fetch_symbol(
+                        symbol, chunk_start, chunk_end,
+                        on_progress=report_page, on_retry=report_retry,
+                    )
+                    written = _append_records_by_code(records)
+                    total_rows += written
+                    logger.info(
+                        "[申万akshare] %s %s 年写入增量 %d 行",
+                        symbol, chunk_start.year, written,
+                    )
                     with _lock:
                         _state['rows'] = total_rows
-                logger.info("[申万akshare] %s 年度数据处理完成", symbol)
+                        _state['message'] = (
+                            f'写入增量 {symbol}（{chunk_start.year} 年，{written} 行）'
+                        )
             except Exception as exc:
                 failures.append(symbol)
-                logger.error("[申万akshare] %s 下载/装载失败: %s", symbol, exc)
+                logger.error("[申万akshare] %s 下载失败: %s", symbol, exc)
             with _lock:
                 _state['done'] = idx + 1
                 _state['rows'] = total_rows
                 _state['failed'] = list(failures)
             time.sleep(SYMBOL_DELAY_SECONDS)
+
+        # 采集完成 → 合并增量、打包临时文件、HTTP 导入、删临时
+        if not _state['stopping'] and total_rows:
+            try:
+                if not _load_into_clickhouse():
+                    failures.append('装载')
+            except Exception as exc:
+                logger.exception("[申万akshare] 装载异常")
+                failures.append('装载')
+                with _lock:
+                    _state['failed'] = list(failures)
     finally:
         with _lock:
             _state.update({
@@ -339,7 +384,7 @@ def _run(start: date, end: date) -> None:
                 'current': '',
                 'failed': list(failures),
                 'message': f'完成：写入 {total_rows} 行'
-                           + (f'，失败 {len(failures)} 个层级' if failures else ''),
+                           + (f'，失败 {len(failures)} 项' if failures else ''),
                 'ended_at': datetime.now().isoformat(),
             })
 

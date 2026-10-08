@@ -31,6 +31,11 @@ def _parse_date(value):
 
 
 class SWIndexUpdateStartView(APIView):
+    """POST /api/stocks/sw/index/update —— 启动一次申万指数更新。
+
+    请求体可选 ``start``/``end``（YYYY-MM-DD）；缺省则由采集侧做增量。
+    """
+
     def post(self, request):
         data = request.data or {}
         start = _parse_date(data.get("start"))
@@ -40,10 +45,14 @@ class SWIndexUpdateStartView(APIView):
 
 
 class SWIndexUpdateStatusView(APIView):
+    """GET /api/stocks/sw/index/status —— 读取更新进度。"""
+
     def get(self, request):
         return Response({"success": True, "data": sw_akshare_update.get_state()})
 
 
 class SWIndexUpdateStopView(APIView):
+    """POST /api/stocks/sw/index/stop —— 请求停止正在进行的更新。"""
+
     def post(self, request):
         return Response({"success": True, **sw_akshare_update.stop_update()})

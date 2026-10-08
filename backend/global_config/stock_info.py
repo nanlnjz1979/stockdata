@@ -1,3 +1,8 @@
+"""股票基础信息管理。
+
+提供 StockInfo 的类方法式 API：数据来自 akshare，经 FileConfig 缓存（key 为
+'all_stocks'），并落 ClickHouse 的 stock_info 表（见 save_stocks_to_db）。
+"""
 import logging
 from typing import List, Dict, Any, Optional
 from db.db_pool import get_conn, put_conn
@@ -25,6 +30,7 @@ class StockInfo:
         """
         try:
             # 如果总数为0，则调用get_all_stocks获取总数
+            # 注意：0 被当作「未加载」哨兵，股票真为空时会反复触发全量拉取
             if cls._total_stock_count == 0:
                 cls.logger.info("股票总数为0，开始获取实际总数")
                 all_stocks = cls.get_all_stocks()
@@ -40,6 +46,8 @@ class StockInfo:
     def get_all_stocks(cls) -> List[Dict[str, Any]]:
         """
         获取所有股票基础信息，使用缓存机制提高性能
+
+        副作用：回填 FileConfig 缓存并写入 stock_info 表；异常时记录日志并返回空列表。
         
         Returns:
             List[Dict[str, Any]]: 包含所有股票信息的列表
@@ -152,16 +160,14 @@ class StockInfo:
             
             # 从缓存获取所有股票信息
             all_stocks = cls.get_all_stocks()
-            
-            # 根据market过滤股票信息
-            # 这里假设股票代码的前2个字符表示市场，例如'SH'开头表示上海市场
-            filtered_stocks = []
-            for stock in all_stocks:
-                # 检查股票代码是否以市场代码开头
-                if stock.get('code', '').startswith(market):
-                    filtered_stocks.append(stock)
-                # 也可以检查stock.get('market') == market，根据实际数据结构调整
-            
+
+            # 按 market 字段过滤（stock_info 记录带 market 字段，取值 SH/SZ/BJ）。
+            # 注意不能用 code.startswith(market)：code 是纯数字（如 600000），会恒为空。
+            filtered_stocks = [
+                stock for stock in all_stocks
+                if str(stock.get('market', '')).upper() == market
+            ]
+
             cls.logger.info(f"成功获取市场{market}的股票信息，共{len(filtered_stocks)}条记录")
             return filtered_stocks
             
@@ -183,7 +189,9 @@ class StockInfo:
         if not stocks or not isinstance(stocks, list):
             cls.logger.warning("无效的股票数据，必须是非空列表")
             return False
-        
+
+        # 先置 None：get_conn 自身失败时，except 里不会误用未定义的 conn
+        conn = None
         try:
             cls.logger.info(f"开始保存{len(stocks)}条股票数据到数据库")
             
@@ -191,6 +199,7 @@ class StockInfo:
             conn = get_conn()
             
             # 构建INSERT查询 - 不包含listing_date，让ClickHouse使用默认值
+            # 注意：纯 INSERT，无去重/覆盖；重复保存同一批股票会追加重复行
             insert_query = """
                 INSERT INTO stock_info (code, name, company_name, market)
                 VALUES
@@ -229,9 +238,10 @@ class StockInfo:
             
         except Exception as e:
             cls.logger.error(f"保存股票数据到数据库失败: {str(e)}")
-            try:
-                # 确保连接被归还
-                put_conn(conn)
-            except:
-                pass
+            # 归还连接（conn 可能因 get_conn 失败仍为 None）
+            if conn is not None:
+                try:
+                    put_conn(conn)
+                except Exception:
+                    cls.logger.warning("归还数据库连接失败", exc_info=True)
             return False

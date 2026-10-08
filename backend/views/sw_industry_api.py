@@ -1,3 +1,10 @@
+"""申万行业分类与成分股接口（akshare 数据源）。
+
+路由：``/api/stocks/sw/generate``、``/api/stocks/sw/classification``、
+``/api/stocks/sw/third_level_industry_codes``、``/api/stocks/sw/sync_industry_stocks``。
+实时抓取失败时可回退到 ClickHouse 已有快照。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -13,7 +20,11 @@ logger = logging.getLogger(__name__)
 
 
 def _infer_market(stock_code):
-    """Infer A-share market suffix from a six-digit stock code."""
+    """由股票代码推断交易所后缀。
+
+    已带后缀（如 ``600000.SH``）时按原样拆分；否则按代码前缀判断沪深北
+    （6 开头沪、0/3 开头深、4/8/920 开头北）。无法判断时后缀为空串。
+    """
     code = str(stock_code or '').strip()
     if '.' in code:
         code, market = code.split('.', 1)
@@ -30,11 +41,16 @@ def _infer_market(stock_code):
 
 
 def _normalize_sw_code(sw_code):
+    """去掉申万代码的 .SI 后缀，返回纯代码。"""
     return str(sw_code or '').strip().replace('.SI', '').replace('.si', '')
 
 
 def _normalize_sw_component_df(df):
-    """Normalize akshare.index_component_sw fields for current and legacy save paths."""
+    """把 akshare.index_component_sw 的字段名归一化，兼容新旧保存路径。
+
+    统一输出 证券代码/证券名称/最新权重/计入日期 四列（另附 股票代码/股票简称/
+    纳入时间 兼容别名）；缺失的权重与日期补 None。
+    """
     standard_columns = ['证券代码', '证券名称', '最新权重', '计入日期']
     if df is None:
         df = pd.DataFrame()
@@ -74,7 +90,7 @@ def _normalize_sw_component_df(df):
 
 
 def _fetch_sw_component_df(sw_code):
-    """Fetch SW component stocks through akshare.index_component_sw only."""
+    """经 akshare.index_component_sw 抓取指定申万行业的成分股并归一化。"""
     try:
         import akshare as ak
 
@@ -128,7 +144,7 @@ class SWIndustryDataAPI(APIView):
     """
 
     def _load_cached_industry_snapshot(self, conn):
-        """Load the latest cached SW industry classification from ClickHouse."""
+        """从 ClickHouse 读取已缓存的申万行业分类快照。"""
         query_sql = """
         SELECT
             industry_code,
@@ -156,7 +172,11 @@ class SWIndustryDataAPI(APIView):
         return pd.DataFrame(rows, columns=columns)
 
     def _split_cached_industry_levels(self, cached_df):
-        """Split cached SW industry data into first/second/third level sets."""
+        """按 parent_industry 关系把缓存拆成一级/二级/三级三份。
+
+        一级 parent_industry 为空；二级的 parent 是一级名称；三级的 parent 既非空
+        也不是一级名称。
+        """
         if cached_df.empty:
             return cached_df, cached_df, cached_df
 
@@ -251,8 +271,7 @@ class SWIndustryDataAPI(APIView):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         except Exception as e:
             logger.error(f"抓取申万行业数据时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             return Response({
                 "success": False,
                 "message": f"数据抓取失败: {str(e)}"
@@ -322,8 +341,7 @@ class SWIndustryDataAPI(APIView):
         except Exception as e:
             # ClickHouse不需要显式rollback
             logger.error(f"存储{level_name}数据时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             raise
 
 
@@ -380,8 +398,7 @@ class SWIndustryClassificationAPI(APIView):
             
         except Exception as e:
             logger.error(f"查询申万行业分类数据时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             return Response({
                 "success": False,
                 "message": f"查询失败: {str(e)}"
@@ -445,8 +462,7 @@ class SWThirdLevelIndustryCodesAPI(APIView):
         except Exception as e:
             # ClickHouse不需要显式rollback
             logger.error(f"保存行业{industry_code}的成分股数据时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             raise
     
     def get(self, request):
@@ -475,7 +491,6 @@ class SWThirdLevelIndustryCodesAPI(APIView):
                     "success": True,
                     "message": f"成功获取并保存行业{code}的成分股数据",
                     "data": {
-                        #"stocks": result,
                         "count": len(result),
                         "saved_to_db": True
                     }
@@ -490,8 +505,7 @@ class SWThirdLevelIndustryCodesAPI(APIView):
            
         except Exception as e:
             logger.error(f"查询或保存行业数据时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             return Response({
                 "success": False,
                 "message": f"操作失败: {str(e)}"
@@ -624,8 +638,7 @@ class SWIndustryStocksSyncAPI(APIView):
 
         except Exception as e:
             logger.error(f"同步申万三级股票分类时发生错误: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("异常堆栈")
             return Response({
                 "success": False,
                 "message": f"同步失败: {str(e)}"

@@ -1,4 +1,15 @@
-"""Re-download unadjusted bars for dates stored on the wrong price scale."""
+"""把误存成后复权价的日线区间，用不复权行情重新覆盖回 stock_daily。
+
+背景：历史上有过把后复权价写进 stock_daily 的区间（价格量级与不复权价差数倍）。
+本命令先按价差断点定位这些区间，再逐只重下不复权日线覆盖，最后合并受影响分区。
+属破坏性写操作——会改写 stock_daily 对应区间的数据。
+
+用法::
+
+    python manage.py repair_unadjusted_daily --dry-run        # 只列出待修复区间
+    python manage.py repair_unadjusted_daily                  # 执行修复
+    python manage.py repair_unadjusted_daily --codes 600000   # 只修指定代码
+"""
 
 import time
 from datetime import date, datetime
@@ -12,6 +23,10 @@ from stocks.price_scale import repair_ranges_from_breaks
 from stocks.tasks.download_daily import _insert_daily
 
 
+# 找出「价格量级异常」的断点：相邻两日收盘价之比 >3 或 <1/3。
+# 单纯比 3 倍会误伤真实的复权跳变（如送转），故对上涨方向再校验一次——断点处的
+# 比值应与当期后复权因子(hfq)接近（相差 <5%，极端跳变放宽到 15%），匹配上才认定
+# 为「被后复权价覆盖」；下跌方向(ratio<1/3)不设此校验，直接报出交人工判断。
 BREAK_SQL = """
 WITH breaks AS (
     SELECT code,
@@ -107,6 +122,8 @@ class Command(BaseCommand):
             put_conn(conn)
 
     def _store_unadjusted_schedule(self):
+        # 副作用：把 Mongo 里的 STOCK_Update 调度参数改为不复权，确保后续增量任务
+        # 写入的是不复权价，避免再次污染 stock_daily。
         conn = get_mongo_conn()
         try:
             result = conn["stockdata"]["schedule_configs"].update_one(

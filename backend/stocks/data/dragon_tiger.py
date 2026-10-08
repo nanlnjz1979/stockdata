@@ -6,6 +6,12 @@ from datetime import datetime
 
 
 def _query_dragon_tiger(ingest_date: str = None, query_type: str = None):
+    """查询指定抓取日的龙虎榜数据。
+
+    返回 list[list]（不含字段名），列序为
+    [code, name, buy_amount, buy_times, sell_amount, sell_times, net_amount, query_type]；
+    查询失败返回 {'error': ...}。ingest_date 缺省取当天，query_type 为可选的榜单类型过滤。
+    """
     # 如果没有提供日期，默认使用当天日期
     if not ingest_date:
         ingest_date = datetime.now().strftime('%Y-%m-%d')

@@ -1,3 +1,9 @@
+"""行情分析页接口（市场概览 / 行业排行 / 行业成分 / 个股财务）。
+
+路由：``/api/stocks/analysis/...``。数据全部实时查 ClickHouse，不落缓存；
+涨跌幅等比率以百分比数值（非小数）返回。
+"""
+
 import logging
 import re
 
@@ -7,6 +13,7 @@ from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
 
+# ClickHouse stock_fin 表字段 -> 中文名映射；顺序即查询列顺序，勿随意调整
 FINANCIAL_FIELDS = {
     # 常用指标 (CM)
     "CM_NPAS": "归母净利润",
@@ -96,6 +103,7 @@ FINANCIAL_FIELDS = {
     "OCP_CATD": "流动资产周转天数",
     "OCP_APT": "应付账款周转率",
 }
+# 单次行业成分查询的返回上限，避免异常行业把响应撑大
 MAX_INDUSTRY_STOCKS = 2000
 
 
@@ -168,6 +176,12 @@ def _get_dates(conn, table, date_column="date"):
 
 
 class MarketOverviewView(APIView):
+    """GET /api/stocks/analysis/market-overview —— 市场概览。
+
+    返回主要指数快照与「两日收盘价齐全」股票的多空家数统计（advancers/
+    decliners/unchanged/amount）。样本不足时以 note 说明，计数置 0。
+    """
+
     def get(self, request):
         from db.db_pool import get_conn, put_conn
 
@@ -236,6 +250,11 @@ class MarketOverviewView(APIView):
 
 
 class IndustryRankingView(APIView):
+    """GET /api/stocks/analysis/industries —— 申万行业涨跌幅排行（降序）。
+
+    仅统计有相邻两个有效观察日的行业；被排除的行业数放在 skipped_count。
+    """
+
     def get(self, request):
         from db.db_pool import get_conn, put_conn
 
@@ -297,6 +316,11 @@ class IndustryRankingView(APIView):
 
 
 class IndustryStocksView(APIView):
+    """GET /api/stocks/analysis/industries/<industry_code>/stocks —— 行业成分股。
+
+    industry_code 需匹配 6 位数字（可带 .SI），否则 400。
+    """
+
     def get(self, request, industry_code):
         from db.db_pool import get_conn, put_conn
 
@@ -337,6 +361,11 @@ class IndustryStocksView(APIView):
 
 
 class StockFinancialsView(APIView):
+    """GET /api/stocks/analysis/stocks/<code>/financials —— 个股财务指标。
+
+    返回最近 80 期按日期升序的记录；code 需为 6 位数字。
+    """
+
     def get(self, request, code):
         from db.db_pool import get_conn, put_conn
 

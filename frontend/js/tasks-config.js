@@ -1,3 +1,12 @@
+/**
+ * 计划任务与参数配置页模块（按 IIFE 分段）。
+ *
+ * 分段：任务列表(initTasks：筛选/分页/重试/删除/自动刷新)、调度参数配置表编辑
+ * (initConfig：行内编辑 + 自定义时间选择器 + 保存/立即生效)、交易日历同步
+ * (initTradingCalendarSync：提交任务并轮询进度)。
+ * 本文件的确认框是自建的 modal（confirmDialog），不走 core.js 的 showConfirmDialog。
+ * 依赖全局：qs、API_BASE、toast。
+ */
 (function initTasks(){
   const typeSel = qs('#taskTypeFilter');
   const statusSel = qs('#taskStatusFilter');
@@ -856,5 +865,3 @@
   refreshBtn.addEventListener('click', loadStatus);
   loadStatus();
 })();
-
-// 备份恢复功能实现

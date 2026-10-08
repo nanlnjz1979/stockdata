@@ -38,6 +38,7 @@ def get_schedule_type_display(schedule: ScheduledJob) -> str:
 
 
 def _serialize_task(task: TaskRun) -> Dict[str, Any]:
+    """把 TaskRun 序列化成前端沿用的 django-q 字段结构（status 已转中文）。"""
     return {
         'id': task.id,
         'name': task.name or 'Unnamed Task',

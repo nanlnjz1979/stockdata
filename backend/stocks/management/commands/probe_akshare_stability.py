@@ -1,3 +1,14 @@
+"""保守探测 akshare 日K接口的稳定性，用于确定抓取的安全并发/间隔阈值。
+
+设计取向是「找安全线」而非「压封禁边界」：分若干轮（见 DEFAULT_ROUNDS），每轮按
+不同的并发数(workers)与随机请求间隔(delay)抓同一批样本股票，统计成功率与失败
+类型；当某轮失败率达到 ``--abort-failure-rate`` 时立即熔断，停止后续更激进的
+轮次，避免把账号/IP 打到被限流。
+
+产物落在 ``backend/data/akshare_probe/``：逐次请求的明细 CSV，以及按轮汇总的
+JSON（失败率、平均耗时等），供人工比较后确定生产环境的抓取参数。
+"""
+
 import csv
 import json
 import random
@@ -11,12 +22,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 
 
+# 内置样本：覆盖沪深主板/创业板/科创板的代表性个股，未传 --codes 时使用。
 DEFAULT_CODES = [
     "600000", "600519", "600036", "600276", "601318",
     "000001", "000333", "000651", "002415", "300750",
     "300124", "002594", "601398", "600030", "600887",
 ]
 
+# 逐轮放宽的探测档位：从保守(单并发、大间隔)到接近生产档，观察失败率拐点。
+# 每轮按固定顺序执行，失败率超阈值即在此处提前中断。
 DEFAULT_ROUNDS = [
     {"name": "safe-1", "workers": 1, "delay_min": 4.0, "delay_max": 8.0},
     {"name": "safe-2", "workers": 2, "delay_min": 3.0, "delay_max": 6.0},
@@ -25,6 +39,7 @@ DEFAULT_ROUNDS = [
 
 
 def classify_error(exc):
+    # 把 akshare/requests 抛出的异常文本归类成稳定的错误类型，便于按轮统计分布。
     text = str(exc or "")
     if "RemoteDisconnected" in text:
         return "remote_disconnected"

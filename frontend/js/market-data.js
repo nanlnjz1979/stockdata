@@ -1,3 +1,16 @@
+/**
+ * 市场数据页模块（按 IIFE 分段，各段独立初始化）。
+ *
+ * 分段：申万分类/指数更新(initSwData)、更新健康热力图(initHeatmap)、登录占位
+ * (initLogin)、侧栏标签导航(initTabs)、任务监控(initTaskMonitor)、龙虎榜机构
+ * 追踪(initLHBQuery)。
+ *
+ * 对外暴露（供 analysis-dashboard.js 调用）：window.exportHeatmap、
+ * window.refreshHealthBoard、window.showHealthIdle。
+ * 依赖全局：API_BASE、qs/qsa、toast、MemoryManager、window.showConfirmDialog、
+ * echarts；数据更新进度刷新依赖 status-update.js 暴露的 window.pollProgress。
+ */
+
 // 申万数据功能实现
 (function initSwData() {
   console.log('初始化申万数据功能');
@@ -699,21 +712,6 @@
   
 
   
-  // 模拟进度更新
-  function simulateProgress(progressEl, statusEl, type) {
-    let progress = 0;
-    const interval = setInterval(() => {
-      progress += Math.random() * 10;
-      if (progress >= 100) {
-        progress = 100;
-        clearInterval(interval);
-        statusEl.textContent = `${type}完成`;
-      } else {
-        statusEl.textContent = `${type}中... ${Math.round(progress)}%`;
-      }
-      progressEl.style.width = `${progress}%`;
-    }, 500);
-  }
 })();
 
 
@@ -1761,5 +1759,3 @@
   
   // 详情按钮已移除
 })();
-
-// MA(5) 示例

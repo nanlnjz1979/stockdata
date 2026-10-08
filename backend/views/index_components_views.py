@@ -1,3 +1,9 @@
+"""指数成份更新接口（akshare 抓取 -> CSV/快照 -> 可选自动装载）。
+
+路由：``/api/stocks/update/index_components/{start,status,pause,resume,all}``。
+mode=snapshot 时只抓因子研究支持的指数并追加成分快照，不写 CSV、不自动装载。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -10,7 +16,7 @@ from global_config.data_fetch import AkshareFetcher, DataFetchError
 
 logger = logging.getLogger(__name__)
 
-# 定义全局状态变量，用于跟踪指数成份更新状态
+# 进程内共享的更新进度；部分字段读写未加锁（见 process_index 内注释）
 index_components_update_status = {
     "running": False,
     "paused": False,
@@ -133,8 +139,8 @@ class IndexComponentsUpdateView(APIView):
                         csv_file_path = os.path.join(index_components_dir, f"{index_code}.csv")
                         if not snapshot_only:
                             df.to_csv(csv_file_path, index=False, encoding='utf-8')
-                        # The legacy catalog can contain non-A-share indexes; only the six-digit
-                        # mainland index snapshots are eligible for factor-research universes.
+                        # 旧指数清单里含非 A 股指数；只有 6 位数字的大陆指数快照才进入
+                        # 因子研究股票池。
                         if index_code in SUPPORTED_INDEX_CODES:
                             snapshot_rows = build_snapshot_rows(
                                 index_code, index_name, index_stocks,

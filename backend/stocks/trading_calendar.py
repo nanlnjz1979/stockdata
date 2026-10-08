@@ -178,6 +178,7 @@ def _expiry_message(state, days_left, coverage_end):
 
 
 def calendar_error_message(error):
+    """把异常压成单行短消息，供状态接口展示（取前两行、最多 240 字符）。"""
     lines = [line.strip() for line in str(error).splitlines() if line.strip()]
     return " ".join(lines[:2])[:240]
 
@@ -402,6 +403,7 @@ def get_calendar_snapshot_info(conn, market="CN_A"):
 
 
 def serialize_calendar_task(task):
+    """把 TaskRun 序列化为前端所需的字典；task 为空返回 None。"""
     if task is None:
         return None
     if task.stopped is None:
@@ -458,6 +460,11 @@ def get_published_calendar(market="CN_A", force_refresh=False):
 
 
 def is_trading_day(day, market="CN_A"):
+    """判断某日是否为交易日。
+
+    日期超出已发布日历覆盖范围时抛 CalendarSyncError（而非返回 False），
+    以免把「无法判断」误当成「非交易日」。
+    """
     day = _as_date(day)
     calendar = get_published_calendar(market)
     if day not in calendar:

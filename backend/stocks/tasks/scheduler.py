@@ -1,3 +1,9 @@
+"""轻量调度配置：解析 schedule_time，并把 MongoDB 里的计划注册到 scheduler_light。
+
+run_config_job 由调度器按计划调用；build_schedules_from_global_config 把
+GlobalConfig 的 schedule_configs 同步为 ScheduledJob 记录，并注册若干内置固定
+计划（交易日历同步、数据集发布、数据巡检、巡检清理、申万指数更新）。
+"""
 from datetime import datetime, timedelta
 
 from django.utils import timezone
@@ -63,7 +69,7 @@ tasks = {
     'INDEX_Update': IndexUpdateTask,
 }
 def run_config_job(config_id) -> bool:
-    """django-q 执行函数：根据配置ID触发对应任务。"""
+    """轻量调度器执行函数：按配置ID生成对应的任务记录（入队，不直接执行）。"""
     # 确保config_id是字符串类型，处理可能传入的列表情况
     if isinstance(config_id, list) and len(config_id) == 1:
         config_id = config_id[0]

@@ -1,6 +1,6 @@
 """把恢复用 CSV 导入 ClickHouse。
 
-从 views/restore_backend.py 抽出（该文件原本近 2000 行）。这里只管「文件 ->
+从 views/restore_backup.py 抽出（该文件原本近 2000 行）。这里只管「文件 ->
 ClickHouse 表」这一段：按分区上限切批、HTTP 接口导入、解析导入结果。
 不涉及 HTTP 请求处理与路由。
 
@@ -37,34 +37,37 @@ if not db_config:
 
 
 def _analyze_clickhouse_response(response):
-    """专业分析ClickHouse响应"""
-    
+    """解析 ClickHouse HTTP 导入响应，返回是否成功。
+
+    成功/失败信息经 logger 输出。
+    """
+
     if response.status_code == 200:
         resp_text = response.text
         
         if not resp_text or resp_text.strip() == '':
-            print("✅ ClickHouse导入成功: 数据已成功插入")
+            logger.info("ClickHouse导入成功: 数据已成功插入")
             return True
         
         try:
             resp_json = json.loads(resp_text)
             if isinstance(resp_json, dict):
                 if 'error' in resp_json:
-                    print(f"❌ ClickHouse JSON响应错误: {resp_json['error']}")
+                    logger.error(f"ClickHouse JSON响应错误: {resp_json['error']}")
                     return False
                 rows_affected = resp_json.get('RowsAffected', 0)
                 if rows_affected > 0:
-                    print(f"✅ ClickHouse导入成功: 成功插入 {rows_affected} 行数据")
+                    logger.info(f"ClickHouse导入成功: 成功插入 {rows_affected} 行数据")
                     return True
                 else:
-                    print("⚠️  警告: ClickHouse没有导入任何数据行")
+                    logger.warning("ClickHouse没有导入任何数据行")
                     return False
         except json.JSONDecodeError:
             pass
         
         resp_text = resp_text.strip()
         if resp_text:
-            print(f"❌ ClickHouse导入失败: {resp_text}")
+            logger.error(f"ClickHouse导入失败: {resp_text}")
             return False
         
         return True
@@ -75,7 +78,7 @@ def _analyze_clickhouse_response(response):
             error_msg = resp_json.get('error', error_msg)
         except json.JSONDecodeError:
             pass
-        print(f"❌ ClickHouse客户端请求错误: {error_msg}")
+        logger.error(f"ClickHouse客户端请求错误: {error_msg}")
         return False
     elif response.status_code == 500:
         error_msg = response.text
@@ -84,7 +87,7 @@ def _analyze_clickhouse_response(response):
             error_msg = resp_json.get('error', error_msg)
         except json.JSONDecodeError:
             pass
-        print(f"❌ ClickHouse服务器错误: {error_msg}")
+        logger.error(f"ClickHouse服务器错误: {error_msg}")
         return False
     else:
         error_msg = response.text
@@ -93,7 +96,7 @@ def _analyze_clickhouse_response(response):
             error_msg = resp_json.get('error', error_msg)
         except json.JSONDecodeError:
             pass
-        print(f"❌ ClickHouse意外HTTP状态: {response.status_code} - {error_msg}")
+        logger.error(f"ClickHouse意外HTTP状态: {response.status_code} - {error_msg}")
         return False
 
 
@@ -202,7 +205,7 @@ def import_csv_to_database_partitioned(csv_file_path, table_name, schema=None, t
     对按高基数维度分区的表进行分批导入，避免单次 INSERT 命中过多分区。
     当前主要用于 fq_factor 这类按 code 分区的表。
     """
-    source_dir = os.path.dirname(csv_file_path) or '/private/tmp'
+    source_dir = os.path.dirname(csv_file_path) or tempfile.gettempdir()
     batch_index = 0
     imported_batches = 0
     imported_rows = 0

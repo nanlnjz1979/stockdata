@@ -156,37 +156,82 @@ class SwIndexFetchTimeoutTests(SimpleTestCase):
         )
 
 
-class SwIndexCsvLoadTests(SimpleTestCase):
-    def test_run_stages_downloaded_rows_before_loading_clickhouse(self):
-        record = {
-            "指数代码": "801010",
-            "发布日期": "2021-01-04",
-            "收盘指数": "1200.5",
-            "成交量": "10",
-            "涨跌幅": "1.2",
-            "换手率": "0.5",
-            "市盈率": "15",
-            "市净率": "2",
-            "均价": "1200",
-            "成交额占比": "3",
-            "流通市值": "1000",
-            "平均流通市值": "900",
-            "股息率": "1.5",
-        }
+class SwIndexAppendTests(SimpleTestCase):
+    """按指数落盘：抓取结果写 sw_index_append/<code>.csv，再复用装载链路。"""
+
+    RECORD = {
+        "指数代码": "801010",
+        "发布日期": "2021-01-04",
+        "收盘指数": "1200.5",
+        "成交量": "10",
+        "涨跌幅": "1.2",
+        "换手率": "0.5",
+        "市盈率": "15",
+        "市净率": "2",
+        "均价": "1200",
+        "成交额占比": "3",
+        "流通市值": "1000",
+        "平均流通市值": "900",
+        "股息率": "1.5",
+    }
+
+    def test_append_writes_per_index_file_with_header(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(settings, "BASE_DIR", directory):
+            written = sw_akshare_update._append_records_by_code(
+                [self.RECORD, dict(self.RECORD)]
+            )
+            path = os.path.join(directory, "data", "sw_index_append", "801010.csv")
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.reader(fh))
+        self.assertEqual(written, 2)
+        self.assertEqual(rows[0], sw_akshare_update.INSERT_COLUMNS)
+        self.assertEqual(len(rows), 3)  # 表头 + 2 行
+        self.assertEqual(rows[1][0], "801010")
+
+    def test_run_loads_via_pipeline_then_clears_append(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(settings, "BASE_DIR", directory), \
              patch.object(sw_akshare_update, "SYMBOLS", ["一级行业"]), \
-             patch.object(sw_akshare_update, "_fetch_symbol", return_value=[record]), \
+             patch.object(sw_akshare_update, "_fetch_symbol", return_value=[self.RECORD]), \
              patch.object(sw_akshare_update.time, "sleep"):
-            def import_csv(csv_file_path, **kwargs):
-                self.assertTrue(os.path.isfile(csv_file_path))
-                with open(csv_file_path, newline="", encoding="utf-8") as staged:
-                    rows = list(csv.DictReader(staged))
-                self.assertEqual(rows[0]["IndustryCode"], "801010")
-                return True, "loaded", {"rows": len(rows)}
+            captured = {}
 
-            with patch("views.restore_import.import_csv_to_database", side_effect=import_csv) as load:
+            def fake_pipeline(main_path, append_path, table_name):
+                captured["append_exists"] = os.path.isfile(
+                    os.path.join(directory, "data", "sw_index_append", "801010.csv")
+                )
+                captured["args"] = (main_path, append_path, table_name)
+                return {"status": "completed", "failed_count": 0}
+
+            with patch("views.restore_backup.run_load_pipeline_sync", side_effect=fake_pipeline) as pipe:
                 sw_akshare_update._run(date(2021, 1, 1), date(2021, 1, 4))
 
-        self.assertEqual(load.call_count, 1)
+            captured["append_after"] = os.listdir(
+                os.path.join(directory, "data", "sw_index_append")
+            )
+
+        self.assertEqual(pipe.call_count, 1)
+        self.assertTrue(captured["append_exists"])
+        self.assertEqual(
+            captured["args"], ("data/sw_index_download", "data/sw_index_append", "sw_index")
+        )
         self.assertEqual(sw_akshare_update.get_state()["rows"], 1)
+        # 装载成功 → 增量目录被清空
+        self.assertEqual(captured["append_after"], [])
+
+    def test_run_keeps_append_when_pipeline_busy(self):
+        from views.restore_backup import PipelineBusy
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(settings, "BASE_DIR", directory), \
+             patch.object(sw_akshare_update, "SYMBOLS", ["一级行业"]), \
+             patch.object(sw_akshare_update, "_fetch_symbol", return_value=[self.RECORD]), \
+             patch.object(sw_akshare_update.time, "sleep"):
+            with patch("views.restore_backup.run_load_pipeline_sync", side_effect=PipelineBusy("busy")):
+                sw_akshare_update._run(date(2021, 1, 1), date(2021, 1, 4))
+            append_after = os.listdir(os.path.join(directory, "data", "sw_index_append"))
+
+        # 装载未完成 → 增量文件保留，且记入失败项
+        self.assertEqual(append_after, ["801010.csv"])
+        self.assertIn("装载", sw_akshare_update.get_state()["failed"])

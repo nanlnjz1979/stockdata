@@ -32,6 +32,7 @@ from stocks.dataset_registration import (
 
 logger = logging.getLogger(__name__)
 
+# 复权方式取值；Helix 登记记录按复权方式分条，故接口需校验
 ADJUSTMENT_MODES = ("none", "qfq", "hfq")
 
 

@@ -31,7 +31,7 @@ class StockFormatStandardizationView(APIView):
         b. 数据逻辑性检查
         c. 数据格式标准化检查
         d. 停牌日检测
-    使用QuestDB数据库直接查询实际数据
+    数据源为 ClickHouse 的 stock_daily 表（QuestDB 已废弃）。
     """
     
     def post(self, request):

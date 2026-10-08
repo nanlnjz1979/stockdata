@@ -1,8 +1,19 @@
+import logging
+
 from django.apps import AppConfig
 from django.conf import settings
 
+logger = logging.getLogger(__name__)
+
 
 class StocksConfig(AppConfig):
+    """stocks 应用的启动配置。
+
+    在 Django 启动时（ready）做一次性引导：先把 MongoDB 中的计划配置同步到
+    ScheduledJob 表，再启动轻量调度线程。可用 settings.DISABLE_SCHEDULER 关闭，
+    以便测试或仅跑管理命令时不拉起后台线程。
+    """
+
     default_auto_field = 'django.db.models.BigAutoField'
     name = 'stocks'
 
@@ -36,12 +47,12 @@ class StocksConfig(AppConfig):
                         except Exception:
                             pass
                     n = build_schedules_from_global_config()
-                    print(f"[StocksConfig.ready] 已注册定时任务: {n}")
+                    logger.info("已注册定时任务: %s", n)
             except Exception as exc:
-                print(f"[StocksConfig.ready] 同步计划配置失败: {exc}")
+                logger.error("同步计划配置失败: %s", exc)
 
             from stocks.scheduler_light import start_scheduler
             if start_scheduler():
-                print("[StocksConfig.ready] 轻量调度器已启动")
+                logger.info("轻量调度器已启动")
         except Exception as exc:
-            print(f"[StocksConfig.ready] 启动调度器失败: {exc}")
+            logger.error("启动调度器失败: %s", exc)

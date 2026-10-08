@@ -1,3 +1,9 @@
+"""复权因子更新接口（抓取 -> CSV -> 可选自动装载）。
+
+路由：``/api/stocks/update/adjust_factor/{start,status,pause,resume}``。
+抓取仅落 CSV；装载后才会进 ClickHouse（默认自动装载）。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -11,6 +17,7 @@ from global_config.data_fetch import AkshareFetcher
 
 logger = logging.getLogger(__name__)
 
+# 进程内共享的更新进度；读写需持有 adjust_factor_status_lock
 adjust_factor_update_status = {
     "running": False,
     "paused": False,
@@ -20,6 +27,7 @@ adjust_factor_update_status = {
     "last_update_time": datetime.now().isoformat(),
     "current_code": "-"
 }
+# 保护 adjust_factor_update_status 的跨线程读写
 adjust_factor_status_lock = threading.Lock()
 
 class AdjustFactorUpdateView(APIView):

@@ -3,6 +3,10 @@
 """
 数据抓取接口模块
 提供统一的数据抓取接口，支持调用各种版本的数据源接口
+
+设计要点：对外主要暴露 AkshareFetcher / DataFetchFactory，内部统一做
+重试（_retry_wrapper）与多数据源降级（见 fetch_stock_daily）；抓取失败
+最终统一抛 DataFetchError。
 """
 
 import logging
@@ -15,11 +19,16 @@ from typing import Dict, List, Union, Any
 import pandas as pd
 from global_config.utils import make_symbol
 logger = logging.getLogger(__name__)
+# 进程级全局锁：_call_with_requests_timeout 会临时替换 akshare 模块内的
+# requests.get，该替换是全局状态，必须串行化，否则并发抓取会互相覆盖补丁。
 _REQUESTS_TIMEOUT_PATCH_LOCK = threading.Lock()
+# 数据源名称到日志短名的映射，日志里用短名避免刷屏
 _SOURCE_LOG_NAMES = {
     "stock_zh_a_daily": "daily",
     "stock_zh_a_hist": "hist",
 }
+# 随机排序时各数据源被排到首位的相对权重：数值越小越不容易被先尝试，
+# 用于把偶发偏慢的接口排到后面（各源含义见 fetch_stock_daily 的 sources）。
 _SOURCE_FIRST_WEIGHTS = {
     "stock_zh_a_daily": 8,
     "stock_zh_a_hist": 2,
@@ -52,6 +61,7 @@ def format_fetch_error(exc: Exception, max_length: int = 240) -> str:
     if "No value to decode" in text:
         return "接口返回空内容或非JSON: No value to decode"
 
+    # 去掉 URL 上的查询串（可能含 token 等敏感参数），只保留 ?... 占位
     text = re.sub(r"(https?://[^?\s)]+)\?[^\s)]+", r"\1?...", text)
     text = re.sub(r"(url: /[^?\s)]+)\?[^\s)]+", r"\1?...", text)
     text = re.sub(r"\s+", " ", text)
@@ -66,6 +76,7 @@ def format_source_name(source_name: str) -> str:
 
 def weighted_source_order(sources):
     """Build a weighted random order so slow sources are less likely to be first."""
+    # 每轮按剩余数据源的权重无放回抽样：权重只影响排在首位的概率，不改变集合
     remaining = list(sources)
     ordered = []
     while remaining:
@@ -92,21 +103,24 @@ class DataFetcher:
     def _retry_wrapper(self, func, *args, _retry_context: str = "", _log_final: bool = True, **kwargs):
         """
         重试包装器，处理接口调用的重试逻辑
-        
+
         Args:
             func: 要调用的函数
             *args: 位置参数
+            _retry_context: 日志前缀，标识本次重试的业务上下文（如 code/日期区间）
+            _log_final: 是否在耗尽重试后打 warning；调用方自行汇总日志时可置 False
             **kwargs: 关键字参数
-            
+
         Returns:
             函数调用结果
-            
+
         Raises:
             DataFetchError: 达到最大重试次数后仍失败
         """
         retries = 0
         last_exception = None
-        
+
+        # 循环条件为 <=，故最多尝试 max_retries + 1 次；每次失败先 sleep 再重试
         while retries <= self.max_retries:
             try:
                 result = func(*args, **kwargs)
@@ -175,6 +189,10 @@ class AkshareFetcher(DataFetcher):
         """
         部分 akshare 接口没有暴露 timeout 参数；这里只在本次调用期间
         给该函数模块内的 requests.get 加默认 timeout，避免队列线程长时间卡死。
+
+        注意：这是对 func 所在模块全局 requests.get 的临时改写（进程级副作用），
+        必须持有 _REQUESTS_TIMEOUT_PATCH_LOCK 串行执行；仅当调用方未显式传
+        timeout 时才注入默认值。若该函数模块没有 requests.get 则直接透传调用。
         """
         requests_module = getattr(func, "__globals__", {}).get("requests")
         if requests_module is None or not hasattr(requests_module, "get"):
@@ -204,6 +222,7 @@ class AkshareFetcher(DataFetcher):
             logger.error("akshare不可用，无法获取指数列表")
             return []
         
+        # 不同来源返回的列名不一致，这里按候选列名依次兜底解析代码/名称并按代码去重
         def parse_indices(dataframe):
             if dataframe is None or dataframe.empty:
                 return []
@@ -446,6 +465,9 @@ class AkshareFetcher(DataFetcher):
             start_date: 开始日期，格式如'2023-01-01'
             end_date: 结束日期，格式如'2023-12-31'
             adjust: 复权类型，可选值：'qfq'(前复权), 'hfq'(后复权), None(不复权)
+            source: 指定唯一数据源（'stock_zh_a_daily'/'stock_zh_a_hist'），
+                None 时按权重随机排序后依次降级尝试
+        副作用：成功后把实际命中的数据源名写入 self.last_daily_source
             
         Returns:
             pd.DataFrame: 股票日K线数据
@@ -485,6 +507,7 @@ class AkshareFetcher(DataFetcher):
                     },
                 ),
             ]
+            # 指定 source 时只保留该源；否则打乱顺序，逐个降级尝试
             if source:
                 sources = [item for item in sources if item[0] == source]
                 if not sources:
@@ -516,6 +539,7 @@ class AkshareFetcher(DataFetcher):
                         start_date,
                         end_date,
                     )
+                    # _log_final=False：单源失败不在此处告警，交由外层汇总成一条失败日志
                     df = self._retry_wrapper(
                         source_func,
                         **source_kwargs,
@@ -737,6 +761,8 @@ class DataFetchFactory:
     用于创建不同类型的数据抓取器
     """
     
+    # 类级实例缓存：按 (类型, 参数) 复用 fetcher，进程内共享且无淘汰，
+    # 仅适合参数组合有限的场景
     _fetchers = {}
     
     @classmethod
@@ -885,12 +911,12 @@ def _get_and_process_financial_data(stock_financial_abstract_df,
     pd.DataFrame, 处理后的财务数据，格式为：股票代码在前，日期在后，指标最后
     """
     # 打印获取的数据
-    print(stock_financial_abstract_df)
+    logger.debug("%s", stock_financial_abstract_df)
     
     # 打印映射字典示例
-    print("\n--- 中文到英文指标映射示例 ---")
+    logger.debug("中文到英文指标映射示例")
     for chinese_key, english_abbr in list(CHINESE_TO_ENGLISH_MAPPING.items())[:5]:
-        print(f"{chinese_key} -> {english_abbr}")
+        logger.debug("%s -> %s", chinese_key, english_abbr)
     
     # 1. 提取指标信息（大分类、指标名称、英文缩写）
     indicator_info = stock_financial_abstract_df[['选项', '指标']].copy()

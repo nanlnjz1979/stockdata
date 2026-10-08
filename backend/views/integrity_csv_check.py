@@ -25,7 +25,7 @@ class CSVStdCheck(APIView):
     实现两个步骤的检测流程：
     1. 第一步：通过GET方法获取所有基础股票数据的结合
     2. 第二步：通过POST方法检测指定股票代码的CSV文件数据完整性和正确性
-    使用QuestDB数据库直接查询实际数据
+    数据源为 data/daily 下的 CSV 文件（不查数据库；QuestDB 已废弃）。
     """
     
     def get(self, request):
@@ -146,7 +146,7 @@ class CSVStdCheck(APIView):
                         if not large_deviation.empty:
                             deviation_count = len(large_deviation)
                             issues.append(f'检测到{deviation_count}条成交额与成交量不一致的异常记录')
-                        details['成交额成交量不一致_count'] = deviation_count
+                            details['成交额成交量不一致_count'] = deviation_count
                 except Exception as e:
                     issues.append(f'成交额一致性检查失败: {str(e)}')
             

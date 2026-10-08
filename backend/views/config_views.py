@@ -1,3 +1,9 @@
+"""定时任务参数配置接口（读写 MongoDB 的 schedule_configs）。
+
+路由：``GET|PUT /api/configs/schedule``、``POST /api/configs/schedule/apply``。
+PUT 为整集合覆盖写（先 delete_many({}) 再 insert_many），不是增量更新。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status

@@ -1813,6 +1813,7 @@
                 <button class="restore-chip" data-source="adjustFactor" role="tab" aria-selected="false">复权因子</button>
                 <button class="restore-chip" data-source="financial" role="tab" aria-selected="false">财务数据</button>
                 <button class="restore-chip" data-source="indexComponents" role="tab" aria-selected="false">指数成份</button>
+                <button class="restore-chip" data-source="swIndex" role="tab" aria-selected="false">申万数据</button>
               </div>
 
               <!-- 恢复区域容器 - 一次只显示一个面板 -->
@@ -2027,7 +2028,71 @@
                     </div>
                   </div>
                 </div>
-                
+
+                <!-- 申万数据恢复（按指数落盘：sw_index_download/<code>.csv 完整 + sw_index_append/<code>.csv 增量） -->
+                <div class="restore-panel" data-source="swIndex">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">申万数据恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从按指数目录恢复申万日频行情到 sw_index</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode">
+                      <input type="radio" name="swIndexMode" value="pipeline" checked />
+                      <span class="mode-name">合并后导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并增量目录到完整目录，打包 all.csv 后导入，导入成功后删除临时文件。日常增量装载用这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="swIndexMode" value="all" />
+                      <span class="mode-name">整目录导入</span>
+                      <span class="mode-desc">把完整目录下所有指数 CSV 合并成 all.csv 再整体导入。首次全量恢复用这个。</span>
+                    </label>
+                    <label class="restore-mode">
+                      <input type="radio" name="swIndexMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个指数 CSV 单独导入，进度最细但最慢。仅排查个别指数时用。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="swFileName" type="text" class="input" style="width: 300px;" value="data/sw_index_download" placeholder="data/sw_index_download" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="swRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="swRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                    <button id="swPipelineBtn" class="btn" type="button">一键装载</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="swRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
+                    <span id="swRestoreStatus" style="color: var(--muted);">就绪</span>
+                  </div>
+
+                  <div id="swPipelineProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                      <span id="swPipelineStageText">准备中…</span>
+                      <span id="swPipelineProgressText">0%</span>
+                    </div>
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
+                      <div id="swPipelineProgressBar" style="width: 0%; height: 20px; background-color: #52c41a; transition: width 0.3s ease;"></div>
+                    </div>
+                    <div id="swPipelineLog" style="margin-top: 8px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.6; color: var(--muted);"></div>
+                  </div>
+
+                  <div id="swRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                      <span>恢复进度：</span>
+                      <span id="swRestoreProgressText">0%</span>
+                    </div>
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
+                      <div id="swRestoreProgressBar" style="width: 0%; height: 20px; background-color: #2196F3; transition: width 0.3s ease;"></div>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- RESULTING AREA -->
                 <div style="margin-top: 16px; margin-bottom: 16px; padding: 16px; background-color: var(--panel); border-radius: 6px; width: 100%;">
                 

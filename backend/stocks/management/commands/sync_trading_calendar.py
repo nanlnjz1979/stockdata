@@ -1,3 +1,10 @@
+"""将中国A股交易日历全量同步并发布到 ClickHouse。
+
+发布是「快照」语义：每次执行生成一个新 snapshot，覆盖范围由数据源决定，
+数据源发布新年度休市安排后重跑本命令即可，无需改代码。下游（数据巡检、
+数据健康看板等）读取的是「已发布快照」，故本命令是它们的前置依赖。
+"""
+
 from datetime import date
 
 from django.core.management.base import BaseCommand, CommandError

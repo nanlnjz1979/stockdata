@@ -85,6 +85,12 @@ def _normalize_dates(rows):
 
 
 class DataIntegrityCheckView(APIView):
+    """个股维度的数据完整性检查。
+
+    GET  /api/stocks/integrity/check   完整性统计 + 分页的代码列表（?page=&page_size=&list=）
+    POST /api/stocks/integrity/check   单股票检查（请求体 {"stock_code": "..."}）
+    """
+
     # 代码列表默认页大小与上限：避免一次回 ~4800 个代码把响应撑大
     DEFAULT_PAGE_SIZE = 500
     MAX_PAGE_SIZE = 2000
@@ -164,7 +170,7 @@ class DataIntegrityCheckView(APIView):
             # 确保连接被正确归还到连接池
             if conn:
                 put_conn(conn)
-    from global_config.stock_info import StockInfo
+
     def post(self, request):
         """对单个股票进行完整性检查 - 从ClickHouse数据库获取数据，使用数据库连接池"""
         # 1. 参数验证
@@ -286,8 +292,8 @@ class DataIntegrityCheckView(APIView):
                     issues.append(f'数据更新不及时，最近数据日期为{latest_date}')
             except ValueError as e:
                 # 如果日期格式不正确，记录为问题
-                print(f"异常值: {latest_date}")
-                print(f"异常信息: {str(e)}")
+                logger.warning(f"日期格式异常值: {latest_date}")
+                logger.warning(f"日期解析异常: {str(e)}")
                 issues.append(f'日期格式错误: {latest_date}')
         
         return issues

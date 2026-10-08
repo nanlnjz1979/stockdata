@@ -1,3 +1,9 @@
+"""股票日线增量更新任务。
+
+对每只股票，从 stock_daily 已有数据的次日增量抓到「最近交易日」，写入 ClickHouse
+（仅不复权；复权由 fq_factor 视图计算）。生成阶段按参数指纹去重：相同
+(code, start_date, end_date) 已在待处理/处理中队列中的不再重复入队。
+"""
 import os
 import json
 import logging
@@ -335,7 +341,7 @@ class IncrementalUpdateTask(BaseTask):
     1. 检查指定股票代码在stock_daily表中的最后更新日期
     2. 如果有最后更新日期，则从该日期的次日开始拉取数据
     3. 如果没有历史数据，则从较早日期开始拉取（可配置默认起始日期）
-    4. 使用ak.stock_zh_a_hist获取数据并写入QuestDB
+    4. 使用ak.stock_zh_a_hist获取数据并写入ClickHouse
     """
 
     def __init__(self, orm = None):
@@ -343,6 +349,12 @@ class IncrementalUpdateTask(BaseTask):
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
 
     def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
+        """扫描全部股票，为存在增量区间的股票逐个入队，返回各跳过原因的计数。
+
+        跳过规则：起止同区间（无新增）、区间全为非交易日、队列里已有同参数任务。
+        dry_run=True 时只统计不入队。注意：循环内会覆盖 self.task_* 字段，逐个
+        调用 super().generate()。
+        """
         # 在生成前配置必要字段
         self.task_type = task_type
         self.task_desc = task_desc
@@ -482,6 +494,11 @@ class IncrementalUpdateTask(BaseTask):
     def taskID(cls) -> str:
         return "STOCK_Update"
     def run(self, conn=None, params_str: str = None) -> bool:
+        """执行单只股票的增量抓取与写入；返回是否至少写入一行。
+
+        统一只抓不复权（兼容旧任务里的 adjust 参数）；写入前做价格尺度校验
+        （_reject_amplified_daily），尺度异常且无可用备用源时丢弃该批。
+        """
         # 检查参数
         if params_str:
             self.params_str = params_str
@@ -644,5 +661,3 @@ class IncrementalUpdateTask(BaseTask):
                     conn_local.close()
                 except Exception:
                     pass
-
-        return False

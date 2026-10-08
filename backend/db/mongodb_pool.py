@@ -1,3 +1,14 @@
+"""MongoDB 连接池（进程内全局单例）。
+
+MongoDB 在 stockdata 里只承载**任务队列**（`stocks/tasks/tasksOrm.py` 的 tasks 集合）
+与调度配置，不存业务行情数据（行情在 ClickHouse）。
+
+- `get_mongo_conn()` 借出、`put_mongo_conn()` 归还；借出后必须在 finally 归还。
+- 连接有存活上限（默认 1 小时），借出/归还时用 `admin.command('ping')` 探活。
+- 驱动缺失时 `MONGO_AVAILABLE=False`，此时取连接会抛 ImportError——本机未装/未起
+  MongoDB 时属预期，不影响 ClickHouse 链路。
+"""
+
 import threading
 import logging
 import time

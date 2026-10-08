@@ -1,3 +1,10 @@
+"""股票日线数据查询接口，供 QWeSDK 调用。
+
+按 symbol 与日期范围返回日线。数据源由请求参数或配置（data_source）决定：
+database 走 ClickHouse，csv 读本地文件。输出列顺序固定为
+[date, open, high, low, close, volume, amount, outstanding_share, turnover]。
+"""
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -33,7 +40,7 @@ class DailyDataView(APIView):
             # 尝试使用连接池获取连接
             conn = get_conn()
             
-            # clickhouse-driver 不支持 %s 占位符；code/日期已在上层校验。
+            # 直接内联（code/日期已在上层校验，无注入面）；未走 %s 参数化是沿用既有写法。
             where_sql = (
                 f"WHERE code = '{code}' "
                 f"AND date >= '{start_date}' "
@@ -107,6 +114,8 @@ class DailyDataView(APIView):
                     # 处理异常情况
                     td_s = str(td).split('T')[0].split(' ')[0]
                 
+                # 输出列顺序固定为 [date, open, high, low, close, volume, amount,
+                # outstanding_share, turnover]，故按 r 的下标重排（源 SELECT 顺序不同）
                 items.append([
                      td_s,
                      r[1],
@@ -168,7 +177,7 @@ class DailyDataView(APIView):
                             # 处理可能的时间部分
                             if 'T' in td_s or ' ' in td_s:
                                 td_s = td_s.split('T')[0].split(' ')[0]
-                        except:
+                        except Exception:
                             td_s = str(date)
                     
                     items.append([

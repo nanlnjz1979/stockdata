@@ -9,13 +9,15 @@ logger = logging.getLogger(__name__)
 
 class BaseTask(ABC):
     """
-    抽象基础任务类（面向 QuestDB 的 ORM 适配器）：
-    - 生成任务：通过“ORM对象”的方法写入 QuestDB 的 tasks 表
+    抽象基础任务类（面向任务 ORM 的适配器，当前实现为 MongoDB 的 QtasksOrm）：
+    - 生成任务：通过“ORM对象”的方法写入 tasks 集合
       期望 ORM 对象至少实现：
         * insert_task(task_id, task_type, task_desc, task_params, priority, status)
         * update_task_status(task_id, status)
     - 运行任务：默认流程更新任务状态（待处理→处理中→成功/失败）
     子类必须实现 `run()` 执行具体逻辑。
+
+    生命周期：task_id 在 generate() 前为 None；params_str 始终为 JSON 字符串。
     """
 
     def __init__(
@@ -35,6 +37,12 @@ class BaseTask(ABC):
 
     @staticmethod
     def _ensure_json_str(params: Optional[Union[Dict[str, Any], str]]) -> str:
+        """把任务参数统一规整为 JSON 字符串，供 ORM 原样入库。
+
+        - None -> "{}"；dict -> 直接序列化；
+        - 字符串先尝试解析为 JSON；解析成非对象（裸字符串/数字等）时包成 {"value": ...}；
+        - 任何异常都兜底为合法 JSON，保证返回的一定是可入库的字符串。
+        """
         if params is None:
             return "{}"
         if isinstance(params, dict):
@@ -58,8 +66,9 @@ class BaseTask(ABC):
             raise AttributeError(
                 'ORM对象需实现 insert_task(task_id, task_type, task_desc, task_params, priority, status)'
             )
-        # 检查是否已存在相同 task_type 与 task_params 的记录
-        
+        # 去重不在本方法内做：调用方若需避免重复入队（相同 task_type/task_params），
+        # 应在调用 generate() 前自行比对队列中已有的任务。
+
         try:
             self.orm.insert_task(
                 self.task_id,

@@ -1,3 +1,14 @@
+/**
+ * 「分析」页仪表盘模块。
+ *
+ * 管理四个子面板（市场概览 / 行业排行 / 数据健康 / 个股详情）的切换与按需加载：
+ * 进入面板只显示占位提示，真正抓数由各面板右上角刷新按钮触发；加载成功后记入
+ * loaded 集合，切回面板时保留已加载数据、不重复请求（进面板不自动请求是刻意设计）。
+ * 「个股详情」同时承载复权日线与财务指标图表，并把原「查询→历史行情」明细表并入此处。
+ *
+ * 依赖全局：API_BASE、echarts；数据健康面板的空态由 market-data.js 暴露的
+ * window.showHealthIdle 提供。
+ */
 (function initStockAnalysisDashboard() {
   const root = document.getElementById('analysis');
   if (!root) return;
