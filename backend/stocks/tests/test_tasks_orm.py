@@ -6,6 +6,7 @@ QtasksOrm 是队列的存储层，任务状态机（待处理 → 处理中 → 
 """
 
 from unittest.mock import MagicMock
+import weakref
 
 from django.test import SimpleTestCase
 
@@ -258,6 +259,24 @@ class TaskLockTests(OrmTestCase):
     def test_different_ids_get_different_locks(self):
         orm = self.make_orm()
         self.assertIsNot(orm._get_task_lock("t1"), orm._get_task_lock("t2"))
+
+    def test_lock_is_reclaimed_when_no_longer_held(self):
+        # 锁以弱引用保存：无人持有时自动回收，_task_locks 不随处理过的 task_id 无界增长
+        import gc
+        orm = self.make_orm()
+        orm._task_locks = weakref.WeakValueDictionary()
+        lock = orm._get_task_lock("t1")
+        self.assertIn("t1", orm._task_locks)
+        del lock
+        gc.collect()
+        self.assertNotIn("t1", orm._task_locks)
+
+    def test_lock_survives_while_held(self):
+        # 持有期间必须仍是同一把锁，否则并发互斥会被破坏
+        orm = self.make_orm()
+        orm._task_locks = weakref.WeakValueDictionary()
+        held = orm._get_task_lock("t1")
+        self.assertIs(orm._get_task_lock("t1"), held)
 
 
 class BulkResetTests(OrmTestCase):

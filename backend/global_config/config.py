@@ -1,8 +1,8 @@
 """调度配置（GlobalConfig）。
 
 调度配置的**真值源是 MongoDB 的 `schedule_configs` 集合**：`GlobalConfig()` 初始化时读入
-内存字典，缺省项用 `DEFAULT_SCHEDULE_CONFIGS` 补全后回写；`stocks/tasks/scheduler.py`
-据此注册定时任务。
+内存字典，缺省项用 `DEFAULT_SCHEDULE_CONFIGS` 补全；仅在确有缺省项被补入时才回写库，
+`stocks/tasks/scheduler.py` 据此注册定时任务。
 
 注意：顶部直接 `from db.mongodb_pool import ...`（而非 `from db import ...`）是为了避开
 global_config → db → global_config.file_config 的循环导入，不要改回去。
@@ -80,12 +80,19 @@ class GlobalConfig:
                     }
             
             # 如果默认配置项不在_schedule_configs中，则补充进去
+            added_defaults = False
             for key, value in self.DEFAULT_SCHEDULE_CONFIGS.items():
                 if key not in self._schedule_configs:
                     self._schedule_configs[key] = value
+                    added_defaults = True
 
-            # 将补充后的配置写回数据库
-            self.save_all_schedule_configs_to_db(conn)
+            # 仅在确实补入了缺失的默认项时才回写。
+            # save_all_schedule_configs_to_db 是「先 delete_many({}) 再 insert_many」的
+            # 整集合覆盖写，若无条件执行，纯只读构造也会先清空再重写库里的配置；
+            # 默认项齐全时库与内存本就一致，跳过写回既保持「缺失项会被补进去」的语义，
+            # 又避免只读路径产生破坏性写入。
+            if added_defaults:
+                self.save_all_schedule_configs_to_db(conn)
         finally:
             # 如果是自动获取的连接，则关闭
             if should_close and conn:

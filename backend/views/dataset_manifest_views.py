@@ -45,10 +45,10 @@ class DatasetVersionListView(APIView):
         try:
             conn = get_conn()
             records = list_published(conn, dataset_id)
-        except Exception as exc:
+        except Exception:
             logger.exception("读取数据集版本列表失败")
             return Response(
-                {"success": False, "message": f"读取版本列表失败: {exc}"},
+                {"success": False, "message": "读取版本列表失败"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
         finally:
@@ -86,11 +86,11 @@ class DatasetVersionDetailView(APIView):
                 {"success": False, "message": str(exc)},
                 status=status.HTTP_409_CONFLICT,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("读取数据集 Manifest 失败 dataset=%s version=%s",
                              dataset_id, version)
             return Response(
-                {"success": False, "message": f"读取 Manifest 失败: {exc}"},
+                {"success": False, "message": "读取 Manifest 失败"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
         finally:
@@ -143,11 +143,11 @@ class DatasetRegistrationView(APIView):
                 {"success": False, "message": str(exc)},
                 status=status.HTTP_409_CONFLICT,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("导出登记请求体失败 dataset=%s version=%s",
                              dataset_id, version)
             return Response(
-                {"success": False, "message": f"导出登记请求体失败: {exc}"},
+                {"success": False, "message": "导出登记请求体失败"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
         finally:

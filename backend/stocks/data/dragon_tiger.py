@@ -28,13 +28,14 @@ def _query_dragon_tiger(ingest_date: str = None, query_type: str = None):
         SELECT code, name, buy_amount, buy_times, 
                sell_amount, sell_times, net_amount, query_type 
         FROM inst_trading_tracker 
-        WHERE ingest_date = %s
+        WHERE ingest_date = %(ingest_date)s
         """
-        params = [ingest_date]
+        # clickhouse-driver 只对 dict 参数做 %(name)s 替换；传 list 会被当成 INSERT 数据。
+        params = {'ingest_date': ingest_date}
         
         if query_type:
-            sql += " AND query_type = %s"
-            params.append(query_type)
+            sql += " AND query_type = %(query_type)s"
+            params['query_type'] = query_type
         
         rows = conn.execute(sql, params) or []
         
@@ -57,10 +58,13 @@ def _query_dragon_tiger(ingest_date: str = None, query_type: str = None):
 
 class DragonTigerView(APIView):
     def get(self, request):
-        """龙虎榜列表数据，支持按ingest_date和query_type筛选。如果不提供ingest_date，默认查询当天数据。"""
+        """龙虎榜列表数据，支持按ingest_date和query_type筛选。如果不提供ingest_date，默认查询当天数据。
+
+        榜单类型参数名为 query_type；为兼容旧前端/调用方，同时接受历史名 symbol。
+        """
         # 获取查询参数
         ingest_date = request.query_params.get('date')
-        query_type = request.query_params.get('symbol')
+        query_type = request.query_params.get('query_type') or request.query_params.get('symbol')
         
         # 统一日期格式：兼容 YYYYMMDD 与 YYYY-MM-DD，最终转为 YYYY-MM-DD
         if ingest_date and ingest_date != 'None':

@@ -37,19 +37,27 @@ def _alert_if_expiring():
 def sync_trading_calendar_job():
     """轻量调度器入口：每日同步一份完整交易日历快照，并做到期检查。
 
-    返回本次快照的 snapshot_id。
+    返回本次快照的 snapshot_id。同步失败时仍会执行到期检查（两者解耦），
+    随后把同步异常重新抛出，交由调度器记录为任务失败。
     """
     conn = get_conn()
+    snapshot_id = None
+    sync_error = None
     try:
         snapshot_id = sync_trading_calendar(conn)
         logger.info("交易日历同步完成 snapshot_id=%s", snapshot_id)
+    except Exception as exc:
+        sync_error = exc
+        logger.exception("交易日历同步失败")
     finally:
         put_conn(conn)
 
-    # 到期检查与同步解耦：同步失败不应吞掉到期告警，反之亦然
+    # 到期检查与同步解耦：无论同步成败都要检查，同步失败不应吞掉到期告警
     try:
         _alert_if_expiring()
     except Exception:
         logger.exception("交易日历到期检查失败")
 
+    if sync_error is not None:
+        raise sync_error
     return snapshot_id

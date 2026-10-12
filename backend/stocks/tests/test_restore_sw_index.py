@@ -130,3 +130,38 @@ class ProcessAllSwIndexTests(SimpleTestCase):
             # 导入成功后临时文件被删除
             self.assertFalse(os.path.exists(captured["path"]))
             self.assertEqual(os.path.basename(captured["path"]), "all.csv")
+
+
+class ImportCsvStreamingTests(SimpleTestCase):
+    """全量导入必须把文件对象交给 requests 流式发送，不能整份读进内存。"""
+
+    def test_post_streams_file_object(self):
+        from unittest.mock import MagicMock, patch
+
+        from views import restore_import
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "all.csv")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("code,date\n000001,2026-01-01\n")
+
+            captured = {}
+
+            def fake_post(url, **kwargs):
+                data = kwargs.get("data")
+                # 关键：data 应是可 read 的文件对象（流式），而非 bytes/str
+                captured["is_file_obj"] = hasattr(data, "read")
+                captured["content"] = data.read()
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.text = ""
+                return resp
+
+            with patch.object(restore_import.requests, "post", side_effect=fake_post):
+                success, message, _ = restore_import.import_csv_to_database(
+                    path, "daily", schema="(code, date)"
+                )
+
+            self.assertTrue(success, message)
+            self.assertTrue(captured["is_file_obj"])
+            self.assertIn(b"000001", captured["content"])

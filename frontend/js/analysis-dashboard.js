@@ -20,6 +20,10 @@
   const charts = { price: null, financial: null };
   let financialRecords = [];
   let priceRows = [];
+  // 请求序号：连续查询 A→B 时，A 的旧响应可能在 B 之后返回并覆盖新图表/明细。
+  // 每次发起查询自增，回调前比对，过期响应直接丢弃。
+  let stockLoadToken = 0;
+  let detailLoadToken = 0;
 
   // 财务指标元数据：code -> [中文名, 单位]。单位决定 Y 轴/提示的格式。
   // 与后端 backend/views/analysis_views.py 的 FINANCIAL_FIELDS 保持一致。
@@ -464,6 +468,7 @@
   }
 
   async function loadStock(code) {
+    const token = ++stockLoadToken; // 本次请求序号；过期响应据此丢弃
     const detailState = document.getElementById('stockDetailState');
     const financialState = document.getElementById('stockFinancialState');
     document.getElementById('stockDetailSubtitle').textContent = `${code} · 前复权日线、财务指标与历史行情明细`;
@@ -477,17 +482,26 @@
     const dailyPath = `/api/stocks/data/daily?code=${code}&adjust=qfq&data_source=database&start_date=${formatDate(start)}&end_date=${formatDate(end)}`;
 
     const dailyRequest = getJson(dailyPath).then((rows) => {
+      if (token !== stockLoadToken) return; // 已被更新的查询取代，丢弃
       if (!Array.isArray(rows)) throw new Error(rows.error || '日线响应格式不正确');
       setPriceChart(rows);
       if (rows.length) setState(detailState, `日线 ${rows[0][0]} 至 ${rows[rows.length - 1][0]} · ${rows.length} 个交易日`);
-    }).catch((error) => setState(detailState, `${error.message}。请重试。`, 'error'));
+    }).catch((error) => {
+      if (token !== stockLoadToken) return;
+      setState(detailState, `${error.message}。请重试。`, 'error');
+    });
 
     const financialRequest = getJson(`/api/stocks/analysis/stocks/${code}/financials`).then((data) => {
+      if (token !== stockLoadToken) return; // 已被更新的查询取代，丢弃
       financialRecords = data.records || [];
       renderFinancialChart();
-    }).catch((error) => setState(financialState, `${error.message}。请重试。`, 'error'));
+    }).catch((error) => {
+      if (token !== stockLoadToken) return;
+      setState(financialState, `${error.message}。请重试。`, 'error');
+    });
 
     await Promise.all([dailyRequest, financialRequest, loadDetailTable(code)]);
+    if (token !== stockLoadToken) return;
     charts.price?.resize();
     charts.financial?.resize();
   }
@@ -554,6 +568,7 @@
   }
 
   async function loadDetailTable(code = selected.stockCode) {
+    const token = ++detailLoadToken; // 本次请求序号；过期响应据此丢弃
     const body = document.getElementById('stockDetailTable');
     const stateEl = document.getElementById('stockDetailTableState');
     if (!body) return;
@@ -572,12 +587,14 @@
     setState(stateEl, '加载行情明细中...');
     try {
       const rows = await getJson(`/api/stocks/data/daily?${params.toString()}`);
+      if (token !== detailLoadToken) return; // 已被更新的查询取代，丢弃
       if (!Array.isArray(rows)) throw new Error(rows.error || '行情明细响应格式不正确');
       detailTable.rows = rows;
       detailTable.page = 1;
       renderDetailTable();
       setState(stateEl, rows.length ? `共 ${rows.length} 个交易日` : '该区间暂无行情数据。', rows.length ? '' : 'empty');
     } catch (error) {
+      if (token !== detailLoadToken) return; // 过期响应的错误也不展示
       detailTable.rows = [];
       renderDetailTable();
       setState(stateEl, `${error.message}。请重试。`, 'error');

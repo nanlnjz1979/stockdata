@@ -465,7 +465,12 @@ class CSVStdCheck(APIView):
             per_column = {}
             for col in ['date', 'open', 'close', 'high', 'low']:
                 if col in df.columns:
-                    c = int(df[col].isnull().sum())
+                    # CSV 以 keep_default_na=False/na_values=[] 读入，空单元格是 '' 而非 NaN，
+                    # 故不能只看 isnull()；空白字符串同样按缺失计，否则「字段缺失」恒为 0
+                    # 从不触发。保留读取口径不变（字面量 "NA" 仍视为值而非缺失）。
+                    series = df[col]
+                    missing_mask = series.isna() | (series.astype(str).str.strip() == '')
+                    c = int(missing_mask.sum())
                     missing_count += c
                     if c:
                         per_column[f'{col}_missing_count'] = c

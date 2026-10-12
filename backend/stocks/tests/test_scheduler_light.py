@@ -5,6 +5,7 @@
 失败不影响调度循环。
 """
 
+import os
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -204,6 +205,63 @@ class LifecycleTests(TestCase):
         self.assertTrue(scheduler_light.start_scheduler())
         # 二次启动不应创建第二个线程
         self.assertFalse(scheduler_light.start_scheduler())
+
+    def test_stop_resets_thread_handle(self):
+        # stop 后句柄应复位为 None，否则 is_running() 会一直看到已结束的线程
+        scheduler_light.stop_scheduler()
+        scheduler_light.start_scheduler()
+        self.assertIsNotNone(scheduler_light._scheduler_thread)
+        scheduler_light.stop_scheduler()
+        self.assertIsNone(scheduler_light._scheduler_thread)
+        self.assertFalse(scheduler_light.is_running())
+        # 再次启动应能正常工作（句柄复位不会破坏幂等）
+        self.assertTrue(scheduler_light.start_scheduler())
+
+
+class ProcessLockTests(TestCase):
+    """跨进程调度锁：多 worker 部署下只有拿到锁的进程启动调度线程。"""
+
+    def tearDown(self):
+        scheduler_light.stop_scheduler()
+
+    def test_start_acquires_and_stop_releases_lock(self):
+        scheduler_light.stop_scheduler()
+        self.assertIsNone(scheduler_light._scheduler_lock_fh)
+        self.assertTrue(scheduler_light.start_scheduler())
+        self.assertIsNotNone(scheduler_light._scheduler_lock_fh)
+        scheduler_light.stop_scheduler()
+        self.assertIsNone(scheduler_light._scheduler_lock_fh)
+
+    def test_repeated_start_keeps_single_lock(self):
+        # 已在运行时二次 start 不重复获取锁，句柄不变
+        scheduler_light.stop_scheduler()
+        self.assertTrue(scheduler_light.start_scheduler())
+        fh = scheduler_light._scheduler_lock_fh
+        self.assertFalse(scheduler_light.start_scheduler())
+        self.assertIs(scheduler_light._scheduler_lock_fh, fh)
+
+    def test_does_not_start_when_lock_unavailable(self):
+        # 拿不到锁（flock 抛错）→ 不启动调度线程，句柄不持有
+        scheduler_light.stop_scheduler()
+        with patch("fcntl.flock", side_effect=OSError("held by another process")):
+            self.assertFalse(scheduler_light.start_scheduler())
+        self.assertFalse(scheduler_light.is_running())
+        self.assertIsNone(scheduler_light._scheduler_lock_fh)
+
+    def test_excludes_another_holder(self):
+        # 另开一个 fd 持有同一把锁，模拟「另一进程在调度」→ 本进程不启动
+        scheduler_light.stop_scheduler()
+        path = scheduler_light._scheduler_lock_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        holder = open(path, "a+")
+        try:
+            import fcntl
+
+            fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(scheduler_light.start_scheduler())
+            self.assertFalse(scheduler_light.is_running())
+        finally:
+            holder.close()
 
 
 class BuildSchedulesTests(TestCase):

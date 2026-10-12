@@ -14,6 +14,7 @@ from django.test import SimpleTestCase
 
 from views.restore_rows import (
     _get_restore_schema,
+    _get_restore_columns,
     _is_stock_restore_file,
     _normalize_daily_row,
     _rewrite_csv_with_header,
@@ -193,3 +194,45 @@ class SwIndexLoadableTests(SimpleTestCase):
         from views.restore_backup import LOADABLE_TABLES
 
         self.assertIn("sw_index", LOADABLE_TABLES)
+
+
+class RestoreColumnsTests(SimpleTestCase):
+    """列清单单一真值源：`_get_restore_columns` 从 schema 派生，供合并链路复用。"""
+
+    def test_stock_daily_columns(self):
+        self.assertEqual(
+            _get_restore_columns("stock_daily"),
+            ["code", "date", "open", "close", "high", "low",
+             "volume", "amount", "turnover", "outstanding_share"],
+        )
+
+    def test_stock_daily_all_is_alias(self):
+        self.assertEqual(_get_restore_columns("stock_daily_all"),
+                         _get_restore_columns("stock_daily"))
+
+    def test_columns_are_schema_derived(self):
+        # 解析结果必须与 schema 里的列名完全一致（顺序、去空格）
+        for table in ("stock_daily", "fq_factor", "sw_index", "stock_index"):
+            with self.subTest(table=table):
+                schema, _ = _get_restore_schema(table)
+                expected = [c.strip() for c in schema.strip().strip("()").split(",")]
+                self.assertEqual(_get_restore_columns(table), expected)
+
+    def test_merge_all_csv_header_matches_schema_columns(self):
+        # 合并 all.csv 写出的表头应与 _get_restore_columns 同源
+        from views.restore_backup import _merge_stock_csvs_to_all
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "600000.csv")
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(["code", "date", "open", "close", "high", "low",
+                                 "volume", "amount", "turnover", "outstanding_share"])
+                writer.writerow(["600000", "2026-01-02", "10", "11", "11.2",
+                                 "10.4", "1000", "10500", "0.1", "1e9"])
+
+            merged_path, *_ = _merge_stock_csvs_to_all(directory, table_name="stock_daily")
+            with open(merged_path, newline="", encoding="utf-8") as fh:
+                header = next(csv.reader(fh))
+
+        self.assertEqual(header, _get_restore_columns("stock_daily"))

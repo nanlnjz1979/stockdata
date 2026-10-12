@@ -6,8 +6,8 @@
  * dry-run 预览请求(fetchDryRun)、亮/暗主题切换。
  *
  * 注意：本文件以经典脚本(非 ES module)方式加载，MemoryManager / API_BASE / qs /
- * qsa / toast / showConfirmDialog / fetchDryRun 均为全局符号，被 market-data、
- * analysis-dashboard、status-update、tasks-config、backup-sync 等模块直接引用。
+ * qsa / toast / showConfirmDialog / fetchDryRun / escapeHtml 均为全局符号，被
+ * market-data、analysis-dashboard、status-update、tasks-config、backup-sync 等模块直接引用。
  */
 
 // =======================================
@@ -217,15 +217,36 @@ function qs(sel) { return document.querySelector(sel); }
 function qsa(sel) { return Array.from(document.querySelectorAll(sel)); }
 // 轻量提示：写入 #toast 元素，timeout 毫秒后自动隐藏；隐藏用的定时器注册进
 // MemoryManager，便于统一回收。
-function toast(msg, timeout = 2200) {
+// 第二参兼容三种写法：number=超时毫秒；string=级别（如 'error'，用于着色）；
+// object={timeout, level}。注意：'error' 这类级别不能被当成超时（否则 0ms 一闪而过）。
+function toast(msg, options = 2200) {
+  let timeout = 2200;
+  let level = '';
+  if (typeof options === 'number') {
+    timeout = options;
+  } else if (typeof options === 'string') {
+    level = options;
+  } else if (options && typeof options === 'object') {
+    timeout = options.timeout ?? timeout;
+    level = options.level ?? '';
+  }
   const el = qs('#toast');
   el.textContent = msg;
   el.style.display = 'block';
+  el.classList.toggle('toast-error', level === 'error');
   const toastTimeout = setTimeout(() => { el.style.display = 'none'; }, timeout);
   MemoryManager.registerTimeout('toast_' + Date.now(), toastTimeout);
 }
 // 后端 API 基址；各业务模块的 fetch 均以此为前缀拼接（本地开发固定端口）。
 const API_BASE = 'http://127.0.0.1:8000';
+
+// 统一的 HTML 转义助手：把外部/后端返回的字符串安全地拼进 innerHTML，
+// 防止数据里的 < > " ' & 破坏结构或注入脚本。
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
 
 // 统一的确认对话框：复用 .dialog-overlay/.dialog 样式（主题安全）。
 // 供各模块在「一键重活」前做二次确认，避免误触发大量任务。

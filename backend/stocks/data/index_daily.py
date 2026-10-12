@@ -30,13 +30,18 @@ class IndexDailySummaryView(APIView):
             conn = get_conn()
             totals = conn.execute("SELECT uniqExact(code), count(), max(date) FROM index_daily")
             index_count, row_count, latest = (totals[0] if totals else (0, 0, None))
+            # index_daily 是 ReplacingMergeTree(_version)，ORDER BY (code, date)：
+            # 同一 (code, date) 允许多版本共存，需按 _version 取最新。概况要的是
+            # 「每个指数最新日期那一行」，故用 tuple(date, _version) —— date 定最新
+            # 日期、_version 作同键去重 tie-break（与明细视图口径一致；参见
+            # db_script/stock_data_vv.sql 的 argMax(close, tuple(date, _version))）。
             rows = conn.execute(
                 """
                 SELECT
                     code,
-                    argMax(name, date) AS name,
+                    argMax(name, tuple(date, _version)) AS name,
                     max(date) AS last_date,
-                    argMax(close, date) AS close
+                    argMax(close, tuple(date, _version)) AS close
                 FROM index_daily
                 GROUP BY code
                 ORDER BY code
@@ -84,9 +89,10 @@ class IndexDailyDataView(APIView):
         conn = None
         try:
             conn = get_conn()
-            # code 已校验为 6 位数字、日期已格式化为 YYYY-MM-DD，无注入面
+            # code 已校验为 6 位数字、日期已格式化为 YYYY-MM-DD；仍走 dict 参数化
+            # 而非 f-string 拼接，与 dragon_tiger.py 保持一致、杜绝注入面。
             rows = conn.execute(
-                f"""
+                """
                 SELECT
                     date,
                     argMax(name, _version) AS name,
@@ -96,10 +102,11 @@ class IndexDailyDataView(APIView):
                     argMax(low, _version) AS low,
                     argMax(volume, _version) AS volume
                 FROM index_daily
-                WHERE code = '{code}' AND date >= '{start_date}' AND date <= '{end_date} 23:59:59'
+                WHERE code = %(code)s AND date >= %(start_date)s AND date <= %(end_date)s
                 GROUP BY date
                 ORDER BY date DESC
-                """
+                """,
+                {'code': code, 'start_date': start_date, 'end_date': f"{end_date} 23:59:59"},
             )
             items = [
                 {

@@ -696,9 +696,20 @@
   // 一键装载：把「合并追加目录 -> 生成 all.csv -> 导入 ClickHouse」串成一次操作。
   // 原先这三步要在页面上分别手工触发，增量数据会一直堆在 append 目录里。
   // 股票与申万共用同一套流程，只是路径/表名/元素不同。
-  async function runLoadPipeline({ mainPath, appendPath, tableName, button, statusEl, progressContainer, progressBar, progressText, stageText, logEl, logSource }) {
-    if (!confirm(`将对 ${mainPath} 执行「合并 -> 打包 -> 导入 ${tableName}」，确定继续吗？`)) return;
+  // 入口先经统一确认弹窗（core.js showConfirmDialog）二次确认；取消/关闭时不触发
+  // onConfirm，后续逻辑不会执行（与原生 confirm() 的「取消即返回」等价）。
+  async function runLoadPipeline(options) {
+    const { mainPath, tableName } = options;
+    window.showConfirmDialog({
+      title: '确认一键装载',
+      bodyHtml: `将对 <code>${escapeHtml(mainPath)}</code> 执行「合并 → 打包 → 导入 ${escapeHtml(tableName)}」，确定继续吗？`,
+      confirmText: '继续装载',
+      onConfirm: () => runLoadPipelineConfirmed(options),
+    });
+  }
 
+  // 确认后真正执行装载流程（原 runLoadPipeline 主体，去掉原生 confirm）。
+  async function runLoadPipelineConfirmed({ mainPath, appendPath, tableName, button, statusEl, progressContainer, progressBar, progressText, stageText, logEl, logSource }) {
     const stageLabels = {
       queued: '排队中…',
       merging: '阶段 1/3：合并追加目录',
@@ -1274,29 +1285,6 @@
   });
 })();
 
-// 全局函数 - 下载备份文件（功能待实现）
-function downloadBackup(backupId) {
-  toast('备份下载功能尚未实现，后端API待开发');
-}
-
-// 全局函数 - 删除备份文件
-function deleteBackup(backupId) {
-  if (confirm(`确定要删除备份文件 ${backupId} 吗？`)) {
-    console.log(`删除备份文件: ${backupId}`);
-    
-    // 找到并删除表格行
-    const rows = document.querySelectorAll('#backupTable tr');
-    for (let row of rows) {
-      if (row.cells[0].textContent === backupId) {
-        row.remove();
-        break;
-      }
-    }
-    
-    toast(`备份文件 ${backupId} 已删除`);
-  }
-}
-
 (function initIndexDailyPage() {
   const refreshBtn = qs('#indexDailyRefresh');
   const fullBtn = qs('#indexDailyFull');
@@ -1326,6 +1314,7 @@ function deleteBackup(backupId) {
   const queryState = { rows: [], page: 1 };
   const catalogState = { all: [], filtered: [], page: 1 };
   let queryChart = null;
+  let lastChartRows = []; // 最近一次绘制的走势数据，供主题切换时按新配色重绘
 
   function formatNumber(value) {
     const number = Number(value);
@@ -1546,8 +1535,20 @@ function deleteBackup(backupId) {
     });
   }
 
+  // 走势图配色跟随主题：暗色下坐标轴/分割线用浅色，否则深色文字在深底不可读。
+  // 与 analysis-dashboard.js 的 chartTheme 取值保持一致。
+  function chartTheme() {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    return {
+      text: dark ? '#cbd5e1' : '#667085',
+      border: dark ? '#334155' : '#e5e7eb',
+      line: dark ? '#62a0ff' : '#1677ff'
+    };
+  }
+
   // 收盘价走势图。接口按日期倒序返回，画图前反转为时间正序。
   function renderChart(rows) {
+    lastChartRows = rows || [];
     if (!chartEl || typeof echarts === 'undefined') return;
     if (!rows.length) {
       chartEl.style.display = 'none';
@@ -1556,6 +1557,7 @@ function deleteBackup(backupId) {
     }
     chartEl.style.display = 'block';
     if (!queryChart) queryChart = echarts.init(chartEl);
+    const theme = chartTheme();
     const ordered = rows.slice().reverse();
     queryChart.setOption({
       grid: { left: 56, right: 16, top: 24, bottom: 28 },
@@ -1563,17 +1565,23 @@ function deleteBackup(backupId) {
       xAxis: {
         type: 'category',
         data: ordered.map((r) => r.date),
-        axisLabel: { fontSize: 10 },
+        axisLabel: { fontSize: 10, color: theme.text },
+        axisLine: { lineStyle: { color: theme.border } },
       },
-      yAxis: { type: 'value', scale: true, axisLabel: { fontSize: 10 } },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { fontSize: 10, color: theme.text },
+        splitLine: { lineStyle: { color: theme.border } },
+      },
       series: [{
         name: '收盘',
         type: 'line',
         showSymbol: false,
         smooth: false,
         data: ordered.map((r) => r.close),
-        lineStyle: { width: 1.5, color: '#1677ff' },
-        areaStyle: { opacity: 0.08, color: '#1677ff' },
+        lineStyle: { width: 1.5, color: theme.line },
+        areaStyle: { opacity: 0.08, color: theme.line },
       }],
     }, true);
     queryChart.resize();
@@ -1636,6 +1644,9 @@ function deleteBackup(backupId) {
   incrementalBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/incremental`, incrementalBtn, '正在生成增量任务...'));
   filterEl?.addEventListener('input', applyCatalogFilter);
   window.addEventListener('resize', () => queryChart?.resize());
+  // 主题切换（data-theme）时按新配色重绘走势图，避免暗色下仍是浅色坐标轴
+  new MutationObserver(() => { if (lastChartRows.length) renderChart(lastChartRows); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   setDefaultRange();
 

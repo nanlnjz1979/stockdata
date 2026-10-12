@@ -1,7 +1,8 @@
 """定时任务参数配置接口（读写 MongoDB 的 schedule_configs）。
 
 路由：``GET|PUT /api/configs/schedule``、``POST /api/configs/schedule/apply``。
-PUT 为整集合覆盖写（先 delete_many({}) 再 insert_many），不是增量更新。
+PUT 为整集合覆盖写（逐项 upsert 成功后再删除多余旧项），不是增量更新；
+这种「先写后删」顺序保证中途失败不会清空原有配置。
 """
 
 from rest_framework.views import APIView
@@ -50,7 +51,13 @@ class ScheduleConfigView(APIView):
                         pass
 
     def put(self, request):
-        """覆盖保存所有配置项。支持传入 {items: [...]} 或 {configs: {id: {...}}}。"""
+        """覆盖保存所有配置项。支持传入 {items: [...]} 或 {configs: {id: {...}}}。
+
+        采用「先 upsert、后删多余」的安全写：逐项 replace_one(upsert=True) 全部
+        成功后再删除不在新集合中的旧项。任何一步失败都不会清空原配置——对比原先
+        「先 delete_many({}) 再 insert_many」，那种顺序一旦中途失败会让整表清空
+        且不可恢复。
+        """
         payload = request.data or {}
         items = payload.get('items')
         configs_dict = payload.get('configs')
@@ -70,7 +77,23 @@ class ScheduleConfigView(APIView):
         if not isinstance(items, list):
             return Response({'error': '请求体需包含 items 列表或 configs 字典'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 归一化并保存到MongoDB
+        # 先在内存构造完整文档；无 _id 的条目跳过
+        insert_data = []
+        kept_ids = []
+        for it in items:
+            _id = str(it.get('id') or '').strip()
+            if not _id:
+                continue
+            insert_data.append({
+                '_id': _id,
+                'name': it.get('name') or '',
+                'task_desc': it.get('task_desc') or '',
+                'params': it.get('params') or '',
+                'schedule_time': it.get('schedule_time'),
+                'enabled': it.get('enabled'),
+            })
+            kept_ids.append(_id)
+
         conn = None
         try:
             # 获取MongoDB连接
@@ -78,37 +101,16 @@ class ScheduleConfigView(APIView):
             # 获取数据库和集合
             db = conn['stockdata']
             schedule_configs_col = db['schedule_configs']
-            # 先清空原集合
-            schedule_configs_col.delete_many({})
-            # 准备插入的数据
-            insert_data = []
-            for it in items:
-                _id = str(it.get('id') or '').strip()
-                if not _id:
-                    continue
-                name = it.get('name') or ''
-                task_desc = it.get('task_desc') or ''
-                params = it.get('params') or ''
-                # 使用GlobalConfig的归一化方法处理时间和启用状态
-                schedule_time = it.get('schedule_time')
-                enabled = it.get('enabled')
-                
-                # 构建插入文档
-                doc = {
-                    '_id': _id,
-                    'name': name,
-                    'task_desc': task_desc,
-                    'params': params,
-                    'schedule_time': schedule_time,
-                    'enabled': enabled
-                }
-                insert_data.append(doc)
-            
-            # 批量插入到MongoDB
-            if insert_data:
-                schedule_configs_col.insert_many(insert_data)
-            
-            return Response({'saved': True, 'count': len(items)})
+
+            # 1) 逐项 upsert：即使中途失败，原配置仍完整保留（不丢数据）
+            for doc in insert_data:
+                schedule_configs_col.replace_one({'_id': doc['_id']}, doc, upsert=True)
+
+            # 2) 全部 upsert 成功后再删除不在新集合中的旧项，保持「覆盖」语义
+            schedule_configs_col.delete_many({'_id': {'$nin': kept_ids}})
+
+            # 返回实际写入条数（无 _id 的条目已被跳过，不能用提交条数）
+            return Response({'saved': True, 'count': len(insert_data)})
         except Exception as e:
             return Response({'error': f'保存失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:

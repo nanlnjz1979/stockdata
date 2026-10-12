@@ -55,6 +55,11 @@ INDEX_ANALYSIS_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                   '(KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
 }
+# TLS 校验开关。申万研究站（swsresearch.com）的证书链在部分部署环境不被信任，
+# 若强制校验会导致采集直接失败，故默认关闭（verify=False）以保持现有行为。
+# 在已信任该证书链的环境可设 SW_AKSHARE_VERIFY_TLS=1 打开校验（推荐生产环境开启）。
+# 关闭校验时每次请求都会打一条 warning，避免「静默降级」无人察觉。
+VERIFY_TLS = os.getenv('SW_AKSHARE_VERIFY_TLS', '') in ('1', 'true', 'yes')
 
 # akshare 中文列 → sw_index 列（顺序与 INSERT 一致）
 COLUMN_MAP = [
@@ -96,6 +101,12 @@ def get_state() -> dict:
     """返回当前更新状态的快照副本（加锁读取，避免调用方读到半更新状态）。"""
     with _lock:
         return dict(_state)
+
+
+def _is_stopping() -> bool:
+    """加锁读取停止标志：写入方持 _lock，读取也必须持锁，避免读到撕裂/过期值。"""
+    with _lock:
+        return bool(_state['stopping'])
 
 
 def _to_date(value) -> Optional[date]:
@@ -234,10 +245,14 @@ def _fetch_symbol(symbol: str, start: date, end: date, on_progress=None,
                 on_progress(page, total_pages, params['start_date'], params['end_date'])
             for attempt in range(1, REQUEST_ATTEMPTS + 1):
                 try:
-                    # 该站点证书链不被本环境信任，这里关闭 TLS 校验（verify=False）
+                    # 默认关闭 TLS 校验（该站点证书链不被本环境信任）；每次请求都记一条
+                    # warning，提醒当前处于「未校验证书」状态。设 SW_AKSHARE_VERIFY_TLS=1
+                    # 可改为校验（见模块顶部说明）。
+                    if not VERIFY_TLS:
+                        logger.warning("[申万akshare] 已关闭 TLS 校验（SW_AKSHARE_VERIFY_TLS 未开启）")
                     response = requests.get(
                         INDEX_ANALYSIS_URL, params=params, headers=INDEX_ANALYSIS_HEADERS,
-                        verify=False,
+                        verify=VERIFY_TLS,
                     )
                     response.raise_for_status()
                     return response.json()['data']
@@ -317,14 +332,14 @@ def _run(start: date, end: date) -> None:
     failures: List[str] = []
     try:
         for idx, symbol in enumerate(SYMBOLS):
-            if _state['stopping']:
+            if _is_stopping():
                 break
             with _lock:
                 _state['current'] = symbol
                 _state['message'] = f'准备下载 {symbol}'
             try:
                 for chunk_start, chunk_end in _year_ranges(start, end):
-                    if _state['stopping']:
+                    if _is_stopping():
                         break
 
                     def report_page(page, total_pages, period_start, period_end):
@@ -367,7 +382,7 @@ def _run(start: date, end: date) -> None:
             time.sleep(SYMBOL_DELAY_SECONDS)
 
         # 采集完成 → 合并增量、打包临时文件、HTTP 导入、删临时
-        if not _state['stopping'] and total_rows:
+        if not _is_stopping() and total_rows:
             try:
                 if not _load_into_clickhouse():
                     failures.append('装载')

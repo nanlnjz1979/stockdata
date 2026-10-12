@@ -108,6 +108,30 @@ class QueueStopTests(QueueControlTestCase):
         self.assertEqual(response.data["message"], "已停止")
 
 
+class UpdateFullGuardTests(SimpleTestCase):
+    """全量更新接口的守卫：状态已在跑时不再启动新线程（读状态走加锁路径）。"""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+
+    def test_already_running_is_rejected(self):
+        from views import views as views_module
+
+        with views_module._update_ctrl_lock:
+            views_module._update_ctrl['thread'] = object()
+            views_module._update_ctrl['state']['running'] = True
+        try:
+            response = views_module.UpdateFullView.as_view()(
+                self.factory.post("/api/stocks/update/full", {}, format="json")
+            )
+            self.assertFalse(response.data["started"])
+            self.assertTrue(response.data["already_running"])
+        finally:
+            with views_module._update_ctrl_lock:
+                views_module._update_ctrl['thread'] = None
+                views_module._update_ctrl['state']['running'] = False
+
+
 class DataStatusTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()

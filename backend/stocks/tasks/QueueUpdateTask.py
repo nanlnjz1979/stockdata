@@ -256,139 +256,156 @@ def _worker_thread():
                 time.sleep(0.2)
             if _queue_ctrl['stop_event'].is_set():
                 break
-            
+
             # 原子认领下一个待处理任务；返回时任务状态已是“处理中”。
             item = orm.next_pending_task()
             if not item:
                 break
-                
+
             tid = item.get('task_id')
-            taskType = item.get('task_type')
-            
-            # 解析参数获取股票代码（用于日志）
+            # 认领后任务已是「处理中」。用 try/finally 把「认领 → 执行 → 落状态」圈在一起：
+            # 执行体抛错、或最终 update_task_status 失败时，finally 必须把当前 tid 落到终态，
+            # 否则该任务会永久停留在「处理中」，只能等进程重启才被 reset_processing_tasks_to_pending 回收。
+            status_finalized = False
             try:
-                import json
-                params = json.loads(item.get('task_params') or '{}')
-            except Exception:
-                params = {}
-            log_code = params.get('code', 'N/A')
+                taskType = item.get('task_type')
 
-            current_task_started_at = time.perf_counter()
-            current_task_started_wall = time.strftime("%Y-%m-%d %H:%M:%S")
-            logger.debug("[队列任务] thread=%s task_id=%s type=%s code=%s 认领成功", thread_id, tid, taskType, log_code)
-                
-            # 解析参数，获取代码信息
-            try:
-                import json
-                params = json.loads(item.get('task_params') or '{}')
-            except Exception:
-                params = {}
+                # 解析参数获取股票代码（用于日志）
+                try:
+                    import json
+                    params = json.loads(item.get('task_params') or '{}')
+                except Exception:
+                    params = {}
+                log_code = params.get('code', 'N/A')
 
-            code = params.get('code')
-            if not code and isinstance(params.get('codes'), list) and params.get('codes'):
-                code = params.get('codes')[0]
-            current_task_code = code or item.get('task_type')
-            
-            # 更新当前处理的代码列表
-            with _queue_ctrl['thread_lock']:
-                if current_task_code not in _queue_ctrl['state']['current_codes']:
-                    _queue_ctrl['state']['current_codes'].append(current_task_code)
-                _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
-            
-            # 根据类型构造任务
-            task = None
-            if taskType == DownloadDailyTask.taskID():
-                task = DownloadDailyTask()
-            elif taskType == DTBInstTradingTrackerTask.taskID():
-                task = DTBInstTradingTrackerTask()
-            elif taskType == IncrementalUpdateTask.taskID():
-                task = IncrementalUpdateTask()
-            elif taskType == IndexDownloadTask.taskID():
-                task = IndexDownloadTask()
-            elif taskType == IndexUpdateTask.taskID():
-                task = IndexUpdateTask()
-            else:
-                # 更新任务状态为失败
-                orm.update_task_status(tid, "失败")
+                current_task_started_at = time.perf_counter()
+                current_task_started_wall = time.strftime("%Y-%m-%d %H:%M:%S")
+                logger.debug("[队列任务] thread=%s task_id=%s type=%s code=%s 认领成功", thread_id, tid, taskType, log_code)
+
+                # 解析参数，获取代码信息
+                try:
+                    import json
+                    params = json.loads(item.get('task_params') or '{}')
+                except Exception:
+                    params = {}
+
+                code = params.get('code')
+                if not code and isinstance(params.get('codes'), list) and params.get('codes'):
+                    code = params.get('codes')[0]
+                current_task_code = code or item.get('task_type')
+
+                # 更新当前处理的代码列表
                 with _queue_ctrl['thread_lock']:
-                    _queue_ctrl['state']['updated_count'] += 1
-                    _queue_ctrl['state']['failed_count'] += 1
-                    _queue_ctrl['completion_times'].append(time.monotonic())
-                    _refresh_failure_rate_locked()
-                    if current_task_code in _queue_ctrl['state']['current_codes']:
-                        _queue_ctrl['state']['current_codes'].remove(current_task_code)
+                    if current_task_code not in _queue_ctrl['state']['current_codes']:
+                        _queue_ctrl['state']['current_codes'].append(current_task_code)
                     _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
-                continue
-            
-            # 设置任务属性
-            task.task_id = item.get('task_id')
-            task.task_type = item.get('task_type')
-            task.task_desc = item.get('task_desc')
-            task.params_str = item.get('task_params') or '{}'
-            task.priority = item.get('priority') or 0
 
-            if _wait_random_request_delay(taskType, current_task_code):
-                orm.update_task_status(tid, "待处理")
-                with _queue_ctrl['thread_lock']:
-                    if current_task_code in _queue_ctrl['state']['current_codes']:
-                        _queue_ctrl['state']['current_codes'].remove(current_task_code)
-                    _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
-                logger.info("[队列任务] type=%s code=%s 请求前收到结束信号，任务已回到待处理", taskType, current_task_code)
-                break
-            
-            # 执行任务
-            ok = False
-            logger.debug(
-                "[队列任务开始] time=%s thread=%s task_id=%s type=%s code=%s",
-                current_task_started_wall,
-                thread_id,
-                task.task_id,
-                task.task_type,
-                current_task_code,
-            )
-            try:
-                ok = task.run(conn=conn)
-            except Exception as e:
-                logger.error("[队列任务] thread=%s task_id=%s type=%s code=%s 执行失败: %s", thread_id, task.task_id, task.task_type, log_code, str(e))
+                # 根据类型构造任务
+                task = None
+                if taskType == DownloadDailyTask.taskID():
+                    task = DownloadDailyTask()
+                elif taskType == DTBInstTradingTrackerTask.taskID():
+                    task = DTBInstTradingTrackerTask()
+                elif taskType == IncrementalUpdateTask.taskID():
+                    task = IncrementalUpdateTask()
+                elif taskType == IndexDownloadTask.taskID():
+                    task = IndexDownloadTask()
+                elif taskType == IndexUpdateTask.taskID():
+                    task = IndexUpdateTask()
+                else:
+                    # 更新任务状态为失败
+                    orm.update_task_status(tid, "失败")
+                    status_finalized = True
+                    with _queue_ctrl['thread_lock']:
+                        _queue_ctrl['state']['updated_count'] += 1
+                        _queue_ctrl['state']['failed_count'] += 1
+                        _queue_ctrl['completion_times'].append(time.monotonic())
+                        _refresh_failure_rate_locked()
+                        if current_task_code in _queue_ctrl['state']['current_codes']:
+                            _queue_ctrl['state']['current_codes'].remove(current_task_code)
+                        _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
+                    continue
+
+                # 设置任务属性
+                task.task_id = item.get('task_id')
+                task.task_type = item.get('task_type')
+                task.task_desc = item.get('task_desc')
+                task.params_str = item.get('task_params') or '{}'
+                task.priority = item.get('priority') or 0
+
+                if _wait_random_request_delay(taskType, current_task_code):
+                    orm.update_task_status(tid, "待处理")
+                    status_finalized = True
+                    with _queue_ctrl['thread_lock']:
+                        if current_task_code in _queue_ctrl['state']['current_codes']:
+                            _queue_ctrl['state']['current_codes'].remove(current_task_code)
+                        _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
+                    logger.info("[队列任务] type=%s code=%s 请求前收到结束信号，任务已回到待处理", taskType, current_task_code)
+                    break
+
+                # 执行任务
                 ok = False
-            
-            # 更新任务状态
-            try:
-                orm.update_task_status(task.task_id, "成功" if ok else "失败")
-                elapsed = (time.perf_counter() - current_task_started_at) if current_task_started_at else 0
-                task_ended_wall = time.strftime("%Y-%m-%d %H:%M:%S")
                 logger.debug(
-                    "[队列任务结束] start=%s end=%s elapsed=%.2fs thread=%s task_id=%s type=%s code=%s status=%s",
-                    current_task_started_wall or "-",
-                    task_ended_wall,
-                    elapsed,
+                    "[队列任务开始] time=%s thread=%s task_id=%s type=%s code=%s",
+                    current_task_started_wall,
                     thread_id,
                     task.task_id,
                     task.task_type,
                     current_task_code,
-                    "成功" if ok else "失败",
                 )
-            except Exception as e:
-                logger.error("[队列任务] thread=%s task_id=%s 更新状态失败: %s", thread_id, task.task_id, str(e))
+                try:
+                    ok = task.run(conn=conn)
+                except Exception as e:
+                    logger.error("[队列任务] thread=%s task_id=%s type=%s code=%s 执行失败: %s", thread_id, task.task_id, task.task_type, log_code, str(e))
+                    ok = False
+
+                # 更新任务状态
+                try:
+                    orm.update_task_status(task.task_id, "成功" if ok else "失败")
+                    status_finalized = True
+                    elapsed = (time.perf_counter() - current_task_started_at) if current_task_started_at else 0
+                    task_ended_wall = time.strftime("%Y-%m-%d %H:%M:%S")
+                    logger.debug(
+                        "[队列任务结束] start=%s end=%s elapsed=%.2fs thread=%s task_id=%s type=%s code=%s status=%s",
+                        current_task_started_wall or "-",
+                        task_ended_wall,
+                        elapsed,
+                        thread_id,
+                        task.task_id,
+                        task.task_type,
+                        current_task_code,
+                        "成功" if ok else "失败",
+                    )
+                except Exception as e:
+                    logger.error("[队列任务] thread=%s task_id=%s 更新状态失败: %s", thread_id, task.task_id, str(e))
+                finally:
+                    current_task_started_at = None
+                    current_task_started_wall = None
+
+                # 更新状态统计
+                with _queue_ctrl['thread_lock']:
+                    _queue_ctrl['state']['updated_count'] += 1
+                    _queue_ctrl['completion_times'].append(time.monotonic())
+                    if ok:
+                        _queue_ctrl['state']['success_count'] += 1
+                    else:
+                        _queue_ctrl['state']['failed_count'] += 1
+                    _refresh_failure_rate_locked()
+                    if current_task_code in _queue_ctrl['state']['current_codes']:
+                        _queue_ctrl['state']['current_codes'].remove(current_task_code)
+                    _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
+
+                # 短暂休眠，避免CPU占用过高
+                time.sleep(0.01)
             finally:
-                current_task_started_at = None
-                current_task_started_wall = None
-            
-            # 更新状态统计
-            with _queue_ctrl['thread_lock']:
-                _queue_ctrl['state']['updated_count'] += 1
-                _queue_ctrl['completion_times'].append(time.monotonic())
-                if ok:
-                    _queue_ctrl['state']['success_count'] += 1
-                else:
-                    _queue_ctrl['state']['failed_count'] += 1
-                _refresh_failure_rate_locked()
-                if current_task_code in _queue_ctrl['state']['current_codes']:
-                    _queue_ctrl['state']['current_codes'].remove(current_task_code)
-                _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
-            
-            # 短暂休眠，避免CPU占用过高
-            time.sleep(0.01)
+                # 兜底：认领后未能落终态（执行体抛错，或最终 update_task_status 失败）时，
+                # 把任务置为失败，避免永久卡在「处理中」。
+                if not status_finalized and tid:
+                    try:
+                        orm.update_task_status(tid, "失败")
+                        logger.error("[队列任务] thread=%s task_id=%s 未落终态，已兜底置为失败", thread_id, tid)
+                    except Exception as e:
+                        logger.error("[队列任务] thread=%s task_id=%s 兜底置失败仍异常: %s", thread_id, tid, str(e))
     except Exception as e:
         logger.error("[队列任务] thread=%s 工作线程执行失败: %s", thread_id, str(e))
     finally:

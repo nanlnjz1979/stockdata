@@ -11,6 +11,7 @@ from django.test import SimpleTestCase
 
 from stocks.dataset_auto_publish import (
     DEFAULT_TABLES,
+    _latest_complete_trading_date,
     auto_publish_dataset,
     auto_publish_job,
 )
@@ -28,6 +29,31 @@ def _patched(**overrides):
     }
     base.update(overrides)
     return base
+
+
+class LatestCompleteTradingDateTests(SimpleTestCase):
+    """取「最新完整交易日」须排除工作日投影区（数据源未覆盖、不可判定）。"""
+
+    def test_excludes_projected_days(self):
+        calendar = {date(2026, 9, 30): True, date(2026, 12, 31): True}
+        with patch("stocks.trading_calendar.get_published_calendar",
+                   return_value=calendar), \
+             patch("stocks.trading_calendar.get_projected_days",
+                   return_value={date(2026, 12, 31)}):
+            self.assertEqual(_latest_complete_trading_date(None), date(2026, 9, 30))
+
+    def test_none_when_only_projected_open_days(self):
+        calendar = {date(2026, 12, 31): True}
+        with patch("stocks.trading_calendar.get_published_calendar",
+                   return_value=calendar), \
+             patch("stocks.trading_calendar.get_projected_days",
+                   return_value={date(2026, 12, 31)}):
+            self.assertIsNone(_latest_complete_trading_date(None))
+
+    def test_empty_calendar_returns_none(self):
+        with patch("stocks.trading_calendar.get_published_calendar",
+                   return_value={}):
+            self.assertIsNone(_latest_complete_trading_date(None))
 
 
 class SkipPathTests(SimpleTestCase):

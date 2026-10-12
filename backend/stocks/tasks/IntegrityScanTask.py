@@ -82,11 +82,33 @@ def _load_calendar_dates():
         return None
 
 
-def _latest_open_day(calendar: Optional[Dict]) -> Optional[date]:
-    """取已发布日历里最近的一个开市日；日历缺失或无开市日返回 None。"""
+def _projected_days():
+    """读取交易日历的投影区日期集合（数据源未覆盖、仅按工作日推算，属不可判定）。
+
+    需在 _load_calendar_dates 之后调用（投影区由 get_published_calendar 一并载入）。
+    日历不可用时返回空集，与「无投影区」等价。
+    """
+    try:
+        from stocks.trading_calendar import get_projected_days
+
+        return get_projected_days()
+    except Exception as exc:
+        logger.warning("[巡检] 读取日历投影区失败: %s", exc)
+        return set()
+
+
+def _latest_open_day(calendar: Optional[Dict], projected=None) -> Optional[date]:
+    """取已发布日历里最近的一个开市日；日历缺失或无开市日返回 None。
+
+    projected 为工作日投影区日期集合：这些日期不可判定，应从「最近开市日」中
+    排除，避免把投影出来的未来日期当成真实交易日（与 latest_trading_day 口径一致）。
+    """
     if not calendar:
         return None
-    open_days = [day for day, is_open in calendar.items() if is_open]
+    projected = projected or ()
+    open_days = [
+        day for day, is_open in calendar.items() if is_open and day not in projected
+    ]
     return max(open_days) if open_days else None
 
 
@@ -409,7 +431,7 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         })
 
     calendar = _load_calendar_dates()
-    latest_open = _latest_open_day(calendar)
+    latest_open = _latest_open_day(calendar, _projected_days() if calendar else None)
     if calendar is None:
         logger.warning("[巡检] 交易日历不可用，连续性检查将跳过（不据工作日推断）")
 

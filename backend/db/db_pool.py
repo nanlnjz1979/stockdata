@@ -1,10 +1,13 @@
 """ClickHouse 连接池（进程内全局单例）。
 
 - `get_conn()` 借出、`put_conn()` 归还；**借出的连接必须在 finally 里归还**，否则会逐步耗尽池。
-- 连接有存活上限（默认 1 小时），借出/归还时用 `SELECT 1` 探活；探活带
-  `max_execution_time=2`，避免卡死的连接把连接池锁一直占住。
+- 连接有存活上限（默认 1 小时）：`created_at` 记录连接的**真实创建时间**，借出/归还都
+  不刷新，因此超龄回收依据的是连接存活时长而非「距上次归还的时长」。有效性按需探测：只有距上次使用（借出/归还）超过
+  `IDLE_PROBE_SECONDS` 的连接，才在借出时用 `SELECT 1` 探活（带 `max_execution_time=2`，
+  避免卡死的连接把连接池锁一直占住）；空闲未超阈值的连接直接复用，省掉一次网络往返。
+- 归还时不再探活，只记录使用时间并入队——是否探活交给下一次借出时的阈值判断。
 - 池满时最多等待 `connection_timeout` 秒，超时抛 TimeoutError。
-- 每 60 秒最多清理一次过期/无效连接，避免频繁探活。
+- 每 60 秒最多清理一次过期/无效连接（此处保留原有探活，用于回收长期空闲/失效连接）。
 
 只连 ClickHouse 原生 TCP（9000）；CSV 的 HTTP 导入（8123）走 `views/restore_import.py`，
 不走这里。
@@ -13,11 +16,14 @@
 import threading
 import logging
 import time
-from typing import Optional, Dict, Any
+from typing import Optional, Any
 
 # 配置日志
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# 空闲探活阈值（秒）：连接距上次使用未超过该时长时，借出时视为有效、跳过探活。
+IDLE_PROBE_SECONDS = 30
 
 # 导入ClickHouse驱动
 from clickhouse_driver import Client as ClickHouseClient
@@ -54,9 +60,7 @@ class DatabaseConnectionPool:
         self.max_connections = max_connections
         self.connection_timeout = connection_timeout
         self.max_connection_age = max_connection_age
-        
-        # 连接配置缓存
-        self.connection_config: Optional[Dict[str, Any]] = None
+
         # 可用连接池
         self.available_connections: list = []
         # 总连接数计数器
@@ -65,6 +69,11 @@ class DatabaseConnectionPool:
         self.lock = threading.RLock()
         # 上次清理时间
         self.last_cleanup_time = time.time()
+        # 每个连接的**真实创建时间**，键为 id(conn)。created_at 只在连接创建时
+        # 记录，借出/归还都不刷新，因此 max_connection_age 是「连接存活上限」
+        # 而非「距上次归还的时长」（后者会让频繁借还的连接永不超龄回收）。
+        # 连接被剔除/关闭时同步移除，避免对象回收后 id 复用串号。
+        self._created_at: dict = {}
     
     def _create_connection(self, **kwargs) -> Any:
         """
@@ -97,24 +106,35 @@ class DatabaseConnectionPool:
             logger.error(f"创建ClickHouse连接失败: {str(e)}")
             raise
     
-    def _is_valid_connection(self, conn_info: dict) -> bool:
+    def _is_valid_connection(self, conn_info: dict, force_probe: bool = False) -> bool:
         """
-        检查ClickHouse连接是否有效
-        
+        检查ClickHouse连接是否有效（按需探活）
+
+        距上次使用（借出或归还）未超过 IDLE_PROBE_SECONDS 时，直接判定为有效，
+        省掉一次 SELECT 1 网络往返；超过阈值或 force_probe=True 时才真正探活。
+
         Args:
-            conn_info: 连接信息字典，包含conn（连接对象）和created_at（创建时间）
-            
+            conn_info: 连接信息字典，含 conn（连接对象）、created_at（真实创建时间）、
+                last_used（最近一次借出或归还时间）
+            force_probe: 忽略空闲阈值、强制探活（供 _cleanup_connections 回收长期空闲连接）
+
         Returns:
             连接是否有效
         """
         conn = conn_info['conn']
         created_at = conn_info['created_at']
-        
+
         # 检查连接是否过期
         if time.time() - created_at > self.max_connection_age:
             logger.debug("连接已过期")
             return False
-        
+
+        # 按需探活：空闲未超阈值视为有效，直接复用
+        if not force_probe:
+            last_used = conn_info.get('last_used', created_at)
+            if time.time() - last_used <= IDLE_PROBE_SECONDS:
+                return True
+
         # 检查ClickHouse连接是否有效
         try:
             # 加 max_execution_time=2 防止健康检查卡死连接池锁
@@ -123,32 +143,35 @@ class DatabaseConnectionPool:
         except Exception as e:
             logger.debug(f"连接无效: {e}")
             return False
-    
+
     def _cleanup_connections(self):
         """
         清理无效或过期的连接
+
+        每 60 秒节流一次；此处保留强制探活（force_probe），用于回收长期空闲/失效连接。
         """
         current_time = time.time()
         # 每60秒清理一次，避免频繁清理
         if current_time - self.last_cleanup_time < 60:
             return
-        
+
         logger.debug("开始清理过期或无效的连接")
         self.last_cleanup_time = current_time
-        
+
         valid_connections = []
         for conn_info in self.available_connections:
-            if self._is_valid_connection(conn_info):
+            if self._is_valid_connection(conn_info, force_probe=True):
                 valid_connections.append(conn_info)
             else:
                 # 关闭无效连接
                 try:
-                    conn_info['conn'].close()
+                    conn_info['conn'].disconnect()
                     self.total_connections -= 1
+                    self._created_at.pop(id(conn_info['conn']), None)
                     logger.debug(f"关闭无效连接，当前总连接数: {self.total_connections}")
                 except Exception:
                     pass
-        
+
         self.available_connections = valid_connections
     
     def get_connection(self, **kwargs) -> Any:
@@ -159,92 +182,81 @@ class DatabaseConnectionPool:
             数据库连接对象
         """
         with self.lock:
-            # 缓存连接配置
-            if not self.connection_config:
-                self.connection_config = kwargs
-            
             # 清理过期连接
             self._cleanup_connections()
-            
+
             # 从可用连接池获取连接
             while self.available_connections:
                 conn_info = self.available_connections.pop()
                 if self._is_valid_connection(conn_info):
+                    # 记录最近一次使用时间，供下一次借出时的空闲阈值判断
+                    conn_info['last_used'] = time.time()
                     logger.debug("从连接池获取有效连接")
                     return conn_info['conn']
                 else:
-                    # 关闭无效连接
+                    # 剔除无效连接（clickhouse_driver.Client 用 disconnect，没有 close）
                     try:
-                        conn_info['conn'].close()
+                        conn_info['conn'].disconnect()
                         self.total_connections -= 1
+                        self._created_at.pop(id(conn_info['conn']), None)
                         logger.debug(f"关闭无效连接，当前总连接数: {self.total_connections}")
                     except Exception:
                         pass
-            
+
             # 如果连接数未达到上限，创建新连接
             if self.total_connections < self.max_connections:
                 conn = self._create_connection(**kwargs)
                 self.total_connections += 1
+                self._created_at[id(conn)] = time.time()
                 return conn
-            
-            # 如果连接数已达到上限，等待可用连接
-            start_time = time.time()
-            while time.time() - start_time < self.connection_timeout:
-                # 短暂休眠，避免CPU占用过高
-                time.sleep(0.1)
-                
-                # 再次尝试获取连接
+
+        # 池已满：必须在锁外等待——归还方 return_connection 需要同一把锁，
+        # 持锁等待会让归还永远进不来、等待必然超时。每轮短暂取锁重试。
+        start_time = time.time()
+        while time.time() - start_time < self.connection_timeout:
+            time.sleep(0.1)
+            with self.lock:
                 self._cleanup_connections()
                 if self.available_connections:
                     conn_info = self.available_connections.pop()
                     if self._is_valid_connection(conn_info):
+                        conn_info['last_used'] = time.time()
                         logger.debug("等待后从连接池获取有效连接")
                         return conn_info['conn']
-                    else:
-                        # 关闭无效连接
-                        try:
-                            conn_info['conn'].close()
-                            self.total_connections -= 1
-                            logger.debug(f"关闭无效连接，当前总连接数: {self.total_connections}")
-                        except Exception:
-                            pass
-            
-            # 超时抛出异常
-            raise TimeoutError("获取数据库连接超时")
+                    try:
+                        conn_info['conn'].disconnect()
+                        self.total_connections -= 1
+                        self._created_at.pop(id(conn_info['conn']), None)
+                        logger.debug(f"关闭无效连接，当前总连接数: {self.total_connections}")
+                    except Exception:
+                        pass
+
+        # 超时抛出异常
+        raise TimeoutError("获取数据库连接超时")
     
     def return_connection(self, conn: Any):
         """
         归还ClickHouse连接到连接池
-        
+
+        归还时不再探活，只记录使用时间并入队；连接是否仍然有效，交给下一次借出时
+        按空闲阈值判断（超过 IDLE_PROBE_SECONDS 才会真正 SELECT 1）。
+
         Args:
             conn: ClickHouse客户端对象
         """
         with self.lock:
             if conn:
-                try:
-                    # 检查ClickHouse连接是否仍然有效（加超时防止卡死锁）
-                    result = conn.execute("SELECT 1", settings={'max_execution_time': 2})
-                    is_valid = len(result) > 0
-                    
-                    if is_valid:
-                        # 将连接信息添加到可用连接池
-                        conn_info = {
-                            'conn': conn,
-                            'created_at': time.time()
-                        }
-                        self.available_connections.append(conn_info)
-                        logger.debug(f"连接已归还到连接池，当前可用连接数: {len(self.available_connections)}")
-                    else:
-                        raise Exception("连接无效")
-                except Exception as e:
-                    logger.debug(f"归还连接时检查无效: {e}")
-                    # 如果连接无效，关闭它
-                    try:
-                        conn.disconnect()
-                        self.total_connections -= 1
-                        logger.debug(f"连接无效，已关闭，当前总连接数: {self.total_connections}")
-                    except Exception as close_e:
-                        logger.debug(f"关闭无效连接失败: {close_e}")
+                # 记录 last_used（最近一次使用时间）；created_at 保留连接的**真实
+                # 创建时间**（借用期间暂存在 _created_at），归还时不再刷新——否则
+                # 频繁借还会让 max_connection_age 失效、连接永不超龄回收。
+                now = time.time()
+                conn_info = {
+                    'conn': conn,
+                    'created_at': self._created_at.get(id(conn), now),
+                    'last_used': now
+                }
+                self.available_connections.append(conn_info)
+                logger.debug(f"连接已归还到连接池，当前可用连接数: {len(self.available_connections)}")
     
     def close_all_connections(self):
         """
@@ -261,6 +273,7 @@ class DatabaseConnectionPool:
             
             self.available_connections = []
             self.total_connections = 0
+            self._created_at.clear()
             logger.debug("所有连接已关闭")
     
     def get_stats(self) -> dict:
@@ -355,14 +368,9 @@ def close_pool():
 def get_pool_stats() -> dict:
     """
     获取连接池状态
-    
+
     Returns:
         连接池状态字典
     """
     pool = get_pool()
     return pool.get_stats()
-
-
-# 模块清理时关闭连接池
-def __del__():
-    close_pool()

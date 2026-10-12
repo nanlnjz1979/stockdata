@@ -11,6 +11,7 @@ from django.test import SimpleTestCase, RequestFactory
 
 from views.heatmap import (
     HeatmapDataView,
+    MAX_HEATMAP_LIMIT,
     classify_status,
     count_trading_days_between,
     resolve_reference_date,
@@ -85,6 +86,17 @@ class QueryConstructionTests(HeatmapTestCase):
         _, _, conn = self._get("?limit=42")
         sql = conn.execute.call_args[0][0]
         self.assertIn("LIMIT 42", sql)
+
+    def test_orders_most_lagged_first_in_sql(self):
+        # 必须按滞后（last_date 升序）取 top-N；若按 code 截断，只会取到代码最小的 N 只
+        _, _, conn = self._get("?limit=10")
+        sql = conn.execute.call_args[0][0]
+        self.assertIn("ORDER BY last_date ASC", sql)
+
+    def test_limit_is_capped(self):
+        _, _, conn = self._get("?limit=999999")
+        sql = conn.execute.call_args[0][0]
+        self.assertIn(f"LIMIT {MAX_HEATMAP_LIMIT}", sql)
 
     def test_queries_base_table_with_partition_pruning(self):
         _, _, conn = self._get()

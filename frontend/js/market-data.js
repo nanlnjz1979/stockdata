@@ -1,14 +1,15 @@
 /**
  * 市场数据页模块（按 IIFE 分段，各段独立初始化）。
  *
- * 分段：申万分类/指数更新(initSwData)、更新健康热力图(initHeatmap)、登录占位
- * (initLogin)、侧栏标签导航(initTabs)、任务监控(initTaskMonitor)、龙虎榜机构
+ * 分段：申万分类/指数更新(initSwData)、更新健康热力图(initHeatmap)、
+ * 侧栏标签导航(initTabs)、任务监控(initTaskMonitor)、龙虎榜机构
  * 追踪(initLHBQuery)。
  *
  * 对外暴露（供 analysis-dashboard.js 调用）：window.exportHeatmap、
  * window.refreshHealthBoard、window.showHealthIdle。
- * 依赖全局：API_BASE、qs/qsa、toast、MemoryManager、window.showConfirmDialog、
- * echarts；数据更新进度刷新依赖 status-update.js 暴露的 window.pollProgress。
+ * 依赖全局：API_BASE、qs/qsa、toast、MemoryManager、escapeHtml、
+ * window.showConfirmDialog、echarts；数据更新进度刷新依赖 status-update.js
+ * 暴露的 window.pollProgress。
  */
 
 // 申万数据功能实现
@@ -355,11 +356,11 @@
         
         // 调用完成后更新按钮状态
         callApiBtn.textContent = '同步完成';
-        callApiBtn.style.backgroundColor = '#4CAF50';
+        callApiBtn.style.backgroundColor = 'var(--success-solid)';
       } catch (error) {
         console.error('申万三级股票分类同步失败:', error);
         callApiBtn.textContent = '同步失败，请重试';
-        callApiBtn.style.backgroundColor = '#f44336';
+        callApiBtn.style.backgroundColor = 'var(--danger-solid)';
         
         // 显示错误信息
         const errorEl = document.createElement('div');
@@ -386,7 +387,7 @@
     const container = document.createElement('div');
     container.className = 'progress-container';
     container.style.width = '100%';
-    container.style.backgroundColor = '#f0f0f0';
+    container.style.backgroundColor = 'var(--seg-track)';
     container.style.borderRadius = '4px';
     container.style.overflow = 'hidden';
     
@@ -394,7 +395,7 @@
     progressBar.className = 'progress-bar';
     progressBar.style.width = '0%';
     progressBar.style.height = '20px';
-    progressBar.style.backgroundColor = '#2196F3';
+    progressBar.style.backgroundColor = 'var(--primary)';
     progressBar.style.transition = 'width 0.3s ease';
     
     const progressText = document.createElement('div');
@@ -432,7 +433,7 @@
     const statusEl = document.createElement('div');
     statusEl.style.marginBottom = '8px';
     statusEl.style.padding = '8px';
-    statusEl.style.backgroundColor = '#f9f9f9';
+    statusEl.style.backgroundColor = 'var(--panel)';
     statusEl.style.borderRadius = '4px';
     statusEl.innerHTML = `<strong>同步股票行业归属</strong> - 正在处理 ${industryCodes.length} 个三级行业...`;
     resultsList.appendChild(statusEl);
@@ -451,7 +452,7 @@
     }
 
     updateProgressBar(progressContainer, 1, 1);
-    statusEl.style.backgroundColor = '#e8f5e8';
+    statusEl.style.backgroundColor = 'var(--success-bg)';
     statusEl.innerHTML = `
       <strong>同步完成</strong><br>
       行业数量: ${data.data?.industry_count ?? industryCodes.length}<br>
@@ -717,9 +718,11 @@
 
 // 热力图分析模块
 (function initHeatmap() {
-  const API_BASE = 'http://127.0.0.1:8000';
-  const CACHE_KEY = 'heatmap_full_data';
+  // API_BASE 使用 core.js 定义的全局常量，此处不再局部遮蔽
   const PAGE_SIZE = 50; // 固定每页行数，与容器尺寸解耦
+  // 热力图全量数据由本模块的变量持有，不放 MemoryManager 的通用缓存：
+  // 后者在切标签页(hidden)与每 30 分钟会被 clearAllCaches 清空，导致切回来读到空。
+  let heatmapData = null;
 
   // 状态枚举 -> 展示样式（判定本身由后端完成，这里只做呈现映射）
   const STATUS_META = {
@@ -771,13 +774,13 @@
         generatedAt: backendData.generated_at || null
       };
 
-      MemoryManager.registerCache(CACHE_KEY, { raw: rawData, period: parseInt(period, 10), meta });
+      heatmapData = { raw: rawData, period: parseInt(period, 10), meta };
       return rawData;
     } catch (error) {
       console.error('获取健康看板数据失败:', error);
       toast('获取健康看板数据失败，请稍后重试');
       meta = null;
-      MemoryManager.registerCache(CACHE_KEY, { raw: [], period: parseInt(period, 10), meta: null });
+      heatmapData = { raw: [], period: parseInt(period, 10), meta: null };
       return [];
     }
   }
@@ -952,7 +955,7 @@
     const container = document.getElementById('heatmapContainer');
     if (!container) return;
 
-    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const cacheData = heatmapData;
     const allItems = cacheData?.raw || [];
 
     if (!allItems.length) {
@@ -1012,7 +1015,7 @@
   }
 
   function updatePaginationInfo() {
-    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const cacheData = heatmapData;
     const pageInfo = document.getElementById('heatmapPageInfo');
     const prevBtn = document.getElementById('heatmapPrevPage');
     const nextBtn = document.getElementById('heatmapNextPage');
@@ -1149,7 +1152,7 @@
 
   // 导出当前列表为 CSV
   function exportHeatmapCsv() {
-    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const cacheData = heatmapData;
     const items = cacheData?.raw || [];
     if (!items.length) {
       toast('当前没有可导出的数据');
@@ -1203,7 +1206,7 @@
   window.refreshHealthBoard = refreshHeatmap;
 
   function showHealthIdle() {
-    const cacheData = MemoryManager.caches.get(CACHE_KEY);
+    const cacheData = heatmapData;
     if (cacheData && (cacheData.raw || []).length) return; // 已有数据则保留
     const container = document.getElementById('heatmapContainer');
     if (container) {
@@ -1237,20 +1240,10 @@
 })();
 
 
-// 登录（无需验证）
-(function initLogin(){
-  const login = qs('#login');
-  // 直接隐藏登录窗口，不再要求用户输入
-  login.style.display = 'none';
-  // 设置默认用户名称
-  qs('#userStatus').textContent = `欢迎，管理员`;
-  toast('已自动登录');
-})();
-
 // 标签导航与标题更新
 (function initTabs(){
   const tabs = qsa('.sidebar .tab');
-  const titleMap = { query: '查询', analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
+  const titleMap = { query: '龙虎榜', analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
@@ -1293,22 +1286,9 @@
     ]);
   }
   
-  // 添加刷新按钮事件监听
-  if (refreshBtn) {
-    refreshBtn.addEventListener('click', () => {
-      refreshBtn.disabled = true;
-      refreshBtn.textContent = '刷新中...';
-      
-      loadAllData().finally(() => {
-        const btnTimeout = setTimeout(() => {
-          refreshBtn.disabled = false;
-          refreshBtn.textContent = '刷新';
-        }, 500);
-        MemoryManager.registerTimeout('refreshBtnReset', btnTimeout);
-      });
-    });
-  }
-  
+  // 刷新按钮的点击绑定在文件下方统一用 refreshAll（见「绑定刷新按钮事件」），
+  // 这里不再重复绑定 loadAllData，否则单次点击会触发两轮全量请求。
+
   // 添加自动刷新切换事件监听
   if (autoRefreshToggle) {
     autoRefreshToggle.addEventListener('change', function() {
@@ -1509,10 +1489,12 @@
   // 初始加载数据
   refreshAll();
 
-  // 自动刷新（每30秒）
-  setInterval(() => {
-    refreshAll();
-  }, 30000);
+  // 自动刷新统一走 #autoRefreshToggle（startAutoRefresh/stopAutoRefresh 内部已把
+  // 定时器注册进 MemoryManager 并在 unload 时清理）；不再另起一个游离于开关之外、
+  // 卸载也不回收的裸 setInterval。
+  if (autoRefreshToggle && autoRefreshToggle.checked) {
+    startAutoRefresh();
+  }
 
 })();
 
@@ -1547,9 +1529,11 @@
     return;
   }
   
-  // 设置默认日期为当天
+  // 设置默认日期为当天（按本地时区拼 YYYY-MM-DD；toISOString 走 UTC，
+  // 东八区凌晨会算成前一天）
   const today = new Date();
-  const formattedToday = today.toISOString().split('T')[0];
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const formattedToday = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
   dateEl.value = formattedToday;
   
   // 更新表头样式，添加排序图标
@@ -1619,14 +1603,14 @@
       
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td>${stockCode}</td>
-        <td>${stockName}</td>
-        <td>${buyAmount}</td>
-        <td>${buyTimes}</td>
-        <td>${sellAmount}</td>
-        <td>${sellTimes}</td>
-        <td>${netAmount}</td>
-        <td>${queryType}</td>
+        <td>${escapeHtml(stockCode)}</td>
+        <td>${escapeHtml(stockName)}</td>
+        <td>${escapeHtml(buyAmount)}</td>
+        <td>${escapeHtml(buyTimes)}</td>
+        <td>${escapeHtml(sellAmount)}</td>
+        <td>${escapeHtml(sellTimes)}</td>
+        <td>${escapeHtml(netAmount)}</td>
+        <td>${escapeHtml(queryType)}</td>
       `;
       
       // 设置净额的样式
@@ -1677,15 +1661,15 @@
   }
   
   // 通用查询函数
-  async function queryDragonTiger(isDetail = false) {
+  async function queryDragonTiger() {
     const ingestDate = (dateEl.value || '').trim();
     const queryType = queryTypeEl.value;
-    
-    console.log('查询参数:', { ingestDate, queryType, isDetail });
-    
-    // 构建API请求URL
-    const apiPath = isDetail ? '/api/stocks/data/dragon_tiger/detail' : '/api/stocks/data/dragon_tiger';
-    let url = `${API_BASE}/${apiPath}?date=${encodeURIComponent(ingestDate)}&symbol=${encodeURIComponent(queryType)}`;
+
+    console.log('查询参数:', { ingestDate, queryType });
+
+    // 构建API请求URL（后端 DragonTigerDetailView 已移除，只有列表这一个端点）
+    // 榜单类型参数用 query_type（后端仍兼容旧的 symbol 名）
+    let url = `${API_BASE}/api/stocks/data/dragon_tiger?date=${encodeURIComponent(ingestDate)}&query_type=${encodeURIComponent(queryType)}`;
     console.log('最终请求URL:', url);
     
     // 重置排序状态
@@ -1726,7 +1710,11 @@
         // 渲染表格
         renderTable(data);
         
-        toast(`查询完成：${data.length} 条龙虎榜记录${isDetail ? '（详细）' : ''}`);
+        // 表格只渲染前 200 条，提示里如实说明，避免"报全量、显示截断"的错觉
+        const shown = Math.min(data.length, 200);
+        toast(data.length > 200
+          ? `查询完成：共 ${data.length} 条，仅显示前 ${shown} 条`
+          : `查询完成：${data.length} 条龙虎榜记录`);
       } else {
         // 如果不是预期的数组格式，尝试转换为JSON字符串以便调试
         console.log('返回的数据格式:', data);
@@ -1754,7 +1742,7 @@
   
   // 查询按钮事件
   newBtn.addEventListener('click', function() {
-    queryDragonTiger(false);
+    queryDragonTiger();
   });
   
   // 详情按钮已移除

@@ -235,3 +235,18 @@ class SwIndexAppendTests(SimpleTestCase):
         # 装载未完成 → 增量文件保留，且记入失败项
         self.assertEqual(append_after, ["801010.csv"])
         self.assertIn("装载", sw_akshare_update.get_state()["failed"])
+
+
+class StoppingFlagTests(SimpleTestCase):
+    """_is_stopping 加锁读取，与写入方持同一把 _lock。"""
+
+    def tearDown(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({'running': False, 'stopping': False})
+
+    def test_is_stopping_reflects_stop_update(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({'running': True, 'stopping': False})
+        self.assertFalse(sw_akshare_update._is_stopping())
+        self.assertTrue(sw_akshare_update.stop_update()['stopped'])
+        self.assertTrue(sw_akshare_update._is_stopping())

@@ -12,7 +12,6 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.utils import timezone
 import logging
-import traceback
 from stocks.models import ScheduledJob, TaskRun
 from typing import List, Dict, Any
 
@@ -142,13 +141,12 @@ class TaskMonitorView(APIView):
                 'statistics': get_task_statistics(),
                 'timestamp': timezone.now(),
             })
-        except Exception as e:
-            logger.error("获取任务统计信息失败: %s", e)
-            logger.error(traceback.format_exc())
+        except Exception:
+            logger.exception("获取任务统计信息失败")
             return Response({
                 'success': False,
-                'error': str(e),
-                'trace': traceback.format_exc()[:200],
+                'error': '获取任务统计信息失败',
+                'trace': None,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -156,15 +154,22 @@ class QTaskListView(APIView):
     """任务列表，支持状态过滤与条数限制。"""
 
     def get(self, request):
+        logger = logging.getLogger(__name__)
         try:
             status_filter = request.GET.get('status', None)
-            limit = int(request.GET.get('limit', 100))
-            tasks = get_all_tasks(status=status_filter, limit=min(limit, 500))
+            # limit 非法（非数字/空）时兜底为默认值，避免 int() 抛错被通用 except 吞成 500
+            try:
+                limit = int(request.GET.get('limit', 100))
+            except (TypeError, ValueError):
+                limit = 100
+            limit = max(1, min(limit, 500))
+            tasks = get_all_tasks(status=status_filter, limit=limit)
             return Response({'success': True, 'tasks': tasks, 'count': len(tasks)})
-        except Exception as e:
+        except Exception:
+            logger.exception("获取任务列表失败")
             return Response({
                 'success': False,
-                'error': str(e),
+                'error': '获取任务列表失败',
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -180,13 +185,12 @@ class ScheduleListView(APIView):
                 'schedules': schedules,
                 'count': len(schedules),
             })
-        except Exception as e:
-            logger.error("获取调度任务列表失败: %s", e)
-            logger.error(traceback.format_exc())
+        except Exception:
+            logger.exception("获取调度任务列表失败")
             return Response({
                 'success': False,
-                'error': str(e),
-                'trace': traceback.format_exc()[:200],
+                'error': '获取调度任务列表失败',
+                'trace': None,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -196,14 +200,18 @@ class RecentTasksView(APIView):
     def get(self, request):
         logger = logging.getLogger(__name__)
         try:
-            limit = int(request.GET.get('limit', 50))
-            tasks = get_recent_tasks(limit=min(limit, 200))
+            # 同 QTaskListView：非法 limit 兜底为默认值而非 500
+            try:
+                limit = int(request.GET.get('limit', 50))
+            except (TypeError, ValueError):
+                limit = 50
+            limit = max(1, min(limit, 200))
+            tasks = get_recent_tasks(limit=limit)
             return Response({'success': True, 'tasks': tasks, 'count': len(tasks)})
-        except Exception as e:
-            logger.error("获取最近任务失败: %s", e)
-            logger.error(traceback.format_exc())
+        except Exception:
+            logger.exception("获取最近任务失败")
             return Response({
                 'success': False,
-                'error': str(e),
-                'trace': traceback.format_exc()[:200],
+                'error': '获取最近任务失败',
+                'trace': None,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

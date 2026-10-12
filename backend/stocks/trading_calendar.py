@@ -85,6 +85,9 @@ OFFICIAL_CLOSURES_CN_A = {
 }
 
 _calendar_cache = {}
+# market -> 该快照中 source=weekday_projection 的日期集合。投影区只有工作日规则、
+# 没有交易所公布的休市安排，属「不可判定」，与「超出覆盖范围」同等对待。
+_calendar_projection_cache = {}
 _calendar_cache_expiry = 0.0
 _calendar_cache_errors = {}
 _calendar_cache_lock = threading.Lock()
@@ -348,16 +351,22 @@ def sync_trading_calendar(
 
 
 def _clear_calendar_cache():
-    global _calendar_cache, _calendar_cache_expiry, _calendar_cache_errors
+    global _calendar_cache, _calendar_cache_expiry, _calendar_cache_errors, _calendar_projection_cache
     with _calendar_cache_lock:
         _calendar_cache = {}
         _calendar_cache_expiry = 0.0
         _calendar_cache_errors = {}
+        _calendar_projection_cache = {}
 
 
 def _load_published_calendar(conn, market):
+    """读取最新快照，返回 (日期→是否开市, 投影区日期集合)。
+
+    投影区 = source 为 weekday_projection 的日期：数据源未覆盖、仅按工作日推算，
+    需与「数据源覆盖的开市日」区分开，供 is_trading_day 判定为不可知。
+    """
     rows = conn.execute(
-        f"""SELECT date, is_open
+        f"""SELECT date, is_open, source
         FROM {CALENDAR_TABLE}
         WHERE market = %(market)s
           AND snapshot_id = (
@@ -368,7 +377,14 @@ def _load_published_calendar(conn, market):
         ORDER BY date""",
         {"market": market},
     )
-    return {_as_date(day): bool(is_open) for day, is_open in rows}
+    calendar = {}
+    projected = set()
+    for day, is_open, source in rows:
+        current = _as_date(day)
+        calendar[current] = bool(is_open)
+        if str(source) == "weekday_projection":
+            projected.add(current)
+    return calendar, projected
 
 
 def get_calendar_snapshot_info(conn, market="CN_A"):
@@ -433,7 +449,7 @@ def get_published_calendar(market="CN_A", force_refresh=False):
     try:
         conn = get_conn()
         try:
-            loaded = _load_published_calendar(conn, market)
+            loaded, projected = _load_published_calendar(conn, market)
         finally:
             put_conn(conn)
     except Exception as exc:
@@ -455,6 +471,7 @@ def get_published_calendar(market="CN_A", force_refresh=False):
     with _calendar_cache_lock:
         _calendar_cache_errors.pop(market, None)
         _calendar_cache[market] = loaded
+        _calendar_projection_cache[market] = projected
         _calendar_cache_expiry = now + CALENDAR_CACHE_TTL_SECONDS
     return loaded.copy()
 
@@ -464,11 +481,20 @@ def is_trading_day(day, market="CN_A"):
 
     日期超出已发布日历覆盖范围时抛 CalendarSyncError（而非返回 False），
     以免把「无法判断」误当成「非交易日」。
+
+    投影区（source=weekday_projection，即数据源尚未覆盖、仅按工作日推算的日期）
+    同样按「不可判定」处理：这些日期没有交易所公布的休市安排，若当成开市日会把
+    未公布休市的未来日期误判为交易日，故一并抛 CalendarSyncError，交由调用方
+    按「日历未知」保守跳过。
     """
     day = _as_date(day)
     calendar = get_published_calendar(market)
     if day not in calendar:
         raise CalendarSyncError(f"日期{day}超出交易日历覆盖范围")
+    with _calendar_cache_lock:
+        projected = day in _calendar_projection_cache.get(market, ())
+    if projected:
+        raise CalendarSyncError(f"日期{day}处于工作日投影区（数据源未覆盖），无法判定是否为交易日")
     return calendar[day]
 
 
@@ -502,13 +528,39 @@ def latest_trading_day(now=None, market="CN_A"):
 
     增量任务生成用它作结束日期：避免把假期/周末当成区间终点，也避免
     end_date 逐日漂移使去重失效。交易日历不可用时降级为最近工作日。
+
+    投影区日期（source=weekday_projection，即数据源尚未覆盖、仅按工作日推算的
+    日期）不作为基准日：这些日期没有交易所公布的休市安排，与 is_trading_day
+    的「不可判定」语义保持一致，避免把投影出来的未来日期当成增量任务的结束日。
+    排除后若无可用开市日，则与「日历不可用」一样降级为最近工作日。
     """
     now = now or datetime.now()
     try:
         calendar = get_published_calendar(market)
-        open_days = sorted(day for day, is_open in calendar.items() if is_open)
+        # get_published_calendar 已把投影区写入缓存；此处读取同一份集合，
+        # 保证与 is_trading_day 对「不可判定日期」的判定口径一致。
+        with _calendar_cache_lock:
+            projected = set(_calendar_projection_cache.get(market, ()))
+        open_days = sorted(
+            day for day, is_open in calendar.items() if is_open and day not in projected
+        )
         calendar_available = bool(open_days)
     except Exception as exc:
         logger.warning("交易日历不可用，latest_trading_day 降级为最近工作日: %s", exc)
         open_days, calendar_available = None, False
     return resolve_reference_date(now, open_days, calendar_available)
+
+
+def get_projected_days(market="CN_A"):
+    """返回当前快照中处于「工作日投影区」的日期集合（副本）。
+
+    投影区 = source=weekday_projection，即数据源尚未覆盖、仅按工作日推算的日期，
+    属「不可判定」。调用方在取「最近开市日」（如自动发布、数据巡检）时应排除这些
+    日期，否则会把投影出来的未来日期当成真实交易日——与 is_trading_day /
+    latest_trading_day 的口径保持一致。
+
+    需在 get_published_calendar 之后调用（投影区由它一并载入缓存）。加锁读取并返回
+    副本，避免调用方误改缓存。
+    """
+    with _calendar_cache_lock:
+        return set(_calendar_projection_cache.get(market, ()))

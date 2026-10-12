@@ -11,6 +11,9 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+# 申万代码去后缀与 sw_industry_api 共用，避免两处各写一份归一化逻辑。
+from views.sw_industry_api import _normalize_sw_code
+
 logger = logging.getLogger(__name__)
 
 # ClickHouse stock_fin 表字段 -> 中文名映射；顺序即查询列顺序，勿随意调整
@@ -241,9 +244,9 @@ class MarketOverviewView(APIView):
                 **breadth,
                 "note": note,
             })
-        except Exception as exc:
+        except Exception:
             logger.exception("查询市场概览失败")
-            return Response({"error": f"查询市场概览失败: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response({"error": "查询市场概览失败"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:
                 put_conn(conn)
@@ -307,9 +310,9 @@ class IndustryRankingView(APIView):
                 "skipped_count": skipped_count,
                 "note": "缺少相邻有效观察日的行业已排除。" if skipped_count else "",
             })
-        except Exception as exc:
+        except Exception:
             logger.exception("查询申万行业排行失败")
-            return Response({"error": f"查询申万行业排行失败: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response({"error": "查询申万行业排行失败"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:
                 put_conn(conn)
@@ -327,6 +330,10 @@ class IndustryStocksView(APIView):
         if not re.fullmatch(r"\d{6}(?:\.SI)?", industry_code or ""):
             return Response({"error": "industry_code 格式无效"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # 正则放行了带 .SI 后缀的形式，但库中 industry_code 无后缀；此处统一去后缀，
+        # 否则带 .SI 的请求会因直比对不上而静默返回空。
+        normalized_code = _normalize_sw_code(industry_code)
+
         conn = None
         try:
             conn = get_conn()
@@ -341,10 +348,10 @@ class IndustryStocksView(APIView):
                 ORDER BY stock.code
                 LIMIT %(limit)s
                 """,
-                {"industry_code": industry_code, "limit": MAX_INDUSTRY_STOCKS},
+                {"industry_code": normalized_code, "limit": MAX_INDUSTRY_STOCKS},
             )
             if not rows:
-                return Response({"industry_code": industry_code, "industry_name": "", "stocks": []})
+                return Response({"industry_code": normalized_code, "industry_name": "", "stocks": []})
             first = rows[0]
             stocks = [
                 {"code": row[2], "name": row[3]}
@@ -352,9 +359,9 @@ class IndustryStocksView(APIView):
                 if row[2]
             ]
             return Response({"industry_code": first[0], "industry_name": first[1], "stocks": stocks})
-        except Exception as exc:
+        except Exception:
             logger.exception("查询行业成分股失败")
-            return Response({"error": f"查询行业成分股失败: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response({"error": "查询行业成分股失败"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:
                 put_conn(conn)
@@ -391,9 +398,9 @@ class StockFinancialsView(APIView):
                 {"code": code},
             )
             return Response({"code": code, "records": _financial_records(rows or [])})
-        except Exception as exc:
+        except Exception:
             logger.exception("查询个股财务指标失败 code=%s", code)
-            return Response({"error": f"查询财务指标失败: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response({"error": "查询财务指标失败"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:
                 put_conn(conn)

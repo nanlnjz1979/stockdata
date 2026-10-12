@@ -53,7 +53,16 @@ class TradingCalendarView(APIView):
         # serialize_calendar_task 依赖 stopped/started/success/id/result 属性，
         # TaskRun 与 django-q 的 Task 同名同义，可直接复用其序列化逻辑
         tasks = TaskRun.objects.filter(func=SYNC_FUNCTION)
-        task = tasks.filter(id=task_id).first() if task_id else tasks.order_by("-id").first()
+        task = None
+        if task_id:
+            # TaskRun.id 是整型主键；非数字 task_id 直接过滤会抛 ValueError，
+            # 这里兜底为「查不到」，由下方逻辑回传 queued 占位而非 500
+            try:
+                task = tasks.filter(id=int(task_id)).first()
+            except (TypeError, ValueError):
+                task = None
+        else:
+            task = tasks.order_by("-id").first()
         task_status = serialize_calendar_task(task)
         if task_id and task_status is None:
             task_status = {

@@ -21,14 +21,17 @@ run_config_job 只是往 MongoDB 写一条待处理记录）。为一个定时�
 
 - **不补跑错过的任务**。若机器在预定时间处于关机状态，该次不执行。原先
   django-q 的 catch_up 亦为 False，行为一致。
-- **每个进程各跑一份**。调度线程随 Django 启动（AppConfig.ready），因此多
-  worker 部署（如 gunicorn）会重复触发。当前为单进程 runserver，暂不处理；
-  若将来改用多 worker，需引入文件锁或独立的调度进程。
+- **跨进程只跑一份**。调度线程随 Django 启动（AppConfig.ready），多 worker
+  部署（如 gunicorn）下每个进程都会调用 start_scheduler。这里用一个进程级文件锁
+  （fcntl.flock 非阻塞，见 start_scheduler/_acquire_process_lock）保证同一时刻只有
+  一个进程真正运行调度线程；拿不到锁的进程安静退出（记一条 info 日志）。单进程/
+  单实例下照常获得锁，行为与原先一致。
 - 轮询间隔决定触发精度，见 POLL_INTERVAL_SECONDS。
 """
 
 import json
 import logging
+import os
 import threading
 import traceback
 from datetime import timedelta
@@ -43,13 +46,86 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 30
 
 # 单次执行的最大并发，避免多个任务同时打满资源。
-MAX_WORKERS = 2
+#
+# 设为 4：池中既有 integrity_scan_job（自建 8 线程、17:00）、sw_akshare_job
+# （18:00）这类耗时较久的同步任务，也有交易日历同步等短任务。原先 2 个 worker
+# 时，两个长任务一旦同时在跑就会占满池，其它到期任务只能排队等待。4 个 worker
+# 在保留「不无限并发」约束的同时，给短任务留出空位。调度语义（once/repeats、
+# next_run 推进）不受此值影响。
+MAX_WORKERS = 4
 
 _scheduler_thread = None
 _stop_event = threading.Event()
 _executor = None
 _lock = threading.Lock()
 _started = False
+
+# 跨进程调度锁的文件句柄。持有时表示本进程是唯一在调度的进程；非 None 即已持有。
+# 由 start_scheduler 获取、stop_scheduler 释放。见 _acquire_process_lock。
+_scheduler_lock_fh = None
+
+
+def _scheduler_lock_path():
+    """调度器跨进程锁文件路径（BASE_DIR/logs/scheduler.lock）。"""
+    from django.conf import settings
+
+    log_dir = getattr(settings, "LOG_DIR", None)
+    if log_dir:
+        return os.path.join(str(log_dir), "scheduler.lock")
+    base = getattr(settings, "BASE_DIR", os.getcwd())
+    return os.path.join(str(base), "logs", "scheduler.lock")
+
+
+def _acquire_process_lock():
+    """尝试获取跨进程调度锁（非阻塞）。
+
+    成功返回 True 并持有文件句柄（存于 _scheduler_lock_fh），拿不到锁（另一进程
+    已持有）返回 False。平台不支持 fcntl（如 Windows）或锁文件无法打开时，退回
+    单进程语义返回 True——保守取舍：宁可多 worker 下重复调度，也不让单进程部署
+    因锁文件问题起不来。
+    """
+    global _scheduler_lock_fh
+    if _scheduler_lock_fh is not None:
+        return True
+    try:
+        import fcntl
+    except ImportError:
+        logger.debug("平台不支持 fcntl，跳过跨进程调度锁")
+        return True
+    path = _scheduler_lock_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fh = open(path, "a+")
+    except OSError as exc:
+        logger.warning("无法打开调度器锁文件 %s: %s（退回单进程语义）", path, exc)
+        return True
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        # 已被其它进程持有：关闭句柄，交由调用方跳过启动
+        fh.close()
+        return False
+    _scheduler_lock_fh = fh
+    return True
+
+
+def _release_process_lock():
+    """释放跨进程调度锁（若本进程持有）。"""
+    global _scheduler_lock_fh
+    fh = _scheduler_lock_fh
+    _scheduler_lock_fh = None
+    if fh is None:
+        return
+    try:
+        import fcntl
+
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        fh.close()
+    except Exception:
+        pass
 
 
 def _resolve_callable(dotted_path):
@@ -95,6 +171,9 @@ def _compute_next_run(schedule_type, reference=None):
         return base + timedelta(hours=1)
     if schedule_type == "minutes":
         return base + timedelta(minutes=1)
+    if schedule_type == "once":
+        # 一次性任务：本次触发后不再有下次（返回 None，由 _tick 置 enabled=False）。
+        return None
     raise ValueError(f"不支持的调度类型: {schedule_type!r}")
 
 
@@ -164,11 +243,12 @@ def _tick():
             repeats = job.repeats
             if repeats != -1:
                 repeats = max(0, repeats - 1)
+            # next_run 为 None（如 once 类型）或 repeats 归零时不再启用。
             ScheduledJob.objects.filter(id=job.id).update(
                 last_run=now,
                 next_run=next_run if repeats != 0 else None,
                 repeats=repeats,
-                enabled=repeats != 0,
+                enabled=(next_run is not None and repeats != 0),
             )
             logger.info("已触发定时任务 name=%s 下次=%s", job.name, next_run)
         except Exception:
@@ -193,11 +273,19 @@ def _loop():
 
 
 def start_scheduler():
-    """启动调度线程（幂等）。由 AppConfig.ready() 调用。"""
+    """启动调度线程（幂等）。由 AppConfig.ready() 调用。
+
+    多 worker 部署时只有拿到跨进程文件锁的进程会真正启动调度线程，其余进程记一条
+    info 日志后安静退出，避免重复触发同一批定时任务。
+    """
     global _scheduler_thread, _executor, _started
 
     with _lock:
         if _started and _scheduler_thread and _scheduler_thread.is_alive():
+            return False
+        # 跨进程互斥：拿不到锁说明另一进程已在调度，本进程不启动
+        if not _acquire_process_lock():
+            logger.info("未获取到调度器进程锁，跳过启动（应由持有锁的进程调度）")
             return False
         from concurrent.futures import ThreadPoolExecutor
 
@@ -211,16 +299,25 @@ def start_scheduler():
 
 def stop_scheduler(timeout=5):
     """停止调度线程（用于测试与优雅退出）。"""
-    global _started, _executor
+    global _started, _executor, _scheduler_thread
     with _lock:
         _stop_event.set()
         thread = _scheduler_thread
         _started = False
         if _executor is not None:
-            _executor.shutdown(wait=False)
+            # cancel_futures=True：丢弃尚未开始执行的任务，避免停机后线程池
+            # 仍把排队任务跑完（wait=False 本就不等待已提交任务）。
+            _executor.shutdown(wait=False, cancel_futures=True)
             _executor = None
     if thread and thread.is_alive():
         thread.join(timeout=timeout)
+    with _lock:
+        # 线程已停止后复位句柄，否则 is_running() 会一直看到这个已结束的线程。
+        # 仅在句柄未被 start_scheduler 换成新线程时才清空，避免误清新线程。
+        if _scheduler_thread is thread:
+            _scheduler_thread = None
+    # 释放跨进程锁，使本进程之后（或其它进程）能再次获得调度权
+    _release_process_lock()
 
 
 def is_running():

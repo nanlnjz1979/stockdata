@@ -1,29 +1,15 @@
 /**
  * 数据状态与数据更新页模块（按 IIFE 分段）。
  *
- * 分段：数据状态(完整性/格式标准化/CSV异常值检测)、服务端批量巡检
+ * 分段：数据状态(格式标准化/CSV异常值检测)、服务端批量巡检
  * (initIntegrityScan：启动/进度/历史/明细/导出/生成补数任务)、导出(图表PNG +
  * 表格CSV，initExport)、数据更新板块(initUpdate：全量、下载队列、复权因子、
  * 财务、指数成份各自的启动/暂停与进度轮询)。
  *
  * 对外暴露：window.pollProgress（供市场页「生成增量更新任务」刷新进度）。
- * 依赖全局：API_BASE、qs、toast、MemoryManager、fetchDryRun、window.showConfirmDialog。
+ * 依赖全局：API_BASE、qs、toast、MemoryManager、fetchDryRun、escapeHtml、
+ * window.showConfirmDialog。
  */
-(function initMA(){
-  const btn = qs('#ma5Btn');
-  const input = qs('#ma5Input');
-  const out = qs('#ma5Output');
-  if (!btn) return;
-  btn.addEventListener('click', () => {
-    const arr = (input.value || '1,2,3,4,5,6,7,8,9').split(',').map(v => parseFloat(v.trim())).filter(v => !isNaN(v));
-    const ma5 = arr.map((_, i) => {
-      if (i < 4) return null;
-      const s = arr.slice(i-4, i+1).reduce((a,b)=>a+b,0);
-      return +(s/5).toFixed(2);
-    });
-    out.textContent = JSON.stringify(ma5, null, 2);
-  });
-})();
 
 // 关注和预警功能已移除
 
@@ -72,331 +58,6 @@
           }
         });
       });
-    });
-  }
-
-  // 数据完整性检查（页签已移除时整段跳过——巡检面板已覆盖该能力）
-  function initIntegrityCheck() {
-    const checkBtn = document.getElementById('checkIntegrityBtn');
-    if (!checkBtn) return;
-    // 初始化筛选功能
-    initFilter();
-    const progressEl = document.getElementById('integrityProgress');
-    const progressBar = document.getElementById('integrityProgressBar');
-    const progressText = document.getElementById('integrityProgressText');
-    
-    // 获取结果容器
-    function getResultsContainer() {
-      return document.getElementById('integrityResultsContainer');
-    }
-    
-    // 存储所有结果记录，用于筛选
-    let allResults = [];
-    
-    // 创建问题详情模态框
-      function createIssueModal() {
-        let modal = document.getElementById('issueDetailModal');
-        if (!modal) {
-          modal = document.createElement('div');
-          modal.id = 'issueDetailModal';
-          modal.className = 'modal';
-          modal.style.display = 'none';
-          modal.style.position = 'fixed';
-          modal.style.zIndex = '1000';
-          modal.style.left = '0';
-          modal.style.top = '0';
-          modal.style.width = '100%';
-          modal.style.height = '100%';
-          modal.style.overflow = 'auto';
-          modal.style.backgroundColor = 'rgba(0,0,0,0.4)';
-          modal.innerHTML = `
-            <div style="background-color: #fefefe; margin: 15% auto; padding: 20px; border: 1px solid #888; width: 80%; max-width: 800px; max-height: 70vh; overflow-y: auto; border-radius: 8px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <h2 style="margin: 0;">股票数据问题详情</h2>
-                <button id="closeModalBtn" style="background: none; border: none; font-size: 28px; cursor: pointer; color: #aaa;">&times;</button>
-              </div>
-              <div id="modalContent"></div>
-            </div>
-          `;
-          document.body.appendChild(modal);
-          
-          // 添加关闭按钮事件
-          document.getElementById('closeModalBtn').addEventListener('click', function() {
-            modal.style.display = 'none';
-          });
-          
-          // 点击模态框外部关闭
-          window.addEventListener('click', function(event) {
-            if (event.target === modal) {
-              modal.style.display = 'none';
-            }
-          });
-        }
-        return modal;
-      }
-      
-      // 显示问题详情
-      function showIssueDetails(stockCode, stockName) {
-        // 查找对应的结果记录
-        const result = allResults.find(r => r.stock_code === stockCode);
-        if (!result || !result.details) return;
-        
-        // 创建并显示模态框
-        const modal = createIssueModal();
-        const content = document.getElementById('modalContent');
-        
-        // 构建详细内容
-        let detailHtml = `<h3>${stockCode} ${stockName}</h3>`;
-        detailHtml += '<div style="margin-top: 15px;">';
-        
-        // 显示详细问题记录
-        if (result.details.date_gaps && result.details.date_gaps.length > 0) {
-          detailHtml += '<div style="margin-bottom: 15px;">';
-          detailHtml += '<h4>缺失的日期:</h4>';
-          detailHtml += '<p>' + result.details.date_gaps.join(', ') + '</p>';
-          detailHtml += '</div>';
-        }
-        
-        if (result.details.missing_adjustment && result.details.missing_adjustment.length > 0) {
-          detailHtml += '<div style="margin-bottom: 15px;">';
-          detailHtml += '<h4>缺失的复权数据:</h4>';
-          detailHtml += '<p>' + result.details.missing_adjustment.join(', ') + '</p>';
-          detailHtml += '</div>';
-        }
-        
-        if (result.details.old_data_dates && result.details.old_data_dates.length > 0) {
-          detailHtml += '<div style="margin-bottom: 15px;">';
-          detailHtml += '<h4>需要更新的数据日期:</h4>';
-          detailHtml += '<p>' + result.details.old_data_dates.join(', ') + '</p>';
-          detailHtml += '</div>';
-        }
-        
-        // 如果没有详细信息
-        if (!result.details.date_gaps && !result.details.missing_adjustment && !result.details.old_data_dates) {
-          detailHtml += '<p>暂无详细问题记录</p>';
-        }
-        
-        detailHtml += '</div>';
-        content.innerHTML = detailHtml;
-        modal.style.display = 'block';
-      }
-      
-      // 添加单条结果到表格开头
-      function addResultToTable(result) {
-        const tbody = document.getElementById('integrityResultsTable');
-        if (!tbody) return;
-        
-        // 保存结果到数组
-        allResults.push(result);
-        
-        // 检查是否需要显示该记录
-        if (!shouldShowRecord(result)) {
-          return; // 如果不符合筛选条件，不添加到表格
-        }
-        
-        const row = document.createElement('tr');
-        // 存储结果状态，用于筛选
-        row.dataset.status = result.status;
-        
-        // 设置状态样式
-        let statusClass = 'status-complete';
-        let statusText = '完整';
-        if (result.status === 'partial') {
-          statusClass = 'status-partial';
-          statusText = '部分完整';
-        } else if (result.status === 'missing') {
-          statusClass = 'status-missing';
-          statusText = '缺失';
-        }
-        
-        row.innerHTML = `
-          <td>${result.stock_code}</td>
-          <td>${result.stock_name}</td>
-          <td>${result.total_records}</td>
-          <td><span class="status-badge ${statusClass}" data-stock-code="${result.stock_code}" data-stock-name="${result.stock_name}">${statusText}</span></td>
-          <td>${result.issues && result.issues.length > 0 ? result.issues.join(', ') : '-'}</td>
-        `;
-        
-        // 将新行插入到表格开头
-        if (tbody.firstChild) {
-          tbody.insertBefore(row, tbody.firstChild);
-        } else {
-          tbody.appendChild(row);
-        }
-        
-        // 添加点击事件到部分完整状态标签
-        if (result.status === 'partial') {
-          const statusBadge = row.querySelector('.status-badge.status-partial');
-          if (statusBadge) {
-            statusBadge.style.cursor = 'pointer';
-            statusBadge.addEventListener('click', function() {
-              const stockCode = this.getAttribute('data-stock-code');
-              const stockName = this.getAttribute('data-stock-name');
-              showIssueDetails(stockCode, stockName);
-            });
-          }
-        }
-      }
-    
-    // 检查记录是否应该显示
-    function shouldShowRecord(result) {
-      const selectedOption = document.querySelector('input[name="showComplete"]:checked').value;
-      if (selectedOption === 'all') {
-        return true; // 显示所有记录
-      } else if (selectedOption === 'onlyProblem') {
-        // 仅显示有问题的记录（状态不是ok/complete）
-        return result.status !== 'ok' && result.status !== 'complete';
-      }
-      return true;
-    }
-    
-    // 筛选并重新显示所有记录
-      function filterRecords() {
-        const tbody = document.getElementById('integrityResultsTable');
-        if (!tbody) return;
-        
-        // 清空表格
-        tbody.innerHTML = '';
-        
-        // 重新添加符合条件的记录
-        allResults.forEach(result => {
-          if (shouldShowRecord(result)) {
-            const row = document.createElement('tr');
-            row.dataset.status = result.status;
-            
-            // 设置状态样式
-            let statusClass = 'status-complete';
-            let statusText = '完整';
-            if (result.status === 'partial') {
-              statusClass = 'status-partial';
-              statusText = '部分完整';
-            } else if (result.status === 'missing') {
-              statusClass = 'status-missing';
-              statusText = '缺失';
-            }
-            
-            row.innerHTML = `
-              <td>${result.stock_code}</td>
-              <td>${result.stock_name}</td>
-              <td>${result.total_records}</td>
-              <td><span class="status-badge ${statusClass}" data-stock-code="${result.stock_code}" data-stock-name="${result.stock_name}">${statusText}</span></td>
-              <td>${result.issues && result.issues.length > 0 ? result.issues.join(', ') : '-'}</td>
-            `;
-            
-            // 添加到表格（保持原有顺序）
-            tbody.appendChild(row);
-            
-            // 添加点击事件到部分完整状态标签
-            if (result.status === 'partial') {
-              const statusBadge = row.querySelector('.status-badge.status-partial');
-              if (statusBadge) {
-                statusBadge.style.cursor = 'pointer';
-                statusBadge.addEventListener('click', function() {
-                  const stockCode = this.getAttribute('data-stock-code');
-                  const stockName = this.getAttribute('data-stock-name');
-                  showIssueDetails(stockCode, stockName);
-                });
-              }
-            }
-          }
-        });
-      }
-    
-    // 初始化筛选功能
-    function initFilter() {
-      const radioButtons = document.querySelectorAll('input[name="showComplete"]');
-      radioButtons.forEach(radio => {
-        radio.addEventListener('change', filterRecords);
-      });
-    }
-    
-    checkBtn.addEventListener('click', async () => {
-      // 显示进度条
-      progressEl.style.display = 'block';
-      progressBar.style.width = '0%';
-      checkBtn.disabled = true;
-      
-      // 获取结果容器并清空表格
-      const container = getResultsContainer();
-      if (container) {
-        container.style.display = 'block'; // 显示结果容器
-      }
-      const tbody = document.getElementById('integrityResultsTable');
-      if (tbody) {
-        tbody.innerHTML = '';
-      }
-      
-      // 重置结果数组
-      allResults = [];
-      
-      try {
-        // 第一步：获取统计数据（只取计数，不拉全量代码）
-        const statsResponse = await fetch(`${API_BASE}/api/stocks/integrity/check?list=none`);
-        const statsData = await statsResponse.json();
-
-        // 更新统计显示
-        document.getElementById('integrityTotal').textContent = statsData.total;
-        document.getElementById('integrityMissing').textContent = statsData.missing;
-        document.getElementById('integrityComplete').textContent = statsData.complete;
-
-        // 第二步：把"缺失股票"（基础列表里有、日线表里没有）直接作为问题记录入表。
-        // 这些股票本就不在 stocks_with_data 里，若不单独处理将永远不被报告。
-        const missingCodes = await fetchAllStockCodes('missing');
-        missingCodes.forEach(code => {
-          addResultToTable({
-            stock_code: code,
-            stock_name: '-',
-            total_records: 0,
-            status: 'missing',
-            issues: ['没有找到日数据记录'],
-          });
-        });
-
-        // 第三步：对有数据的股票逐个检查时效性与连续性
-        const stockCodes = await fetchAllStockCodes('with_data');
-        // 状态只有 complete / partial / missing 三种；非 complete 即视为有问题。
-        let problemCount = missingCodes.length;
-
-        for (let i = 0; i < stockCodes.length; i++) {
-          const stockCode = stockCodes[i];
-
-          // 调用API检查单个股票
-          const stockResponse = await fetch(`${API_BASE}/api/stocks/integrity/check`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ stock_code: stockCode })
-          });
-
-          const stockData = await stockResponse.json();
-
-          // 添加结果到表格（新记录显示在最前面）
-          if (stockData) {
-            addResultToTable(stockData);
-            if (stockData.status && stockData.status !== 'complete') {
-              problemCount++;
-            }
-          }
-
-          // 更新进度
-          const progress = ((i + 1) / stockCodes.length) * 100;
-          progressBar.style.width = `${progress}%`;
-          progressText.textContent = `完整性检查中 ${progress.toFixed(1)}% - ${stockCode}`;
-
-          // 短暂延迟以允许UI更新
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-
-        toast(`数据完整性检查完成：共${statsData.total}只股票，缺失${missingCodes.length}只，另有${problemCount - missingCodes.length}只有问题`);
-        
-      } catch (error) {
-        progressText.textContent = '检查失败';
-        toast('检查失败：' + error.message);
-        console.error('Integrity check error:', error);
-      } finally {
-        checkBtn.disabled = false;
-      }
     });
   }
 
@@ -621,17 +282,17 @@
               padding: 2px 6px;
               border-radius: 8px;
               font-size: 11px;
-              ${checkStatusClass === 'success' ? 'background-color: #e8f5e8; color: #388e3c;' : 
-                checkStatusClass === 'warning' ? 'background-color: #fff3cd; color: #856404;' : 
-                checkStatusClass === 'error' ? 'background-color: #f8d7da; color: #721c24;' : 
-                'background-color: #e9ecef; color: #6c757d;'}
-              ${hasDetails ? 'border: 1px dashed #ccc;' : ''}
+              ${checkStatusClass === 'success' ? 'background-color: var(--success-bg); color: var(--success-fg);' : 
+                checkStatusClass === 'warning' ? 'background-color: var(--warn-bg); color: var(--warn-fg);' : 
+                checkStatusClass === 'error' ? 'background-color: var(--danger-bg); color: var(--danger-fg);' : 
+                'background-color: var(--panel-2); color: var(--muted);'}
+              ${hasDetails ? 'border: 1px dashed var(--border);' : ''}
             "
             title="${titleText}"
             data-check-data='${JSON.stringify(checkData)}'
           >
             ${checkStatusText}
-            ${hasDetails ? '<small style="margin-left: 2px; color: #666;">(点击查看)</small>' : ''}
+            ${hasDetails ? '<small style="margin-left: 2px; color: var(--muted);">(点击查看)</small>' : ''}
           </span>
         `;
       };
@@ -640,43 +301,43 @@
       const row = document.createElement('tr');
       row.className = statusClass;
       row.innerHTML = `
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0;">${formattedTime}</td>
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0;">${result.stock_code || '未知'}</td>
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0;">${result.stock_name || '未知'}</td>
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0;">
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border);">${formattedTime}</td>
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border);">${result.stock_code || '未知'}</td>
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border);">${result.stock_name || '未知'}</td>
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border);">
           <span style="
             padding: 2px 8px;
             border-radius: 12px;
             font-size: 12px;
-            ${statusClass === 'success' ? 'background-color: #e8f5e8; color: #388e3c;' : 
-              statusClass === 'warning' ? 'background-color: #fff3cd; color: #856404;' : 
-              statusClass === 'error' ? 'background-color: #f8d7da; color: #721c24;' : 
-              'background-color: #e9ecef; color: #6c757d;'}
+            ${statusClass === 'success' ? 'background-color: var(--success-bg); color: var(--success-fg);' : 
+              statusClass === 'warning' ? 'background-color: var(--warn-bg); color: var(--warn-fg);' : 
+              statusClass === 'error' ? 'background-color: var(--danger-bg); color: var(--danger-fg);' : 
+              'background-color: var(--panel-2); color: var(--muted);'}
           ">
             ${statusText}
           </span>
         </td>
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0;">
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border);">
           <div style="display: flex; gap: 6px; flex-wrap: wrap;">
             <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
-              <span style="font-size: 11px; color: #666;">准确性</span>
+              <span style="font-size: 11px; color: var(--muted);">准确性</span>
               ${getCheckStatusHTML('准确性', checkItems.accuracy_check)}
             </div>
             <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
-              <span style="font-size: 11px; color: #666;">逻辑性</span>
+              <span style="font-size: 11px; color: var(--muted);">逻辑性</span>
               ${getCheckStatusHTML('逻辑性', checkItems.logical_check)}
             </div>
             <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
-              <span style="font-size: 11px; color: #666;">格式</span>
+              <span style="font-size: 11px; color: var(--muted);">格式</span>
               ${getCheckStatusHTML('格式', checkItems.format_check)}
             </div>
             <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
-              <span style="font-size: 11px; color: #666;">停牌日</span>
+              <span style="font-size: 11px; color: var(--muted);">停牌日</span>
               ${getCheckStatusHTML('停牌日', checkItems.suspension_check)}
             </div>
           </div>
         </td>
-        <td style="padding: 8px 10px; border-bottom: 1px solid #e0e0e0; max-width: 300px; word-wrap: break-word;">${issuesText}</td>
+        <td style="padding: 8px 10px; border-bottom: 1px solid var(--border); max-width: 300px; word-wrap: break-word;">${issuesText}</td>
       `;
       
       // 添加点击事件处理程序，用于显示详细问题
@@ -731,7 +392,7 @@
           // 特殊处理停牌日检查，尝试显示具体的停牌日期列表
           if (checkName === '停牌日') {
             issuesHtml += `<div style="margin-top: 16px;">
-              <h4 style="margin-top: 0; margin-bottom: 12px; color: #333;">停牌日期列表:</h4>`;
+              <h4 style="margin-top: 0; margin-bottom: 12px; color: var(--text);">停牌日期列表:</h4>`;
             
             // 尝试从checkItems中获取详细的停牌日期信息
             const suspensionData = checkItems.suspension_check;
@@ -739,8 +400,8 @@
               const suspensionDays = suspensionData.details.suspension_days;
               if (suspensionDays.length > 0) {
                 // 显示总个数
-                issuesHtml += `<div style="margin-bottom: 12px; padding: 8px; background-color: #f8f9fa; border-radius: 4px;">
-                  <strong>停牌日总个数:</strong> <span style="color: #d32f2f; font-weight: bold;">${suspensionDays.length}</span> 天
+                issuesHtml += `<div style="margin-bottom: 12px; padding: 8px; background-color: var(--panel); border-radius: 4px;">
+                  <strong>停牌日总个数:</strong> <span style="color: var(--danger-fg); font-weight: bold;">${suspensionDays.length}</span> 天
                 </div>`;
                 
                 // 按月份分组显示停牌日期
@@ -763,9 +424,9 @@
                   monthIndex++;
                   
                   issuesHtml += `<div style="margin-bottom: 8px;">
-                    <div style="cursor: pointer; padding: 6px; background-color: #e9ecef; border-radius: 4px; display: flex; justify-content: space-between; align-items: center;">
-                      <span style="color: #333; font-weight: bold;">${monthName}</span>
-                      <span style="color: #666; display: flex; align-items: center;">
+                    <div style="cursor: pointer; padding: 6px; background-color: var(--panel-2); border-radius: 4px; display: flex; justify-content: space-between; align-items: center;">
+                      <span style="color: var(--text); font-weight: bold;">${monthName}</span>
+                      <span style="color: var(--muted); display: flex; align-items: center;">
                         <span style="margin-right: 8px;">(${days.length}个)</span>
                         <span class="toggle-icon" data-target="${monthId}" style="font-size: 12px; transition: transform 0.2s;">▼</span>
                       </span>
@@ -773,7 +434,7 @@
                     <div id="${monthId}" style="display: none; margin-top: 6px; margin-left: 15px;">
                       <ul style="margin: 0; padding-left: 20px;">`;
                   days.forEach(day => {
-                    issuesHtml += `<li style="margin-bottom: 4px; line-height: 1.3; color: #666;">${day}</li>`;
+                    issuesHtml += `<li style="margin-bottom: 4px; line-height: 1.3; color: var(--muted);">${day}</li>`;
                   });
                   issuesHtml += `</ul>
                     </div>
@@ -816,17 +477,17 @@
                 
                 issuesHtml += `</div>`;
               } else {
-                issuesHtml += `<p style="color: #666;">未找到具体的停牌日期记录</p>`;
+                issuesHtml += `<p style="color: var(--muted);">未找到具体的停牌日期记录</p>`;
               }
             } else if (issues.length > 0) {
               // 如果没有详细的停牌日期列表，则显示通用问题信息
               issuesHtml += `<ul style="margin: 0; padding-left: 20px;">`;
               issues.forEach(issue => {
-                issuesHtml += `<li style="margin-bottom: 8px; line-height: 1.4; color: #666;">${issue}</li>`;
+                issuesHtml += `<li style="margin-bottom: 8px; line-height: 1.4; color: var(--muted);">${issue}</li>`;
               });
               issuesHtml += `</ul>`;
             } else {
-              issuesHtml += `<p style="color: #666;">未找到详细的停牌日信息</p>`;
+              issuesHtml += `<p style="color: var(--muted);">未找到详细的停牌日信息</p>`;
             }
             
             issuesHtml += `</div>`;
@@ -876,10 +537,10 @@
               if (typeIssues.length > 0) {
                 hasIssues = true;
                 issuesHtml += `<div style="margin-bottom: 16px;">
-                  <h4 style="margin-top: 0; margin-bottom: 8px; color: #333; font-size: 14px;">${type} (${typeIssues.length}个):</h4>
+                  <h4 style="margin-top: 0; margin-bottom: 8px; color: var(--text); font-size: 14px;">${type} (${typeIssues.length}个):</h4>
                   <ul style="margin: 0; padding-left: 20px;">`;
                 typeIssues.forEach(issue => {
-                  issuesHtml += `<li style="margin-bottom: 6px; line-height: 1.4; color: #666;">${issue}</li>`;
+                  issuesHtml += `<li style="margin-bottom: 6px; line-height: 1.4; color: var(--muted);">${issue}</li>`;
                 });
                 issuesHtml += `</ul>
                 </div>`;
@@ -888,7 +549,7 @@
             
             // 如果没有问题
             if (!hasIssues) {
-              issuesHtml += `<p style="color: #666;">未发现具体问题</p>`;
+              issuesHtml += `<p style="color: var(--muted);">未发现具体问题</p>`;
             }
             
             issuesHtml += `</div>`;
@@ -990,40 +651,40 @@
               };
               
               resultHtml += `
-                <div class="stock-result-item" style="border-bottom: 1px solid #eee; padding: 8px 0; display: flex; align-items: center; font-size: 12px;">
+                <div class="stock-result-item" style="border-bottom: 1px solid var(--border); padding: 8px 0; display: flex; align-items: center; font-size: 12px;">
                   <div style="width: 10%; font-weight: bold;">${checkResult.stock_code}</div>
                   <div style="width: 15%;">${checkResult.stock_name}</div>
-                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${accuracyCheck.status === 'pass' ? '#e8f5e9' : '#ffebee'}; color: ${accuracyCheck.status === 'pass' ? '#2e7d32' : '#c62828'}; border-radius: 3px; cursor: pointer;" title="准确性检测${getErrorDetail(accuracyCheck)}">
+                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${accuracyCheck.status === 'pass' ? 'var(--success-bg)' : 'var(--danger-bg)'}; color: ${accuracyCheck.status === 'pass' ? 'var(--success-fg)' : 'var(--danger-fg)'}; border-radius: 3px; cursor: pointer;" title="准确性检测${getErrorDetail(accuracyCheck)}">
                     ${accuracyCheck.status === 'pass' ? '✓' : accuracyCheck.status === 'fail' ? '✗' : '?'}
                   </div>
-                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${logicalCheck.status === 'pass' ? '#e8f5e9' : '#ffebee'}; color: ${logicalCheck.status === 'pass' ? '#2e7d32' : '#c62828'}; border-radius: 3px; cursor: pointer;" title="逻辑性检测${getErrorDetail(logicalCheck)}">
+                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${logicalCheck.status === 'pass' ? 'var(--success-bg)' : 'var(--danger-bg)'}; color: ${logicalCheck.status === 'pass' ? 'var(--success-fg)' : 'var(--danger-fg)'}; border-radius: 3px; cursor: pointer;" title="逻辑性检测${getErrorDetail(logicalCheck)}">
                     ${logicalCheck.status === 'pass' ? '✓' : logicalCheck.status === 'fail' ? '✗' : '?'}
                   </div>
-                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${formatCheck.status === 'pass' ? '#e8f5e9' : '#ffebee'}; color: ${formatCheck.status === 'pass' ? '#2e7d32' : '#c62828'}; border-radius: 3px; cursor: pointer;" title="格式检测${getErrorDetail(formatCheck)}">
+                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${formatCheck.status === 'pass' ? 'var(--success-bg)' : 'var(--danger-bg)'}; color: ${formatCheck.status === 'pass' ? 'var(--success-fg)' : 'var(--danger-fg)'}; border-radius: 3px; cursor: pointer;" title="格式检测${getErrorDetail(formatCheck)}">
                     ${formatCheck.status === 'pass' ? '✓' : formatCheck.status === 'fail' ? '✗' : '?'}
                   </div>
-                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${suspensionCheck.status === 'pass' ? '#e8f5e9' : '#ffebee'}; color: ${suspensionCheck.status === 'pass' ? '#2e7d32' : '#c62828'}; border-radius: 3px; cursor: pointer;" title="停牌检测${getErrorDetail(suspensionCheck)}">
+                  <div style="width: 10%; text-align: center; padding: 2px; background-color: ${suspensionCheck.status === 'pass' ? 'var(--success-bg)' : 'var(--danger-bg)'}; color: ${suspensionCheck.status === 'pass' ? 'var(--success-fg)' : 'var(--danger-fg)'}; border-radius: 3px; cursor: pointer;" title="停牌检测${getErrorDetail(suspensionCheck)}">
                     ${suspensionCheck.status === 'pass' ? '✓' : suspensionCheck.status === 'fail' ? '✗' : '?'}
                   </div>
-                  <div style="width: 15%; text-align: center; padding: 2px; background-color: ${enhancedCheck.status === 'pass' ? '#e8f5e9' : '#ffebee'}; color: ${enhancedCheck.status === 'pass' ? '#2e7d32' : '#c62828'}; border-radius: 3px; cursor: pointer;" title="增强校验${getErrorDetail(enhancedCheck)}">
+                  <div style="width: 15%; text-align: center; padding: 2px; background-color: ${enhancedCheck.status === 'pass' ? 'var(--success-bg)' : 'var(--danger-bg)'}; color: ${enhancedCheck.status === 'pass' ? 'var(--success-fg)' : 'var(--danger-fg)'}; border-radius: 3px; cursor: pointer;" title="增强校验${getErrorDetail(enhancedCheck)}">
                     ${enhancedCheck.status === 'pass' ? '✓' : enhancedCheck.status === 'fail' ? '✗' : '?'}
                   </div>
-                  <div style="width: 10%; color: #666;">${timestamp}</div>
+                  <div style="width: 10%; color: var(--muted);">${timestamp}</div>
                 </div>
               `;
             } else {
               failedCount++;
               // 失败时也保持7列格式，但只显示关键信息
               resultHtml += `
-                <div class="stock-result-item" style="border-bottom: 1px solid #eee; padding: 8px 0; display: flex; align-items: center; font-size: 12px;">
-                  <div style="width: 10%; font-weight: bold; color: #f44336;">${stockCode}</div>
-                  <div style="width: 15%; color: #f44336;">检测失败</div>
-                  <div style="width: 10%; text-align: center; color: #f44336;">✗</div>
-                  <div style="width: 10%; text-align: center; color: #f44336;">✗</div>
-                  <div style="width: 10%; text-align: center; color: #f44336;">✗</div>
-                  <div style="width: 10%; text-align: center; color: #f44336;">✗</div>
-                  <div style="width: 15%; text-align: center; color: #f44336;">✗</div>
-                  <div style="width: 10%; color: #666; font-size: 11px;">${checkResult.error || '未知错误'}</div>
+                <div class="stock-result-item" style="border-bottom: 1px solid var(--border); padding: 8px 0; display: flex; align-items: center; font-size: 12px;">
+                  <div style="width: 10%; font-weight: bold; color: var(--danger-fg);">${stockCode}</div>
+                  <div style="width: 15%; color: var(--danger-fg);">检测失败</div>
+                  <div style="width: 10%; text-align: center; color: var(--danger-fg);">✗</div>
+                  <div style="width: 10%; text-align: center; color: var(--danger-fg);">✗</div>
+                  <div style="width: 10%; text-align: center; color: var(--danger-fg);">✗</div>
+                  <div style="width: 10%; text-align: center; color: var(--danger-fg);">✗</div>
+                  <div style="width: 15%; text-align: center; color: var(--danger-fg);">✗</div>
+                  <div style="width: 10%; color: var(--muted); font-size: 11px;">${checkResult.error || '未知错误'}</div>
                 </div>
               `;
             }
@@ -1040,7 +701,7 @@
             
           } catch (error) {
             failedCount++;
-            resultHtml += `<div style="color: #ff9800; font-size: 12px;">! ${stockCode}: 请求错误 - ${error.message}</div>`;
+            resultHtml += `<div style="color: var(--warn-fg); font-size: 12px;">! ${stockCode}: 请求错误 - ${error.message}</div>`;
             resultContainer.innerHTML = resultHtml;
             resultContainer.scrollTop = resultContainer.scrollHeight;
           }
@@ -1162,7 +823,6 @@
 
   // 初始化各功能
   initTabs();
-  initIntegrityCheck();
   initFormatStandardization();
   initOutlierHandling();
   
@@ -1224,12 +884,12 @@
       const issues = (f.issues || []).map(i => i.message || '').join('；');
       const sevClass = f.severity === 'failed' ? 'scan-sev-failed' : 'scan-sev-warning';
       return `<tr>
-        <td>${f.code}</td>
-        <td>${f.name || '-'}</td>
-        <td>${STATUS_TEXT[f.status] || f.status}</td>
-        <td><span class="scan-sev ${sevClass}">${SEVERITY_TEXT[f.severity] || f.severity}</span></td>
-        <td>${f.total_records}</td>
-        <td>${issues || '-'}</td>
+        <td>${escapeHtml(f.code)}</td>
+        <td>${escapeHtml(f.name || '-')}</td>
+        <td>${escapeHtml(STATUS_TEXT[f.status] || f.status)}</td>
+        <td><span class="scan-sev ${sevClass}">${escapeHtml(SEVERITY_TEXT[f.severity] || f.severity)}</span></td>
+        <td>${escapeHtml(f.total_records)}</td>
+        <td>${escapeHtml(issues || '-')}</td>
       </tr>`;
     }).join('');
   }
@@ -2013,6 +1673,15 @@
     }
     adjustFactorBtn.disabled = false;
 
+    // 后端已有任务在进行中：不进入确认流程，直接提示并进入轮询
+    if (preview.already_running) {
+      const msg = preview.message || '已有更新在进行中';
+      adjustFactorStatusEl.textContent = msg;
+      toast(msg);
+      pollFamilyUntilIdle(pollAdjustFactorProgress, familyPollKeys.adjust);
+      return;
+    }
+
     const willRun = preview.generated ?? preview.total_stocks ?? 0;
     if (willRun <= 0) {
       adjustFactorStatusEl.textContent = '没有可更新的股票';
@@ -2048,6 +1717,17 @@
         throw new Error(msg);
       }
 
+      // 后端改为后台执行：start 立即返回。已有任务在进行中时不再重复启动，
+      // 但仍进入轮询以反映真实进度。
+      if (!d.started) {
+        const msg = d.message || '已有更新在进行中';
+        adjustFactorStatusEl.textContent = msg;
+        toast(msg);
+        if (adjustFactorToggleBtn) adjustFactorToggleBtn.disabled = false;
+        pollFamilyUntilIdle(pollAdjustFactorProgress, familyPollKeys.adjust);
+        return;
+      }
+
       adjustFactorStatusEl.textContent = `已启动，${d.message || '开始更新复权因子'}`;
       updateAdjustFactorVisualState({
         running: true,
@@ -2060,16 +1740,9 @@
         adjustFactorToggleBtn.textContent = '暂停';
       }
       adjustFactorPaused = false;
-      // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
-      if (d.load_job_id) {
-        adjustFactorStatusEl.textContent += '；已自动装载到 ClickHouse';
-        toast('复权因子更新完成，已自动装载到 ClickHouse');
-      } else if (d.load_message) {
-        adjustFactorStatusEl.textContent += `；${d.load_message}`;
-        toast(`复权因子更新完成；${d.load_message}`);
-      } else {
-        toast('复权因子更新已启动');
-      }
+      toast('复权因子更新已启动');
+      // 抓取完成后端会自动装载进 ClickHouse；进度与结果由 /status 轮询反馈。
+      pollFamilyUntilIdle(pollAdjustFactorProgress, familyPollKeys.adjust);
     } catch(e) {
       adjustFactorStatusEl.textContent = `失败：${e.message}`;
       toast(`复权因子更新失败：${e.message}`);
@@ -2126,6 +1799,15 @@
     }
     financialDataBtn.disabled = false;
 
+    // 后端已有任务在进行中：不进入确认流程，直接提示并进入轮询
+    if (preview.already_running) {
+      const msg = preview.message || '已有更新在进行中';
+      financialDataStatusEl.textContent = msg;
+      toast(msg);
+      pollFamilyUntilIdle(pollFinancialDataProgress, familyPollKeys.financial);
+      return;
+    }
+
     const willRun = preview.generated ?? preview.total_stocks ?? 0;
     if (willRun <= 0) {
       financialDataStatusEl.textContent = preview.message || '没有需要更新的股票';
@@ -2165,6 +1847,17 @@
         throw new Error(msg);
       }
 
+      // 后端改为后台执行：start 立即返回。已有任务在进行中时不再重复启动，
+      // 但仍进入轮询以反映真实进度。
+      if (!d.started) {
+        const msg = d.message || '已有更新在进行中';
+        financialDataStatusEl.textContent = msg;
+        toast(msg);
+        if (financialDataToggleBtn) financialDataToggleBtn.disabled = false;
+        pollFamilyUntilIdle(pollFinancialDataProgress, familyPollKeys.financial);
+        return;
+      }
+
       financialDataStatusEl.textContent = `已启动，${d.message || '开始更新金融数据'}`;
       updateFinancialVisualState({
         running: true,
@@ -2177,16 +1870,9 @@
         financialDataToggleBtn.textContent = '暂停';
       }
       financialDataPaused = false;
-      // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
-      if (d.load_job_id) {
-        financialDataStatusEl.textContent += '；已自动装载到 ClickHouse';
-        toast('金融数据更新完成，已自动装载到 ClickHouse');
-      } else if (d.load_message) {
-        financialDataStatusEl.textContent += `；${d.load_message}`;
-        toast(`金融数据更新完成；${d.load_message}`);
-      } else {
-        toast('金融数据更新已启动');
-      }
+      toast('金融数据更新已启动');
+      // 抓取完成后端会自动装载进 ClickHouse；进度与结果由 /status 轮询反馈。
+      pollFamilyUntilIdle(pollFinancialDataProgress, familyPollKeys.financial);
     } catch(e) {
       financialDataStatusEl.textContent = `失败：${e.message}`;
       toast(`金融数据更新失败：${e.message}`);
@@ -2246,8 +1932,10 @@
       console.log('请求已发送，状态码:', response.status);
       const data = await response.json();
       console.log('响应数据:', data);
-      
-      if (response.ok) {
+
+      const toggleBtn = document.getElementById('updateIndexComponentsToggle');
+
+      if (response.ok && data.started) {
         statusEl.textContent = `已启动，${data.message || '开始更新指数成份'}`;
         updateIndexComponentsVisualState({
           running: true,
@@ -2255,21 +1943,20 @@
           updated_count: 0,
           current_index: '-'
         });
-        // 抓取完成后端会自动装载进 ClickHouse，这里提示用户后续动作。
-        if (data.load_job_id) {
-          statusEl.textContent += '；已自动装载到 ClickHouse';
-          toast('指数成份更新完成，已自动装载到 ClickHouse');
-        } else if (data.load_message) {
-          statusEl.textContent += `；${data.load_message}`;
-          toast(`指数成份更新完成；${data.load_message}`);
-        } else {
-          toast('指数成份更新已启动');
+        if (toggleBtn) {
+          toggleBtn.disabled = false;
+          toggleBtn.textContent = '暂停';
         }
-
-        // 启用暂停按钮
-        const toggleBtn = document.getElementById('updateIndexComponentsToggle');
-        toggleBtn.disabled = false;
-        toggleBtn.textContent = '暂停';
+        toast('指数成份更新已启动');
+        // 抓取完成后端会自动装载进 ClickHouse；进度与结果由 /status 轮询反馈。
+        pollFamilyUntilIdle(pollIndexComponentsProgress, familyPollKeys.index);
+      } else if (response.ok) {
+        // 已有任务在进行中：不重复启动，但仍进入轮询以反映真实进度。
+        const msg = data.message || '已有更新在进行中';
+        statusEl.textContent = msg;
+        if (toggleBtn) toggleBtn.disabled = false;
+        toast(msg);
+        pollFamilyUntilIdle(pollIndexComponentsProgress, familyPollKeys.index);
       } else {
         statusEl.textContent = `失败：${data.error || data.detail || '未知错误'}`;
         toast(`指数成份更新失败：${data.error || data.detail || '未知错误'}`);
@@ -2382,6 +2069,27 @@
     } catch(e) {}
   }
 
+  // 启动后主动轮询：直到后端 running=false 才停。
+  // 默认是「手动刷新」模式，不主动轮询的话，start 改成后台执行后前端看不到进度。
+  const familyPollKeys = {
+    adjust: 'adjustFactorPolling',
+    financial: 'financialPolling',
+    index: 'indexComponentsPolling',
+  };
+
+  function pollFamilyUntilIdle(pollFn, key) {
+    MemoryManager.clearTimeout(key);
+    const tick = async () => {
+      const statusData = await pollFn();
+      if (statusData && statusData.running) {
+        MemoryManager.registerTimeout(key, setTimeout(tick, 1500));
+      } else {
+        MemoryManager.clearTimeout(key);
+      }
+    };
+    tick();
+  }
+
   // 轮询金融数据更新状态
   async function pollFinancialDataProgress() {
     try {
@@ -2395,11 +2103,13 @@
             financialDataStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
           }
           updateFinancialVisualState(statusData);
+          return statusData;
         }
       }
     } catch(e) {
       console.error('轮询金融数据状态失败:', e);
     }
+    return null;
   }
 
   async function pollAdjustFactorProgress() {
@@ -2413,11 +2123,13 @@
             adjustFactorStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count}`;
           }
           updateAdjustFactorVisualState(statusData);
+          return statusData;
         }
       }
     } catch (e) {
       console.error('轮询复权因子状态失败:', e);
     }
+    return null;
   }
 
   // 轮询指数成份更新状态
@@ -2433,11 +2145,13 @@
             indexComponentsStatusEl.textContent = `状态：${localizeStatus(statusData.status)} | 已更新：${statusData.updated_count}/${statusData.total_count} | 当前：${statusData.current_index}`;
           }
           updateIndexComponentsVisualState(statusData);
+          return statusData;
         }
       }
     } catch(e) {
       console.error('轮询指数成份状态失败:', e);
     }
+    return null;
   }
 
   // 已删除增量更新按钮

@@ -892,7 +892,7 @@
     <!-- 侧栏导航 -->
     <aside class="sidebar">
       <div class="brand"><span class="logo"></span>Stock Data</div>
-      <div class="user" id="userStatus">未登录</div>
+      <div class="user" id="userStatus">欢迎，管理员</div>
       <nav>
         <!-- 行情按钮已移除 -->
         <button class="tab" data-target="query"><i class="ri-bar-chart-grouped-line"></i><span>龙虎榜</span></button>
@@ -2099,7 +2099,7 @@
                 <!-- STOCK LIST -->
                 <div style="margin-bottom: 16px;">
                   <h4 style="margin-bottom: 8px; font-weight: 500;">股票列表</h4>
-                  <div id="stockListContainer" style="max-height: 150px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; background-color: var(--surface);">
+                  <div id="restoreStockListContainer" style="max-height: 150px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; background-color: var(--surface);">
                     <div id="stockList" style="display: flex; flex-wrap: wrap; gap: 4px;">
                       <!-- 股票代码将动态显示 -->
                       <div class="stock-item placeholder">请点击执行恢复按钮获取股票列表</div>
@@ -2219,16 +2219,6 @@
         </section>
       </div>
     </main>
-
-    <!-- 登录面板 -->
-    <div id="login">
-      <div class="panel">
-        <h2>登录</h2>
-        <small class="muted">无需验证，输入昵称即可进入</small>
-        <input id="nickname" class="input" placeholder="你的昵称" />
-        <button id="loginBtn" class="btn">进入系统</button>
-      </div>
-    </div>
 
   <div class="toast" id="toast" style="display:none"></div>
 

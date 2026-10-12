@@ -28,8 +28,15 @@ class TaskListView(APIView):
             task_type = request.GET.get('task_type', '').strip()
             status_filter = request.GET.get('status', '').strip()
             param_contains = request.GET.get('param_contains', '').strip()
-            page = max(1, int(request.GET.get('page', 1)))
-            page_size = min(500, max(1, int(request.GET.get('page_size', 50))))
+            # 分页参数非法（非数字/空）时兜底为默认值，避免 int() 抛错被通用 except 吞成 500
+            try:
+                page = max(1, int(request.GET.get('page', 1)))
+            except (TypeError, ValueError):
+                page = 1
+            try:
+                page_size = min(500, max(1, int(request.GET.get('page_size', 50))))
+            except (TypeError, ValueError):
+                page_size = 50
 
             # 计算偏移量
             offset = (page - 1) * page_size

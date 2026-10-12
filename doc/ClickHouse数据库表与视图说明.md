@@ -84,10 +84,10 @@ flowchart LR
 | `code` | String | 股票代码 |
 | `date` | DateTime | 交易日期/时间 |
 | `open`, `close`, `high`, `low` | Float64 | 未复权开盘、收盘、最高、最低价 |
-| `volume` | Int64 | 成交量 |
-| `amount` | Float64 | 成交额 |
-| `turnover` | Float64 | 换手率 |
-| `outstanding_share` | Float64 | 流通股本 |
+| `volume` | Int64 | 成交量，规范单位为股；东方财富 AkShare 数据在入库前由手换算为股 |
+| `amount` | Float64 | 成交额，人民币元 |
+| `turnover` | Float64 | 换手率，规范为小数比例（例如 1.23% 存为 0.0123） |
+| `outstanding_share` | Float64 | 流通股本，股；数据源未提供时当前旧表以 0 表示缺失，不可视为真实零股本 |
 | `_version` | UInt64 | ReplacingMergeTree 版本号 |
 
 ### 5.2 `fq_factor`：复权因子

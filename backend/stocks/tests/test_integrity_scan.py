@@ -21,6 +21,7 @@ from stocks.tasks.IntegrityScanTask import (
     _find_missing_dates,
     _latest_open_day,
     _normalize_days,
+    _projected_days,
 )
 
 
@@ -55,6 +56,27 @@ class LatestOpenDayTests(TestCase):
     def test_none_when_empty(self):
         self.assertIsNone(_latest_open_day(None))
         self.assertIsNone(_latest_open_day({}))
+
+    def test_excludes_projected_days(self):
+        # 投影区日期（数据源未覆盖、不可判定）不能当作最近开市日
+        cal = {date(2026, 9, 30): True, date(2026, 12, 31): True}
+        self.assertEqual(
+            _latest_open_day(cal, {date(2026, 12, 31)}), date(2026, 9, 30)
+        )
+
+    def test_none_when_only_projected_open_days(self):
+        cal = {date(2026, 12, 31): True}
+        self.assertIsNone(_latest_open_day(cal, {date(2026, 12, 31)}))
+
+    def test_projected_days_reads_calendar_cache(self):
+        with patch("stocks.trading_calendar.get_projected_days",
+                   return_value={date(2026, 12, 31)}):
+            self.assertEqual(_projected_days(), {date(2026, 12, 31)})
+
+    def test_projected_days_empty_on_error(self):
+        with patch("stocks.trading_calendar.get_projected_days",
+                   side_effect=RuntimeError("boom")):
+            self.assertEqual(_projected_days(), set())
 
 
 class NormalizeDaysTests(TestCase):

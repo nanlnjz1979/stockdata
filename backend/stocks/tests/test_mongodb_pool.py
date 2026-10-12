@@ -79,14 +79,23 @@ class AcquireTests(PoolTestCase):
 
 
 class ValidityTests(PoolTestCase):
-    def test_unhealthy_is_discarded(self):
-        self.patch_client()
+    def test_unhealthy_is_discarded_on_next_borrow(self):
+        # 归还不再探活：失效连接先入队，下一次借出（空闲超阈值）才剔除
+        created = self.patch_client()
         pool = self.make_pool()
         conn = pool.get_connection()
         conn.healthy = False
         pool.return_connection(conn)
-        self.assertEqual(pool.total_connections, 0)
-        self.assertEqual(pool.available_connections, [])
+        self.assertEqual(len(pool.available_connections), 1)
+        self.assertEqual(pool.total_connections, 1)
+
+        pool.available_connections[0]["last_used"] = time.time() - (
+            mongo_pool.IDLE_PROBE_SECONDS + 1)
+        new_conn = pool.get_connection()
+        self.assertTrue(conn.closed)
+        self.assertIsNot(new_conn, conn)
+        self.assertEqual(len(created), 2)
+        self.assertEqual(pool.total_connections, 1)
 
     def test_expired_is_discarded(self):
         self.patch_client()
@@ -103,6 +112,68 @@ class ValidityTests(PoolTestCase):
         pool = self.make_pool()
         pool.return_connection(None)
         self.assertEqual(pool.total_connections, 0)
+
+
+class OnDemandProbeTests(PoolTestCase):
+    """按需探活：只有空闲超过 IDLE_PROBE_SECONDS 才在借出时 ping。"""
+
+    def test_no_probe_when_idle_below_threshold(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        again = pool.get_connection()
+        self.assertIs(again, conn)
+        self.assertEqual(conn.admin.command.call_count, 0)   # 未 ping
+        self.assertEqual(len(created), 1)
+
+    def test_probe_when_idle_exceeds_threshold(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        pool.available_connections[0]["last_used"] = time.time() - (
+            mongo_pool.IDLE_PROBE_SECONDS + 1)
+        again = pool.get_connection()
+        self.assertIs(again, conn)
+        self.assertEqual(conn.admin.command.call_count, 1)   # 超阈值才 ping
+        self.assertEqual(len(created), 1)
+
+    def test_return_does_not_probe(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        self.assertEqual(conn.admin.command.call_count, 0)
+        self.assertEqual(len(pool.available_connections), 1)
+        self.assertIn("last_used", pool.available_connections[0])
+
+
+class CreatedAtSemanticsTests(PoolTestCase):
+    """created_at 是连接的**真实创建时间**，归还不刷新；max_connection_age 据此判存活上限。"""
+
+    def test_created_at_is_creation_time_not_return_time(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        with patch("db.mongodb_pool.time.time", return_value=1000.0):
+            conn = pool.get_connection()
+        with patch("db.mongodb_pool.time.time", return_value=2000.0):
+            pool.return_connection(conn)
+        entry = pool.available_connections[0]
+        self.assertEqual(entry["created_at"], 1000.0)   # 保留创建时刻
+        self.assertEqual(entry["last_used"], 2000.0)    # last_used 单独维护
+        self.assertEqual(len(created), 1)
+
+    def test_long_lived_connection_still_expires_after_return(self):
+        # 频繁借还不会「续命」：连接创建于 7200 秒前，刚归还也超过 1 小时存活上限
+        self.patch_client()
+        pool = self.make_pool(max_connection_age=3600)
+        with patch("db.mongodb_pool.time.time", return_value=1000.0):
+            conn = pool.get_connection()
+        with patch("db.mongodb_pool.time.time", return_value=1000.0 + 7200):
+            pool.return_connection(conn)
+            self.assertFalse(
+                pool._is_valid_connection(pool.available_connections[0]))
 
 
 class StatsTests(PoolTestCase):

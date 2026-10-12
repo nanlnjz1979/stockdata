@@ -16,6 +16,7 @@ from bisect import bisect_right
 from datetime import date, datetime, timedelta
 import logging
 
+from django.utils import timezone as django_timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_LAGGED_THRESHOLD = 10
 MIN_LAGGED_THRESHOLD = 1
 MAX_LAGGED_THRESHOLD = 250
+
+# limit 上限：防止异常大的取值构造超大响应。前端热力图固定传 50000（覆盖全市场），
+# 上限取其同值即可保证既有调用行为不变。
+MAX_HEATMAP_LIMIT = 50000
 
 # 状态枚举 -> 展示文案
 _STATUS_LABELS = {
@@ -134,12 +139,16 @@ class HeatmapDataView(APIView):
             return Response({"error": "Invalid parameters"}, status=400)
 
         lagged_threshold = max(MIN_LAGGED_THRESHOLD, min(MAX_LAGGED_THRESHOLD, lagged_threshold))
+        limit = max(1, min(limit, MAX_HEATMAP_LIMIT))
 
         payload = self._build_payload(lagged_threshold, data_type, limit)
         return Response(payload)
 
     def _build_payload(self, lagged_threshold, data_type, limit):
-        now = datetime.now()
+        # 基准日与 16:30 边界都按交易所时区（Asia/Shanghai，取自 Django TIME_ZONE）
+        # 判定，避免部署主机处于其他时区时日期/时刻漂移；转 naive 以便与
+        # DATA_UPDATE_TIME 这一 naive time 直接比较。
+        now = datetime.now(django_timezone.get_current_timezone()).replace(tzinfo=None)
         open_days, calendar_available = load_open_days()
         reference = resolve_reference_date(now, open_days, calendar_available)
 
@@ -181,12 +190,14 @@ class HeatmapDataView(APIView):
             # 直接查基表 stock_daily，只取 code 和 max(date)。
             # 加 WHERE date >= today() - 365 只扫最近 12 个月的分区（428 个分区中只需 3-4 个）。
             # 用 last_date 别名避免 ClickHouse 把 max(date) AS date 与 WHERE 中的 date 混淆。
+            # 按 last_date 升序（即滞后最多者在前）取 top-N：交易日差随 last_date 单调递增，
+            # 故该排序等价于按滞后天数降序；否则若按 code 截断，只会取到代码最小的 N 只。
             sql = f"""
             SELECT code, max(date) AS last_date
             FROM stock_daily
             WHERE date >= today() - 365
             GROUP BY code
-            ORDER BY code
+            ORDER BY last_date ASC, code ASC
             LIMIT {limit}
             SETTINGS max_execution_time = 30
             """

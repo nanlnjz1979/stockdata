@@ -209,6 +209,7 @@ class DTBInstTradingTrackerTask(BaseTask):
     def run(self, conn=None) -> bool:
         """执行抓取与入库；当日已更新过（last_update_date >= 今天）时直接返回 True。"""
         # 读取任务参数
+        owns_conn = conn is None
         if conn is None:
             conn = get_conn()
         try:
@@ -226,7 +227,8 @@ class DTBInstTradingTrackerTask(BaseTask):
             today = datetime.now().date()
             if isinstance(last_update_date, str):
                 try:
-                    last_update_date = datetime.strptime(last_update_date, "%Y-%m-%d").date()
+                    # 兼容 "YYYY-MM-DD" 与 "YYYY-MM-DD HH:MM:SS"（表里 ingest_date 是 DateTime）
+                    last_update_date = datetime.fromisoformat(last_update_date).date()
                 except Exception:
                     last_update_date = None
             
@@ -250,7 +252,7 @@ class DTBInstTradingTrackerTask(BaseTask):
             logger.exception("运行任务异常: %s", e)
             return False
         finally:
-            if conn is None:
+            if owns_conn:
                 try:
                     put_conn(conn)
                 except Exception:

@@ -50,6 +50,16 @@ def _get_restore_schema(table_name):
     raise ValueError(f'不支持的表名: {table_name}')
 
 
+def _get_restore_columns(table_name):
+    """返回某表的列名列表，与 `_get_restore_schema` 同源。
+
+    列清单只应有一处真值源：这里从 schema 字符串解析出列表，供需要「列名序列」
+    的调用方（如合并 all.csv 时写表头/比对表头）复用，避免两处硬编码各自漂移。
+    """
+    schema, _ = _get_restore_schema(table_name)
+    return [column.strip() for column in schema.strip().strip('()').split(',')]
+
+
 def _is_stock_restore_file(filename):
     """判断文件名是否为「6 位代码」形式的恢复文件（股票或 .SI 指数）。"""
     code = os.path.splitext(filename)[0]

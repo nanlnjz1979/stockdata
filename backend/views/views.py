@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # 导入队列更新相关功能
 from stocks.tasks.QueueUpdateTask import get_queue_ctrl, get_queue_performance, reconcile_queue_state, request_queue_stop
 
-# 全量任务生成线程的进程内状态；worker 线程会并发读写，无锁保护
+# 全量任务生成线程的进程内状态；worker 线程写、视图读，读写需持有 _update_ctrl_lock
 _update_ctrl = {
     'thread': None,
     'stop_event': threading.Event(),
@@ -42,13 +42,18 @@ _update_ctrl = {
         'ended_at': None,
     }
 }
+# 保护 _update_ctrl 的跨线程读写。仅在读写状态字典/线程句柄时持锁，
+# 网络请求、任务生成与 sleep 等耗时操作一律放在锁外，避免长时间占锁。
+_update_ctrl_lock = threading.Lock()
 
 def _start_full_update_thread():
     """启动「生成全量更新任务」后台线程。
 
     只入队任务、不下载；已有同类任务待处理/处理中时直接返回，避免重复生成。
     """
-    if _update_ctrl['thread'] and _update_ctrl['state']['running']:
+    with _update_ctrl_lock:
+        already_running = bool(_update_ctrl['thread'] and _update_ctrl['state']['running'])
+    if already_running:
         return {
             'started': False,
             'already_running': True,
@@ -88,17 +93,18 @@ def _start_full_update_thread():
             'total_codes': existing_full_count,
         }
 
-    _update_ctrl['stop_event'].clear()
-    _update_ctrl['state'].update({
-        'running': True,
-        'paused': False,
-        'stopped': False,
-        'updated_count': 0,
-        'total_codes': 0,
-        'current_code': None,
-        'started_at': timezone.now(),
-        'ended_at': None,
-    })
+    with _update_ctrl_lock:
+        _update_ctrl['stop_event'].clear()
+        _update_ctrl['state'].update({
+            'running': True,
+            'paused': False,
+            'stopped': False,
+            'updated_count': 0,
+            'total_codes': 0,
+            'current_code': None,
+            'started_at': timezone.now(),
+            'ended_at': None,
+        })
     
     def worker():
         try:
@@ -106,18 +112,23 @@ def _start_full_update_thread():
             from global_config.stock_info import StockInfo
 
             basics = StockInfo.get_all_stocks()    #基础股票代码库
-            _update_ctrl['state']['total_codes'] = len(basics)
+            with _update_ctrl_lock:
+                _update_ctrl['state']['total_codes'] = len(basics)
             logger.info("[全量任务生成] 开始生成 code_count=%d", len(basics))
-            
+
             orm = QtasksOrm.get_instance()
             task = DownloadDailyTask(orm)
             for item in basics:     #基础库中的一条记录
                 # 检查是否需要停止
                 if _update_ctrl['stop_event'].is_set():
                     break
-                
-                # 检查是否暂停
-                while _update_ctrl['state']['paused']:
+
+                # 检查是否暂停（只在读取标志时持锁，sleep 放在锁外）
+                while True:
+                    with _update_ctrl_lock:
+                        paused = _update_ctrl['state']['paused']
+                    if not paused:
+                        break
                     if _update_ctrl['stop_event'].is_set():
                         break
                     time.sleep(0.2)
@@ -143,29 +154,36 @@ def _start_full_update_thread():
                         start_date = '19841118'
                 
                 # 更新当前处理的股票代码
-                _update_ctrl['state']['current_code'] = code
-                
-                # 只生成任务，不执行具体下载和更新
+                with _update_ctrl_lock:
+                    _update_ctrl['state']['current_code'] = code
+
+                # 只生成任务，不执行具体下载和更新（在锁外执行）
                 task.generate("Download_Full_Daily", f"Download daily data for {code}", {"code": code, "start_date": start_date, "end_date": timezone.now().strftime("%Y%m%d"), "market": market ,"adjust": "all"}, priority=0)
-                
+
                 # 更新状态计数
-                _update_ctrl['state']['updated_count'] += 1
+                with _update_ctrl_lock:
+                    _update_ctrl['state']['updated_count'] += 1
                 time.sleep(0.01)  # 避免过快生成任务
+            with _update_ctrl_lock:
+                generated = _update_ctrl['state']['updated_count']
+                total = _update_ctrl['state']['total_codes']
             logger.info(
                 "[全量任务生成] 完成 generated=%d total=%d stopped=%s",
-                _update_ctrl['state']['updated_count'],
-                _update_ctrl['state']['total_codes'],
+                generated,
+                total,
                 _update_ctrl['stop_event'].is_set(),
             )
         except Exception as e:
             logger.exception("[全量任务生成] 失败: %s", e)
         finally:
-            _update_ctrl['state']['running'] = False
-            _update_ctrl['state']['stopped'] = _update_ctrl['stop_event'].is_set()
-            _update_ctrl['state']['ended_at'] = timezone.now()
-            _update_ctrl['thread'] = None
+            with _update_ctrl_lock:
+                _update_ctrl['state']['running'] = False
+                _update_ctrl['state']['stopped'] = _update_ctrl['stop_event'].is_set()
+                _update_ctrl['state']['ended_at'] = timezone.now()
+                _update_ctrl['thread'] = None
     t = threading.Thread(target=worker, daemon=True)
-    _update_ctrl['thread'] = t
+    with _update_ctrl_lock:
+        _update_ctrl['thread'] = t
     t.start()
     return {
         'started': True,
@@ -201,8 +219,9 @@ class UpdateStatusView(APIView):
             qdb_ok = True
             # 使用StockInfo获取股票数量
             stock_basic_count = StockInfo.get_stock_count()
-        except Exception as e:
-            qdb_error = str(e)
+        except Exception:
+            logger.exception("更新状态查询数据库失败")
+            qdb_error = "数据库连接失败"
         finally:
             # 确保连接被正确归还
             if conn:
@@ -212,7 +231,8 @@ class UpdateStatusView(APIView):
         pool_stats = get_pool_stats()
 
         # 控制器状态
-        ctrl = _update_ctrl['state'].copy()
+        with _update_ctrl_lock:
+            ctrl = _update_ctrl['state'].copy()
 
         # 队列控制器状态
         queue_ctrl = get_queue_ctrl()['state'].copy()
@@ -274,13 +294,16 @@ class UpdateFullView(APIView):
 
         result = _start_full_update_thread()
         started = bool(result.get('started')) if isinstance(result, dict) else bool(result)
+        with _update_ctrl_lock:
+            started_at = _update_ctrl['state']['started_at']
+            state_total_codes = _update_ctrl['state']['total_codes']
         return Response({
             'started': started,
             'already_running': bool(result.get('already_running')) if isinstance(result, dict) else False,
             'already_exists': bool(result.get('already_exists')) if isinstance(result, dict) else False,
             'message': result.get('message') if isinstance(result, dict) else '',
-            'started_at': _update_ctrl['state']['started_at'],
-            'total_codes': result.get('total_codes', _update_ctrl['state']['total_codes']) if isinstance(result, dict) else _update_ctrl['state']['total_codes'],
+            'started_at': started_at,
+            'total_codes': result.get('total_codes', state_total_codes) if isinstance(result, dict) else state_total_codes,
             'pending_count': result.get('pending_count') if isinstance(result, dict) else None,
             'processing_count': result.get('processing_count') if isinstance(result, dict) else None,
             'note': '后台执行 akshare 全量更新（日线，可暂停/继续/停止）'
@@ -310,7 +333,9 @@ class UpdateFullView(APIView):
                 'total_codes': existing,
             }
 
-        if _update_ctrl['thread'] and _update_ctrl['state']['running']:
+        with _update_ctrl_lock:
+            already_running = bool(_update_ctrl['thread'] and _update_ctrl['state']['running'])
+        if already_running:
             return {
                 'success': True,
                 'dry_run': True,
@@ -389,7 +414,7 @@ class IncrementalTaskGenerateView(APIView):
             logger.exception("[增量任务生成] API失败: %s", e)
             return Response({
                 "success": False,
-                "message": f"生成增量更新任务失败: {str(e)}",
+                "message": "生成增量更新任务失败",
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:
@@ -449,7 +474,7 @@ class IndexFullGenerateView(APIView):
             logger.exception("[指数全量任务生成] API失败: %s", e)
             return Response({
                 "success": False,
-                "message": f"生成指数全量任务失败: {str(e)}",
+                "message": "生成指数全量任务失败",
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -497,7 +522,7 @@ class IndexIncrementalGenerateView(APIView):
             logger.exception("[指数增量任务生成] API失败: %s", e)
             return Response({
                 "success": False,
-                "message": f"生成指数增量任务失败: {str(e)}",
+                "message": "生成指数增量任务失败",
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:

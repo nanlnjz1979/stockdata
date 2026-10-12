@@ -182,6 +182,35 @@ class ImmutabilityTests(PublishTestCase):
             self.assertEqual(handle.read(), before)
 
 
+class RegistrationRollbackTests(PublishTestCase):
+    """登记（INSERT 版本表）失败时必须回滚已落盘的文件，保证「文件存在 ⟺ 已登记」。"""
+
+    class FailingInsertConn(FakeConn):
+        def execute(self, sql, params=None, *args, **kwargs):
+            if " ".join(sql.split()).startswith("INSERT INTO"):
+                raise RuntimeError("clickhouse insert failed")
+            return super().execute(sql, params, *args, **kwargs)
+
+    def test_failed_registration_removes_written_file(self):
+        target_dir = manifest_dir(self.base, "cn-stock-daily", "2026-08-11")
+        target_path = os.path.join(target_dir, MANIFEST_FILENAME)
+
+        with self.assertRaises(RuntimeError):
+            publish_manifest(self.FailingInsertConn(), make_manifest(), base_dir=self.base)
+
+        # 文件被回滚，不会残留「有文件、无登记」的孤儿
+        self.assertFalse(os.path.exists(target_path))
+
+    def test_retry_after_failed_registration_succeeds(self):
+        manifest = make_manifest()
+        with self.assertRaises(RuntimeError):
+            publish_manifest(self.FailingInsertConn(), manifest, base_dir=self.base)
+
+        # 回滚干净后，用正常连接重试同一版本应能成功（而非被孤儿文件永久拒绝）
+        record = publish_manifest(FakeConn(), manifest, base_dir=self.base)
+        self.assertTrue(os.path.exists(record.manifest_path))
+
+
 class QueryTests(PublishTestCase):
     def test_find_published_returns_record(self):
         publish_manifest(self.conn, make_manifest(), base_dir=self.base)

@@ -4,7 +4,7 @@
 'all_stocks'），并落 ClickHouse 的 stock_info 表（见 save_stocks_to_db）。
 """
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from db.db_pool import get_conn, put_conn
 
 
@@ -16,6 +16,9 @@ class StockInfo:
     """
     # 类变量，用于存储股票总数，默认为0
     _total_stock_count = 0
+    # code→company_name 索引缓存，避免 get_company_name_by_code 每次线性全表扫描。
+    # get_all_stocks 从数据源刷新（回填 DataConfig 缓存）时置 None 失效，下次访问重建。
+    _code_name_index: Optional[Dict[str, Optional[str]]] = None
     # 类级别的logger
     logger = logging.getLogger(__name__)
     
@@ -43,35 +46,39 @@ class StockInfo:
             return 0
     
     @classmethod
-    def get_all_stocks(cls) -> List[Dict[str, Any]]:
+    def get_all_stocks(cls, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """
         获取所有股票基础信息，使用缓存机制提高性能
 
         副作用：回填 FileConfig 缓存并写入 stock_info 表；异常时记录日志并返回空列表。
-        
+        raise_on_error=True 时改为向上抛出异常，供需要区分「取数失败」与「合法空结果」
+        的调用方使用（如 get_stocks_by_market → 视图层 5xx），默认 False 保持旧行为。
+
         Returns:
             List[Dict[str, Any]]: 包含所有股票信息的列表
         """
         from global_config.file_config import DataConfig
         from global_config.data_fetch import DataFetchFactory
-        
+
         try:
             # 尝试从缓存中获取股票信息
             list_stocks = DataConfig.get("all_stocks")
             if list_stocks is not None:
                 cls.logger.info(f"从缓存中获取股票信息，共{len(list_stocks)}条记录")
                 return list_stocks
-            
+
             # 如果缓存不存在，通过DataFetchFactory获取股票信息
             cls.logger.info("缓存中没有股票信息，开始从数据源获取")
             fetcher = DataFetchFactory.get_fetcher("akshare")
             list_stocks = fetcher.fetch_all_stock_basic_info()
-            
+
             cls._total_stock_count = len(list_stocks)
-            
+
             # 将获取的信息存入缓存
             if list_stocks:
                 DataConfig.set("all_stocks", list_stocks)
+                # 数据源已刷新：旧的 code→name 索引作废，下次访问重建
+                cls._code_name_index = None
                 cls.logger.info(f"成功获取并缓存股票信息，共{len(list_stocks)}条记录")
             else:
                 cls.logger.warning("未获取到股票信息")
@@ -79,6 +86,8 @@ class StockInfo:
             return list_stocks
         except Exception as e:
             cls.logger.error(f"获取所有股票信息失败: {str(e)}")
+            if raise_on_error:
+                raise
             return []
     
     
@@ -86,31 +95,44 @@ class StockInfo:
     
     
     @classmethod
+    def _get_code_name_index(cls) -> Dict[str, Optional[str]]:
+        """
+        构建并复用 code→company_name 索引，避免每次按代码线性扫描全表。
+
+        Returns:
+            Dict[str, Optional[str]]: 股票代码到公司名称的映射（取首个匹配项）
+        """
+        if cls._code_name_index is None:
+            index: Dict[str, Optional[str]] = {}
+            for stock in cls.get_all_stocks():
+                code = stock.get('code')
+                # 保留首个匹配，与原线性扫描「命中即返回」的语义一致
+                if code is not None and code not in index:
+                    index[code] = stock.get('company_name')
+            cls._code_name_index = index
+        return cls._code_name_index
+
+    @classmethod
     def get_company_name_by_code(cls, code: str) -> Optional[str]:
         """
         根据股票代码获取对应的公司名称
-        
+
         Args:
             code: 股票代码
-            
+
         Returns:
             Optional[str]: 公司名称，如果股票不存在则返回None
         """
         try:
             cls.logger.info(f"开始获取股票代码{code}对应的公司名称")
-            
-            # 从缓存中获取所有股票信息
-            all_stocks = cls.get_all_stocks()
-            
-            # 查找对应的股票信息
-            for stock in all_stocks:
-                if stock.get('code') == code:
-                    company_name = stock.get('company_name')
-                    cls.logger.info(f"成功获取股票代码{code}的公司名称: {company_name}")
-                    return company_name
-            
-            cls.logger.warning(f"未找到股票代码{code}对应的信息")
-            return None
+
+            # 走 code→name 索引（首次构建，之后 O(1) 命中）
+            company_name = cls._get_code_name_index().get(code)
+            if company_name is None:
+                cls.logger.warning(f"未找到股票代码{code}对应的信息")
+            else:
+                cls.logger.info(f"成功获取股票代码{code}的公司名称: {company_name}")
+            return company_name
         except Exception as e:
             cls.logger.error(f"获取股票代码{code}的公司名称失败: {str(e)}")
             return None
@@ -131,35 +153,37 @@ class StockInfo:
         return company_name is not None
     
     @classmethod
-    def get_stocks_by_market(cls, market: str) -> List[Dict[str, Any]]:
+    def get_stocks_by_market(cls, market: str) -> Union[List[Dict[str, Any]], Dict[str, str]]:
         """
         根据市场代码获取对应市场的股票信息列表
-        
+
         Args:
             market: 市场代码，如'SH'（上海）、'SZ'（深圳）、'BJ'（北京）
-            
+
         Returns:
-            List[Dict[str, Any]]: 指定市场的股票信息列表，发生错误时返回空列表
+            List[Dict[str, Any]]: 指定市场的股票信息列表；取数失败时返回
+            {'error': ...} 哨兵（视图层据此返回 5xx），合法但无数据时仍是空列表。
         """
         try:
             cls.logger.info(f"开始获取市场{market}的股票信息列表")
-            
+
             # 验证市场代码格式
             if not market or not isinstance(market, str):
                 cls.logger.warning(f"无效的市场代码: {market}，应为非空字符串")
                 return []
-            
+
             # 转换为大写，确保格式统一
             market = market.upper()
-            
+
             # 验证市场代码的有效性
             valid_markets = ['SH', 'SZ', 'BJ']
             if market not in valid_markets:
                 cls.logger.warning(f"不支持的市场代码: {market}，支持的市场: {valid_markets}")
                 return []
-            
-            # 从缓存获取所有股票信息
-            all_stocks = cls.get_all_stocks()
+
+            # 从缓存获取所有股票信息；raise_on_error 让取数异常冒泡到此处，
+            # 以便区分「数据源失败」与「该市场合法但无股票」两种空结果。
+            all_stocks = cls.get_all_stocks(raise_on_error=True)
 
             # 按 market 字段过滤（stock_info 记录带 market 字段，取值 SH/SZ/BJ）。
             # 注意不能用 code.startswith(market)：code 是纯数字（如 600000），会恒为空。
@@ -170,10 +194,11 @@ class StockInfo:
 
             cls.logger.info(f"成功获取市场{market}的股票信息，共{len(filtered_stocks)}条记录")
             return filtered_stocks
-            
+
         except Exception as e:
             cls.logger.error(f"获取市场{market}的股票信息失败: {str(e)}")
-            return []
+            # 哨兵：视图层（basic.py）识别到 error 后返回 500，不再伪装成 200 空列表
+            return {'error': f"获取市场{market}的股票信息失败: {e}"}
     
     @classmethod
     def save_stocks_to_db(cls, stocks: List[Dict[str, Any]]) -> bool:

@@ -6,8 +6,10 @@
 import os
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
 import pandas as pd
+from rest_framework.test import APIRequestFactory
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "stockserver.settings")
 
@@ -22,6 +24,7 @@ from stocks.tasks.index_daily import (
     parse_index_catalog,
     IndexDownloadTask,
 )
+from stocks.data import index_daily as index_daily_view
 
 
 class IndexDailyRowTests(unittest.TestCase):
@@ -143,6 +146,46 @@ class IndexDownloadTaskTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(captured["rows"][0][0], "000300")
         self.assertEqual(captured["rows"][0][1], "沪深300")
+
+
+class IndexDailyDataViewSqlTests(unittest.TestCase):
+    """明细视图 SQL 必须走 dict 参数化，不能把 code/日期 f-string 拼进语句。"""
+
+    def _get(self, params):
+        captured = {}
+
+        class Conn:
+            def execute(self, sql, params=None):
+                captured["sql"] = sql
+                captured["params"] = params
+                return []
+
+        factory = APIRequestFactory()
+        with patch("db.db_pool.get_conn", return_value=Conn()), \
+             patch("db.db_pool.put_conn"):
+            response = index_daily_view.IndexDailyDataView.as_view()(
+                factory.get("/api/stocks/index/daily", params)
+            )
+        return response, captured
+
+    def test_sql_is_parameterized(self):
+        response, captured = self._get({
+            "code": "000300", "start_date": "20260101", "end_date": "20261231",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("%(code)s", captured["sql"])
+        self.assertIn("%(start_date)s", captured["sql"])
+        # 参数值不得内联进 SQL 文本
+        self.assertNotIn("000300", captured["sql"])
+        self.assertNotIn("2026-01-01", captured["sql"])
+        self.assertEqual(captured["params"]["code"], "000300")
+        self.assertEqual(captured["params"]["start_date"], "2026-01-01")
+        self.assertEqual(captured["params"]["end_date"], "2026-12-31 23:59:59")
+
+    def test_invalid_code_rejected_before_query(self):
+        response, captured = self._get({"code": "abc"})
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn("sql", captured)
 
 
 if __name__ == "__main__":

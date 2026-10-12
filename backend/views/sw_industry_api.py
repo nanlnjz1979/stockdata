@@ -223,7 +223,7 @@ class SWIndustryDataAPI(APIView):
                             "third_level_count": len(cached_third_df),
                             "total_count": len(cached_df),
                             "source": "cached",
-                            "fallback_reason": str(fetch_error),
+                            "fallback_reason": "实时数据源抓取失败",
                         }
                     }, status=status.HTTP_200_OK)
                 
@@ -232,15 +232,29 @@ class SWIndustryDataAPI(APIView):
                 
                 # 存储数据
                 current_timestamp = datetime.now()
-                
-                # 存储一级行业数据
-                self._save_industry_data(conn, sw_first_df, "一级行业", current_timestamp)
-                
-                # 存储二级行业数据，需要关联一级行业
-                self._save_industry_data(conn, sw_second_df, "二级行业", current_timestamp, sw_first_df)
-                
-                # 存储三级行业数据，需要关联二级行业
-                self._save_industry_data(conn, sw_third_df, "三级行业", current_timestamp, sw_second_df)
+
+                # 先全部解析/校验：把三级 DataFrame 都转成待写入的行，任一级解析
+                # 失败都不会碰数据库，避免「前几级已落库、后级失败」的半更新。
+                stages = [
+                    ("一级行业", self._prepare_industry_rows(sw_first_df, "一级行业", current_timestamp)),
+                    ("二级行业", self._prepare_industry_rows(sw_second_df, "二级行业", current_timestamp)),
+                    ("三级行业", self._prepare_industry_rows(sw_third_df, "三级行业", current_timestamp)),
+                ]
+
+                # 再统一写入。ClickHouse HTTP 接口逐语句自动提交、无跨语句事务，
+                # 写入阶段若中途失败，记录「已写/未写」级别便于人工补数
+                # （响应统一为「数据抓取失败」，不回传内部细节）。
+                written_levels = []
+                try:
+                    for level_name, rows in stages:
+                        self._write_industry_rows(conn, rows, level_name)
+                        written_levels.append(level_name)
+                except Exception as write_error:
+                    pending = [name for name, _ in stages if name not in written_levels]
+                    detail = (f"申万行业写入中断：已写入={('、'.join(written_levels) or '无')}，"
+                              f"未写入={'、'.join(pending)}")
+                    logger.error("%s；原因: %s", detail, write_error, exc_info=True)
+                    raise RuntimeError(detail) from write_error
                 
                 return Response({
                     "success": True,
@@ -263,86 +277,83 @@ class SWIndustryDataAPI(APIView):
                 "success": False,
                 "message": "缺少akshare依赖，请安装: pip install akshare"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except DataFetchError as e:
-            logger.error(f"数据抓取失败: {str(e)}")
+        except DataFetchError:
+            logger.exception("申万行业数据抓取失败")
             return Response({
                 "success": False,
-                "message": f"数据抓取失败: {str(e)}"
+                "message": "数据抓取失败"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            logger.error(f"抓取申万行业数据时发生错误: {str(e)}")
-            logger.exception("异常堆栈")
+        except Exception:
+            logger.exception("抓取申万行业数据时发生错误")
             return Response({
                 "success": False,
-                "message": f"数据抓取失败: {str(e)}"
+                "message": "数据抓取失败"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
 
     
-    def _save_industry_data(self, conn, df, level_name, timestamp, parent_df=None):
+    def _prepare_industry_rows(self, df, level_name, timestamp):
+        """把某级行业 DataFrame 解析成待写入 ClickHouse 的元组列表（纯解析，不落库）。
+
+        类型转换（int/float）在解析阶段就可能抛异常；把这些从写库中拆出来，调用方
+        即可「先全部解析、再统一写入」，避免前几级已落库、后级失败造成半更新。
+        每行的 parent_industry 取自 df 自身的「上级行业」列，不依赖上一级 DataFrame。
         """
-        保存行业数据到数据库
+        # 处理DataFrame，添加timestamp列并调整列名
+        insert_df = df.copy()
+
+        # 确定上级行业
+        insert_df['parent_industry'] = ''  # 一级行业默认空字符串
+        if '上级行业' in insert_df.columns:
+            insert_df['parent_industry'] = insert_df['上级行业'].fillna('')
+
+        # 提取和转换字段
+        insert_df['component_count'] = insert_df.get('成份个数', 0).fillna(0)
+        insert_df['static_pe'] = insert_df.get('静态市盈率', 0).fillna(0)
+        insert_df['ttm_pe'] = insert_df.get('TTM(滚动)市盈率', insert_df.get('TTM市盈率', 0)).fillna(0)
+        insert_df['pb_ratio'] = insert_df.get('市净率', 0).fillna(0)
+        insert_df['static_dividend_yield'] = insert_df.get('静态股息率', 0).fillna(0)
+
+        # 重命名列以匹配数据库表结构
+        insert_df = insert_df.rename(columns={
+            '行业代码': 'industry_code',
+            '行业名称': 'industry_name'
+        })
+
+        # 准备插入数据
+        insert_data = []
+        for _, row in insert_df.iterrows():
+            # 将每一行转换为Python原生类型的元组，确保LowCardinality(String)字段使用空字符串而非None
+            data_row = (
+                str(row['industry_code']) if row['industry_code'] is not None else '',
+                str(row['industry_name']) if row['industry_name'] is not None else '',
+                str(row['parent_industry']) if row['parent_industry'] is not None else '',
+                int(row['component_count']),
+                float(row['static_pe']),
+                float(row['ttm_pe']),
+                float(row['pb_ratio']),
+                float(row['static_dividend_yield']),
+                timestamp  # 已经是Python datetime类型
+            )
+            insert_data.append(data_row)
+        return insert_data
+
+    def _write_industry_rows(self, conn, insert_data, level_name):
+        """把已解析好的行业行写入 ClickHouse（写入阶段，不再做解析转换）。"""
+        if not insert_data:
+            return 0
+
+        # ClickHouse驱动直接接受数据列表，不需要手动构建SQL
+        insert_sql = """
+        INSERT INTO sw_industry_data (
+            industry_code, industry_name, parent_industry, component_count,
+            static_pe, ttm_pe, pb_ratio, static_dividend_yield, timestamp
+        ) VALUES
         """
-        try:
-            # 处理DataFrame，添加timestamp列并调整列名
-            insert_df = df.copy()
-            
-            # 确定上级行业
-            insert_df['parent_industry'] = ''  # 一级行业默认空字符串
-            if '上级行业' in insert_df.columns:
-                insert_df['parent_industry'] = insert_df['上级行业'].fillna('')
-            
-            # 提取和转换字段
-            insert_df['component_count'] = insert_df.get('成份个数', 0).fillna(0)
-            insert_df['static_pe'] = insert_df.get('静态市盈率', 0).fillna(0)
-            insert_df['ttm_pe'] = insert_df.get('TTM(滚动)市盈率', insert_df.get('TTM市盈率', 0)).fillna(0)
-            insert_df['pb_ratio'] = insert_df.get('市净率', 0).fillna(0)
-            insert_df['static_dividend_yield'] = insert_df.get('静态股息率', 0).fillna(0)
-            
-            # 重命名列以匹配数据库表结构
-            insert_df = insert_df.rename(columns={
-                '行业代码': 'industry_code',
-                '行业名称': 'industry_name'
-            })
-            
-            # 准备插入数据
-            insert_data = []
-            for _, row in insert_df.iterrows():
-                # 将每一行转换为Python原生类型的元组，确保LowCardinality(String)字段使用空字符串而非None
-                data_row = (
-                    str(row['industry_code']) if row['industry_code'] is not None else '',
-                    str(row['industry_name']) if row['industry_name'] is not None else '',
-                    str(row['parent_industry']) if row['parent_industry'] is not None else '',
-                    int(row['component_count']),
-                    float(row['static_pe']),
-                    float(row['ttm_pe']),
-                    float(row['pb_ratio']),
-                    float(row['static_dividend_yield']),
-                    timestamp  # 已经是Python datetime类型
-                )
-                insert_data.append(data_row)
-            
-            # 使用execute方法批量插入数据
-            if insert_data:
-                # ClickHouse驱动直接接受数据列表，不需要手动构建SQL
-                insert_sql = """
-                INSERT INTO sw_industry_data (
-                    industry_code, industry_name, parent_industry, component_count, 
-                    static_pe, ttm_pe, pb_ratio, static_dividend_yield, timestamp
-                ) VALUES
-                """
-                
-                # 直接将数据列表传递给execute方法
-                conn.execute(insert_sql, insert_data)
-            
-            # ClickHouse自动提交，不需要显式commit
-            logger.info(f"成功存储{level_name}数据，共{len(insert_data)}条")
-            
-        except Exception as e:
-            # ClickHouse不需要显式rollback
-            logger.error(f"存储{level_name}数据时发生错误: {str(e)}")
-            logger.exception("异常堆栈")
-            raise
+        conn.execute(insert_sql, insert_data)
+        # ClickHouse自动提交，不需要显式commit
+        logger.info(f"成功存储{level_name}数据，共{len(insert_data)}条")
+        return len(insert_data)
 
 
 class SWIndustryClassificationAPI(APIView):
@@ -396,12 +407,11 @@ class SWIndustryClassificationAPI(APIView):
                 "data": result
             }, status=status.HTTP_200_OK)
             
-        except Exception as e:
-            logger.error(f"查询申万行业分类数据时发生错误: {str(e)}")
-            logger.exception("异常堆栈")
+        except Exception:
+            logger.exception("查询申万行业分类数据时发生错误")
             return Response({
                 "success": False,
-                "message": f"查询失败: {str(e)}"
+                "message": "查询失败"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             # 归还数据库连接
@@ -503,12 +513,11 @@ class SWThirdLevelIndustryCodesAPI(APIView):
                     "data": None
                 }, status=status.HTTP_400_BAD_REQUEST)
            
-        except Exception as e:
-            logger.error(f"查询或保存行业数据时发生错误: {str(e)}")
-            logger.exception("异常堆栈")
+        except Exception:
+            logger.exception("查询或保存行业数据时发生错误")
             return Response({
                 "success": False,
-                "message": f"操作失败: {str(e)}"
+                "message": "操作失败"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             # 归还数据库连接
@@ -616,7 +625,7 @@ class SWIndustryStocksSyncAPI(APIView):
                     failed_industries.append({
                         "sw_third_code": industry.get('sw_third_code', ''),
                         "sw_third_level": industry.get('sw_third_level', ''),
-                        "error": str(e),
+                        "error": "抓取失败",
                     })
 
             records = list(records_by_code.values())
@@ -636,12 +645,11 @@ class SWIndustryStocksSyncAPI(APIView):
                 }
             }, status=status.HTTP_200_OK)
 
-        except Exception as e:
-            logger.error(f"同步申万三级股票分类时发生错误: {str(e)}")
-            logger.exception("异常堆栈")
+        except Exception:
+            logger.exception("同步申万三级股票分类时发生错误")
             return Response({
                 "success": False,
-                "message": f"同步失败: {str(e)}"
+                "message": "同步失败"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         finally:
             if conn:

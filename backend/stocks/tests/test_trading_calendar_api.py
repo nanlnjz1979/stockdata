@@ -68,6 +68,38 @@ class TradingCalendarApiTests(SimpleTestCase):
         self.assertEqual(response.data["task"]["id"], "task-active")
         self.assertEqual(response.data["task"]["status"], "queued")
 
+    @patch("views.trading_calendar_views.get_calendar_snapshot_info", return_value={})
+    @patch("views.trading_calendar_views.put_conn")
+    @patch("views.trading_calendar_views.get_conn", return_value=object())
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
+    def test_numeric_task_id_filters_by_int(
+        self, task_filter, get_conn, put_conn, get_snapshot
+    ):
+        query = MagicMock()
+        query.filter.return_value.first.return_value = None
+        task_filter.return_value = query
+
+        response = self.view(self.factory.get("/api/stocks/trading-calendar?task_id=7"))
+
+        self.assertEqual(response.status_code, 200)
+        query.filter.assert_called_once_with(id=7)
+
+    @patch("views.trading_calendar_views.get_calendar_snapshot_info", return_value={})
+    @patch("views.trading_calendar_views.put_conn")
+    @patch("views.trading_calendar_views.get_conn", return_value=object())
+    @patch("views.trading_calendar_views.TaskRun.objects.filter")
+    def test_non_numeric_task_id_falls_back_without_error(
+        self, task_filter, get_conn, put_conn, get_snapshot
+    ):
+        # 非数字 task_id 不应让整型过滤抛错变 500，而是回传 queued 占位
+        task_filter.return_value = MagicMock()
+
+        response = self.view(self.factory.get("/api/stocks/trading-calendar?task_id=abc"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["task"]["id"], "abc")
+        self.assertEqual(response.data["task"]["status"], "queued")
+
     @patch("views.trading_calendar_views.trigger_now")
     @patch("views.trading_calendar_views.TaskRun.objects.filter")
     def test_sync_failure_returns_503(self, task_filter, trigger_now):

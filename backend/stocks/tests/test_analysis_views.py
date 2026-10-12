@@ -197,5 +197,6 @@ class AnalysisEndpointTests(SimpleTestCase):
             response = self.client.get("/api/stocks/analysis/industries/801010.SI/stocks")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(conn.params["industry_code"], "801010.SI")
+        # 带 .SI 的入参应去后缀后再查询，与库中无后缀的 industry_code 对齐
+        self.assertEqual(conn.params["industry_code"], "801010")
         put_conn.assert_called_once_with(conn)

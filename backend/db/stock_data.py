@@ -8,8 +8,11 @@
 
 import pandas as pd
 import os
+import logging
 from typing import Dict, Optional
 from global_config.utils import standardize_stock_code
+
+logger = logging.getLogger(__name__)
 
 class StockData:
     """
@@ -114,7 +117,7 @@ class StockData:
                 df = df.loc[start_datetime:end_datetime]
             except Exception as e:
                 # 如果索引切片失败，回退到条件筛选
-                print(f"索引切片失败: {e}，尝试条件筛选")
+                logger.debug("索引切片失败: %s，尝试条件筛选", e)
                 # 获取索引为日期的DataFrame副本
                 df_copy = df.reset_index()
                 # 确保date列的时区一致性
@@ -126,7 +129,7 @@ class StockData:
         else:
             # 如果索引不是DatetimeIndex或DataFrame为空，返回空DataFrame
             df = pd.DataFrame()
-        print(df.head())
+        logger.debug("时间范围筛选后 DataFrame 行数: %d", len(df))
         # 移除adjust_type相关筛选，因为数据库已移除该字段
         
         # 确保返回的DataFrame中包含date列（将索引转换为列）

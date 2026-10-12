@@ -8,6 +8,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 from global_config.utils import save_to_csv
@@ -148,6 +149,10 @@ def _insert_daily(code, df, conn=None):
 fetcher = AkshareFetcher()
 
 logger = logging.getLogger(__name__)
+
+# 写库并发上限。全量首次下载可达数千只股票，若每只各起一个线程会瞬间耗尽
+# 系统线程/连接资源；改为有界线程池，并发度固定，结果与逐只 join 等价。
+DB_INSERT_MAX_WORKERS = 8
 
 
 def _short_code_list(codes: List[str], limit: int = 5) -> str:
@@ -291,36 +296,28 @@ class DownloadDailyTask(BaseTask):
                         logger.error("%s code=%s 数据获取或保存失败: %s", task_prefix, code, e)
                         result_dict['failed_codes'].append((code, str(e)))
             else:
-                # 保存到数据库：继续使用线程
-                threads = []
-                for code in codes:
-                    try:
-                        logger.debug("%s code=%s 开始抓取", task_prefix, code)
-                        # 先获取数据
-                        df = fetcher.fetch_stock_daily(code=code, start_date=start_date, end_date=end_date)
-                        if df is None or df.empty:
-                            result_dict['no_data_count'] += 1
-                            logger.debug("%s code=%s 未抓取到数据", task_prefix, code)
-                            continue
-                        result_dict['fetched_rows'] += len(df)
-                        logger.debug("%s code=%s 抓取完成 fetched_rows=%d，准备写入数据库", task_prefix, code, len(df))
-                        
-                        # 创建并启动线程来保存数据到数据库
-                        t = threading.Thread(
-                            target=_insert_daily_thread,
-                            args=(code, df, conn_local, result_dict),
-                            name=f"save_db_{code}"
-                        )
-                        threads.append(t)
-                        t.start()
-                    except Exception as e:
-                        logger.error("%s code=%s 数据获取失败: %s", task_prefix, code, e)
-                        with result_dict['lock']:
-                            result_dict['failed_codes'].append((code, f"获取数据失败: {str(e)}"))
-                
-                # 等待所有线程完成
-                for t in threads:
-                    t.join()
+                # 保存到数据库：用有界线程池并发写入。抓取仍在主线程按顺序进行，
+                # 只有写库并发；退出 with 时线程池会等待所有已提交的写入完成，
+                # 与原先逐个 join 的语义一致，但线程数不再随股票数量膨胀。
+                with ThreadPoolExecutor(max_workers=DB_INSERT_MAX_WORKERS) as executor:
+                    for code in codes:
+                        try:
+                            logger.debug("%s code=%s 开始抓取", task_prefix, code)
+                            # 先获取数据
+                            df = fetcher.fetch_stock_daily(code=code, start_date=start_date, end_date=end_date)
+                            if df is None or df.empty:
+                                result_dict['no_data_count'] += 1
+                                logger.debug("%s code=%s 未抓取到数据", task_prefix, code)
+                                continue
+                            result_dict['fetched_rows'] += len(df)
+                            logger.debug("%s code=%s 抓取完成 fetched_rows=%d，准备写入数据库", task_prefix, code, len(df))
+
+                            # 提交写库任务到线程池（有界并发）
+                            executor.submit(_insert_daily_thread, code, df, conn_local, result_dict)
+                        except Exception as e:
+                            logger.error("%s code=%s 数据获取失败: %s", task_prefix, code, e)
+                            with result_dict['lock']:
+                                result_dict['failed_codes'].append((code, f"获取数据失败: {str(e)}"))
             
             # 记录结果
             total_saved = result_dict['total_saved']

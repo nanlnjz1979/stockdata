@@ -85,15 +85,25 @@ class BasicAcquireTests(PoolTestCase):
 
 
 class ValidityTests(PoolTestCase):
-    def test_unhealthy_connection_is_replaced(self):
-        self.patch_client()
+    def test_unhealthy_connection_is_discarded_on_next_borrow(self):
+        # 归还不再探活：失效连接会先入队，直到下一次借出（空闲超阈值触发探活）才被剔除
+        created = self.patch_client()
         pool = self.make_pool()
         conn = pool.get_connection()
         conn.healthy = False                       # 连接失效
         pool.return_connection(conn)
-        # 归还时检测到无效 -> 不回收，计数回落
-        self.assertEqual(pool.total_connections, 0)
-        self.assertEqual(len(pool.available_connections), 0)
+        # 归还时不探活，先入队
+        self.assertEqual(len(pool.available_connections), 1)
+        self.assertEqual(pool.total_connections, 1)
+
+        # 强制下次借出触发探活：失效连接被剔除、计数回落，并补建新连接
+        pool.available_connections[0]["last_used"] = time.time() - (
+            db_pool.IDLE_PROBE_SECONDS + 1)
+        new_conn = pool.get_connection()
+        self.assertTrue(conn.disconnected)
+        self.assertIsNot(new_conn, conn)
+        self.assertEqual(len(created), 2)          # 旧连接剔除后补建了一个
+        self.assertEqual(pool.total_connections, 1)
 
     def test_expired_connection_is_discarded_on_cleanup(self):
         self.patch_client()
@@ -105,6 +115,19 @@ class ValidityTests(PoolTestCase):
                           wraps=pool._cleanup_connections):
             pool._cleanup_connections()
         self.assertEqual(len(pool.available_connections), 0)
+
+    def test_cleanup_discards_unhealthy_and_decrements(self):
+        # 清理（force_probe）探活失败时剔除连接并减计数
+        pool = self.make_pool()
+        conn = FakeClient(healthy=False)
+        pool.available_connections.append(
+            {"conn": conn, "created_at": time.time(), "last_used": time.time()})
+        pool.total_connections = 1
+        pool.last_cleanup_time = 0
+        pool._cleanup_connections()
+        self.assertEqual(pool.total_connections, 0)
+        self.assertEqual(pool.available_connections, [])
+        self.assertTrue(conn.disconnected)
 
     def test_cleanup_is_throttled(self):
         self.patch_client()
@@ -122,17 +145,34 @@ class ValidityTests(PoolTestCase):
         self.assertEqual(pool.total_connections, 0)
 
 
-class ReturnTests(PoolTestCase):
-    def test_valid_connection_is_returned_to_pool(self):
-        self.patch_client()
+class OnDemandProbeTests(PoolTestCase):
+    """按需探活：只有空闲超过 IDLE_PROBE_SECONDS 才在借出时探活。"""
+
+    def test_no_probe_when_idle_below_threshold(self):
+        created = self.patch_client()
         pool = self.make_pool()
         conn = pool.get_connection()
         pool.return_connection(conn)
-        self.assertEqual(len(pool.available_connections), 1)
-        self.assertEqual(pool.total_connections, 1)
+        # 距上次使用很短，借出时应直接复用、不探活
+        again = pool.get_connection()
+        self.assertIs(again, conn)
+        self.assertEqual(conn.executed, [])          # 未执行 SELECT 1
+        self.assertEqual(len(created), 1)
 
-    def test_return_checks_liveness_with_timeout(self):
-        # 归还时的健康检查必须带 max_execution_time，否则会卡住连接池锁
+    def test_probe_when_idle_exceeds_threshold(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        pool.available_connections[0]["last_used"] = time.time() - (
+            db_pool.IDLE_PROBE_SECONDS + 1)
+        again = pool.get_connection()
+        self.assertIs(again, conn)
+        self.assertEqual(conn.executed, ["SELECT 1"])  # 超阈值才探活
+        self.assertEqual(len(created), 1)
+
+    def test_probe_uses_max_execution_time(self):
+        # 借出时的探活必须带 max_execution_time，否则会卡住连接池锁
         captured = {}
 
         class Conn(FakeClient):
@@ -141,8 +181,32 @@ class ReturnTests(PoolTestCase):
                 return [(1,)]
 
         pool = self.make_pool()
-        pool.return_connection(Conn())
+        pool.available_connections.append({
+            "conn": Conn(), "created_at": time.time(),
+            "last_used": time.time() - (db_pool.IDLE_PROBE_SECONDS + 1)})
+        pool.total_connections = 1
+        pool.get_connection()
         self.assertEqual(captured["settings"], {"max_execution_time": 2})
+
+    def test_return_does_not_probe(self):
+        # 归还只记录 last_used 并入队，不再执行 SELECT 1
+        created = self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        self.assertEqual(conn.executed, [])
+        self.assertEqual(len(pool.available_connections), 1)
+        self.assertIn("last_used", pool.available_connections[0])
+
+
+class ReturnTests(PoolTestCase):
+    def test_valid_connection_is_returned_to_pool(self):
+        self.patch_client()
+        pool = self.make_pool()
+        conn = pool.get_connection()
+        pool.return_connection(conn)
+        self.assertEqual(len(pool.available_connections), 1)
+        self.assertEqual(pool.total_connections, 1)
 
     def test_double_return_creates_duplicate_entries(self):
         """记录一个健壮性缺口：return_connection 不记录「已归还」。
@@ -165,6 +229,33 @@ class ReturnTests(PoolTestCase):
         first = pool.get_connection()
         second = pool.get_connection()
         self.assertIs(first, second)
+
+
+class CreatedAtSemanticsTests(PoolTestCase):
+    """created_at 是连接的**真实创建时间**，归还不刷新；max_connection_age 据此判存活上限。"""
+
+    def test_created_at_is_creation_time_not_return_time(self):
+        created = self.patch_client()
+        pool = self.make_pool()
+        with patch("db.db_pool.time.time", return_value=1000.0):
+            conn = pool.get_connection()
+        with patch("db.db_pool.time.time", return_value=2000.0):
+            pool.return_connection(conn)
+        entry = pool.available_connections[0]
+        self.assertEqual(entry["created_at"], 1000.0)   # 保留创建时刻
+        self.assertEqual(entry["last_used"], 2000.0)    # last_used 单独维护
+        self.assertEqual(len(created), 1)
+
+    def test_long_lived_connection_still_expires_after_return(self):
+        # 频繁借还不会「续命」：连接创建于 7200 秒前，刚归还也超过 1 小时存活上限
+        self.patch_client()
+        pool = self.make_pool(max_connection_age=3600)
+        with patch("db.db_pool.time.time", return_value=1000.0):
+            conn = pool.get_connection()
+        with patch("db.db_pool.time.time", return_value=1000.0 + 7200):
+            pool.return_connection(conn)
+            self.assertFalse(
+                pool._is_valid_connection(pool.available_connections[0]))
 
 
 class StatsTests(PoolTestCase):

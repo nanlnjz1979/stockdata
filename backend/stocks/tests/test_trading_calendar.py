@@ -17,6 +17,7 @@ from stocks.trading_calendar import (
     calendar_error_message,
     get_published_calendar,
     get_calendar_snapshot_info,
+    get_projected_days,
     is_trading_day,
     latest_trading_day,
     publish_calendar_snapshot,
@@ -309,6 +310,33 @@ class ReferenceDateTests(unittest.TestCase):
             }
         self.assertEqual(refs, {date(2026, 9, 30)})
 
+    def test_latest_trading_day_excludes_projected_days(self):
+        # 投影区日期（数据源未覆盖、仅按工作日推算）不可判定，不能当作最近交易日；
+        # 应回退到最后一个「数据源覆盖」的开市日。
+        calendar = {
+            date(2026, 9, 30): True,    # 数据源覆盖的开市日
+            date(2026, 12, 31): True,   # 投影区开市日
+        }
+        with patch("stocks.trading_calendar.get_published_calendar", return_value=calendar), \
+             patch.dict("stocks.trading_calendar._calendar_projection_cache",
+                        {"CN_A": {date(2026, 12, 31)}}):
+            self.assertEqual(
+                latest_trading_day(datetime(2027, 1, 5, 20, 0)),
+                date(2026, 9, 30),
+            )
+
+    def test_latest_trading_day_degrades_when_only_projected_open_days(self):
+        # 开市日全落在投影区 → 无可用基准日，降级为最近工作日
+        calendar = {date(2026, 12, 31): True}
+        with patch("stocks.trading_calendar.get_published_calendar", return_value=calendar), \
+             patch.dict("stocks.trading_calendar._calendar_projection_cache",
+                        {"CN_A": {date(2026, 12, 31)}}):
+            # 2027-01-05 为周二，20:00 已过更新时间 → 降级取当日工作日
+            self.assertEqual(
+                latest_trading_day(datetime(2027, 1, 5, 20, 0)),
+                date(2027, 1, 5),
+            )
+
     def test_latest_trading_day_degrades_to_weekday_when_calendar_unavailable(self):
         with patch(
             "stocks.trading_calendar.get_published_calendar",
@@ -322,6 +350,16 @@ class ReferenceDateTests(unittest.TestCase):
     def test_data_update_time_is_1630(self):
         self.assertEqual(DATA_UPDATE_TIME.hour, 16)
         self.assertEqual(DATA_UPDATE_TIME.minute, 30)
+
+    def test_get_projected_days_returns_copy_of_cache(self):
+        # 投影区集合供自动发布/数据巡检排除「不可判定」的投影日；
+        # 必须返回副本，避免调用方误改缓存。
+        with patch.dict("stocks.trading_calendar._calendar_projection_cache",
+                        {"CN_A": {date(2026, 12, 31)}}):
+            days = get_projected_days()
+            self.assertEqual(days, {date(2026, 12, 31)})
+            days.add(date(2027, 1, 1))
+            self.assertEqual(get_projected_days(), {date(2026, 12, 31)})
 
 
 if __name__ == "__main__":

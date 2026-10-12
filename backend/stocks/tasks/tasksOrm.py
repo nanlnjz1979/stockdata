@@ -5,6 +5,7 @@ TASK_STATUSES。任务以 _id=task_id 存储，task_params 为 JSON 字符串。
 """
 from typing import Optional, List, Dict, Any, Tuple
 import threading
+import weakref
 import logging
 import datetime
 import re
@@ -96,8 +97,9 @@ class QtasksOrm:
         
         # 添加线程锁，保证关键操作的线程安全
         self._lock = threading.RLock()
-        # 添加任务级别的锁字典，用于细粒度控制
-        self._task_locks = {}
+        # 任务级锁字典：值为弱引用，仅在调用方 with 持有期间存活，无人使用时自动回收，
+        # 避免每处理过一个 task_id 就常驻一把 RLock 造成长跑进程内存缓慢增长。
+        self._task_locks = weakref.WeakValueDictionary()
         self._task_locks_lock = threading.RLock()
 
         # 建常用查询索引（幂等）
@@ -579,17 +581,25 @@ class QtasksOrm:
             return task if task else None
 
     def _get_task_lock(self, task_id: str) -> threading.RLock:
-        """获取特定任务ID的锁，用于细粒度的任务级并发控制"""
+        """获取特定任务ID的锁，用于细粒度的任务级并发控制。
+
+        锁以弱引用保存在 _task_locks 中：只要调用方在 with 语句里持有强引用，
+        同一 task_id 的并发调用就拿到同一把锁（互斥语义不变）；当没有任何调用方
+        再持有它时，锁被自动回收，不会随处理过的 task_id 数量无界增长。
+        """
         # 确保锁字典和锁对象存在
         if not hasattr(self, '_task_locks'):
-            self._task_locks = {}
+            self._task_locks = weakref.WeakValueDictionary()
         if not hasattr(self, '_task_locks_lock'):
             self._task_locks_lock = threading.RLock()
-            
+
         with self._task_locks_lock:
-            if task_id not in self._task_locks:
-                self._task_locks[task_id] = threading.RLock()
-            return self._task_locks[task_id]
+            # 必须先取到强引用再返回：若中途无人持有，弱引用字典的条目会被回收
+            lock = self._task_locks.get(task_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._task_locks[task_id] = lock
+            return lock
     
     def claim_task(self, task_id: str) -> bool:
         """
@@ -651,7 +661,4 @@ class QtasksOrm:
         with self._get_task_lock(task_id):
             # 完成时同时写入结束时间
             self.update_task_status(task_id, "成功" if success else "失败")
-            
-            # 当任务完成时，可以考虑清理任务锁以避免内存泄漏
-            # 但需要小心处理，确保没有其他线程正在使用该锁
-            # 这里简化处理，保留任务锁
+            # 任务锁由 _task_locks 的弱引用自动回收，无需在此手动清理。

@@ -189,11 +189,13 @@ class ViewEndpointTests(TaskFactoryMixin, TestCase):
         response = QTaskListView.as_view()(self.factory.get("/api/tasks/list?limit=99999"))
         self.assertEqual(response.status_code, 200)
 
-    def test_list_non_numeric_limit_is_500(self):
-        # 既有行为：int() 失败被通用 except 捕获，返回 500 而非 400
+    def test_list_non_numeric_limit_falls_back_to_default(self):
+        # 非数字 limit 不再 500，兜底为默认值（与 integrity/check 一致）
+        self.make(func="a")
         response = QTaskListView.as_view()(self.factory.get("/api/tasks/list?limit=abc"))
-        self.assertEqual(response.status_code, 500)
-        self.assertFalse(response.data["success"])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["count"], 1)
 
     def test_schedules_endpoint(self):
         ScheduledJob.objects.create(name="j", func="f")

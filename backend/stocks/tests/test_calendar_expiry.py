@@ -21,6 +21,7 @@ from stocks.trading_calendar import (
     official_closure_years,
     supported_calendar_end,
 )
+from stocks.tasks.trading_calendar import sync_trading_calendar_job
 
 CLOSURE_YEAR = max(day.year for day in OFFICIAL_CLOSURES_CN_A)
 CLOSURE_END = date(CLOSURE_YEAR, 12, 31)
@@ -162,3 +163,27 @@ class IsAllHolidayTests(SimpleTestCase):
         with patch("stocks.trading_calendar.get_published_calendar",
                    side_effect=RuntimeError("日历不可用")):
             self.assertFalse(is_all_holiday(date(2026, 4, 6), date(2026, 4, 6)))
+
+
+class SyncJobAlertTests(SimpleTestCase):
+    """同步任务：到期检查与同步解耦——同步失败也不应吞掉到期告警。"""
+
+    @patch("stocks.tasks.trading_calendar._alert_if_expiring")
+    @patch("stocks.tasks.trading_calendar.put_conn")
+    @patch("stocks.tasks.trading_calendar.get_conn")
+    @patch("stocks.tasks.trading_calendar.sync_trading_calendar")
+    def test_alert_runs_and_sync_error_reraises(self, sync, get_conn, put_conn, alert):
+        sync.side_effect = RuntimeError("sync boom")
+        with self.assertRaises(RuntimeError):
+            sync_trading_calendar_job()
+        alert.assert_called_once()      # 同步失败仍执行到期检查
+        put_conn.assert_called_once()   # 连接仍被归还
+
+    @patch("stocks.tasks.trading_calendar._alert_if_expiring")
+    @patch("stocks.tasks.trading_calendar.put_conn")
+    @patch("stocks.tasks.trading_calendar.get_conn")
+    @patch("stocks.tasks.trading_calendar.sync_trading_calendar")
+    def test_returns_snapshot_id_and_alerts_on_success(self, sync, get_conn, put_conn, alert):
+        sync.return_value = "snap-1"
+        self.assertEqual(sync_trading_calendar_job(), "snap-1")
+        alert.assert_called_once()

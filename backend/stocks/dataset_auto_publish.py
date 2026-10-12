@@ -55,14 +55,21 @@ def _latest_complete_trading_date(conn) -> Optional[date]:
 
     以交易日历为准而非行情表的最大日期：行情表可能因采集到当日未收盘数据而
     超前，用日历可确保发布的是「完整交易日」。
+
+    排除工作日投影区日期（source=weekday_projection，数据源未覆盖、仅按工作日
+    推算）——这些日期不可判定，不能当作最新完整交易日，否则会把投影出来的未来
+    日期当成发布版本号。
     """
-    from stocks.trading_calendar import get_published_calendar
+    from stocks.trading_calendar import get_projected_days, get_published_calendar
 
     calendar = get_published_calendar()
     if not calendar:
         return None
-    # 只取开市日，避免把休市日当作最新交易日
-    open_days = [day for day, is_open in calendar.items() if is_open]
+    projected = get_projected_days()
+    # 只取开市日，且排除投影区，避免把休市日/投影日当作最新交易日
+    open_days = [
+        day for day, is_open in calendar.items() if is_open and day not in projected
+    ]
     return max(open_days) if open_days else None
 
 

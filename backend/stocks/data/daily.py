@@ -203,7 +203,8 @@ class DailyDataView(APIView):
           - symbol: 如 sh603843（必填）
           - start_date: YYYYMMDD（默认 19900101）
           - end_date: YYYYMMDD（默认 21000118）
-          - adjust: 已废弃，不再使用
+          - adjust: 复权类型，'qfq'/'前复权' 或 'hfq'/'后复权' 时改走对应的复权因子
+            视图（stock_daily_qfq_v / stock_daily_hfq_v）；其余值（含缺省）走不复权基表
         """
         # 请求参数优先；未传时回退到配置（默认 database）
         configured_source = FileConfig.get('data_source', 'database')

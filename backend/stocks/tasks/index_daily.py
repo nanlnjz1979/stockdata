@@ -8,6 +8,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -16,6 +17,12 @@ from .base import BaseTask
 from stocks.trading_calendar import latest_trading_day
 
 logger = logging.getLogger(__name__)
+
+# IndexUpdateTask.generate() 的「读队列快照 → 比对 → 入队」必须整体串行，否则
+# 并发调用各自读到同一份「尚不存在」的快照、各入一份，去重失效（TOCTOU）。
+# 本模块的增量生成只服务 INDEX_Update 一种 task_type，故一把进程内锁即等价于
+# 按 task_type 加锁。仅对进程内并发有效：跨进程仍需依赖 Mongo 索引，本次不改索引。
+_GENERATE_LOCK = threading.Lock()
 
 # 指数行情代码形如 sh000001 / sz399001，仅接受沪深两市 6 位数字
 _SYMBOL_RE = re.compile(r"^(sh|sz)(\d{6})$")
@@ -324,43 +331,44 @@ class IndexUpdateTask(_IndexTask):
         # 结束日期取「最近交易日」，与股票增量同口径：避免假期被当成区间终点。
         today = latest_trading_day().strftime("%Y%m%d")
         ranges = incremental_ranges(catalog, last_dates, today)
-        active = _active_param_keys(self.orm, task_type or self.taskID())
-        generated = 0
-        skipped_no_range = len(catalog) - len(ranges)
-        skipped_non_trading = 0
-        skipped_duplicate = 0
-        for item in ranges:
-            start_date = item.get("start_date")
-            if start_date and is_all_holiday(start_date, today):
-                skipped_non_trading += 1
-                continue
-            task_params = {
-                "code": item["code"],
-                "symbol": item["symbol"],
-                "name": item["name"],
-                "start_date": start_date,
+        with _GENERATE_LOCK:
+            active = _active_param_keys(self.orm, task_type or self.taskID())
+            generated = 0
+            skipped_no_range = len(catalog) - len(ranges)
+            skipped_non_trading = 0
+            skipped_duplicate = 0
+            for item in ranges:
+                start_date = item.get("start_date")
+                if start_date and is_all_holiday(start_date, today):
+                    skipped_non_trading += 1
+                    continue
+                task_params = {
+                    "code": item["code"],
+                    "symbol": item["symbol"],
+                    "name": item["name"],
+                    "start_date": start_date,
+                }
+                if _params_key(task_params) in active:
+                    skipped_duplicate += 1
+                    continue
+                # dry_run：只统计，不入队
+                if not dry_run:
+                    self._enqueue(
+                        task_type or self.taskID(),
+                        f"增量更新指数 {item['code']} 从 {start_date or '全量'} 到 {today}",
+                        task_params,
+                        priority,
+                    )
+                active.add(_params_key(task_params))
+                generated += 1
+            return {
+                "generated": generated,
+                "skipped_no_range": skipped_no_range,
+                "skipped_non_trading": skipped_non_trading,
+                "skipped_duplicate": skipped_duplicate,
+                "total": len(catalog),
+                "dry_run": dry_run,
             }
-            if _params_key(task_params) in active:
-                skipped_duplicate += 1
-                continue
-            # dry_run：只统计，不入队
-            if not dry_run:
-                self._enqueue(
-                    task_type or self.taskID(),
-                    f"增量更新指数 {item['code']} 从 {start_date or '全量'} 到 {today}",
-                    task_params,
-                    priority,
-                )
-            active.add(_params_key(task_params))
-            generated += 1
-        return {
-            "generated": generated,
-            "skipped_no_range": skipped_no_range,
-            "skipped_non_trading": skipped_non_trading,
-            "skipped_duplicate": skipped_duplicate,
-            "total": len(catalog),
-            "dry_run": dry_run,
-        }
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:
         """下载指数增量日线并写库；缺 code/symbol 或下载失败返回 False。"""

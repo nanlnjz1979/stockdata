@@ -126,15 +126,12 @@ def import_csv_to_database(csv_file_path, table_name, schema=None, timestamp_col
         
         # 使用全局join_path处理ClickHouse URL路径
         import_url = f"http://{db_host}:{http_port}/"
-        
-        with open(csv_file_path, 'rb') as f:
-            csv_content = f.read()
-        
+
         if schema:
             insert_clause = f"INSERT INTO {table_name} {schema}"
         else:
             insert_clause = f"INSERT INTO {table_name}"
-            
+
         sql = f"{insert_clause} SETTINGS \
             max_partitions_per_insert_block=1000, \
             format_csv_allow_double_quotes=1, \
@@ -142,25 +139,28 @@ def import_csv_to_database(csv_file_path, table_name, schema=None, timestamp_col
             format_csv_allow_single_quotes=0, \
             input_format_csv_skip_first_lines=1 \
             FORMAT CSV"
-        
+
         logger.info(f"调用ClickHouse导入服务: {import_url}，表名: {table_name}")
         logger.info(f"执行SQL: {sql}")
-        
-        response = requests.post(
-            import_url,
-            params={
-                'query': sql,
-                'user': user,
-                'password': password,
-                'database': database
-            },
-            data=csv_content,
-            headers={
-                'Content-Type': 'text/csv'
-            },
-            timeout=600,
-            proxies={"http": None, "https": None}
-        )
+
+        # 直接把文件对象交给 requests 流式发送，避免把整份 CSV（全量库可达数 GB）
+        # 读进内存。requests 会在发送过程中分块读取该文件句柄。
+        with open(csv_file_path, 'rb') as f:
+            response = requests.post(
+                import_url,
+                params={
+                    'query': sql,
+                    'user': user,
+                    'password': password,
+                    'database': database
+                },
+                data=f,
+                headers={
+                    'Content-Type': 'text/csv'
+                },
+                timeout=600,
+                proxies={"http": None, "https": None}
+            )
         
         is_success = _analyze_clickhouse_response(response)
         if is_success:

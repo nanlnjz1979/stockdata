@@ -182,12 +182,14 @@
     }).join('');
   }
 
-  function renderSummary(summary) {
+  function renderSummary(summary, statuses) {
     const head = qs('#taskSummaryHead');
     const body = qs('#taskSummaryBody');
     if (!head || !body || !summary) return;
 
-    const STATUSES = ['待处理','处理中','成功','失败'];
+    // 状态列与状态下拉同源：以接口 options.statuses（后端 TASK_STATUSES）为准，
+    // 接口未返回时回落到默认状态，避免两处各自维护导致列与筛选不一致。
+    const STATUSES = (statuses && statuses.length) ? statuses : DEFAULT_STATUS_OPTIONS;
     const types = summary.types || {};
 
     // 表头：类型 | 总数 | 每种状态
@@ -252,7 +254,7 @@
       const res = await fetch(buildUrl());
       const data = await res.json();
       render(data.items || []);
-      if (data.summary) { lastSummary = data.summary; renderSummary(data.summary); }
+      if (data.summary) { lastSummary = data.summary; renderSummary(data.summary, data.options?.statuses); }
       syncTypeOptions(data.options?.types || []);
       syncStatusOptions(data.options?.statuses);
       const meta = {
@@ -501,7 +503,7 @@
   }
 
   // 立即生效按钮点击事件
-  applyBtn.addEventListener('click', async () => {
+  if (applyBtn) applyBtn.addEventListener('click', async () => {
     try {
       // 显示加载状态
       applyBtn.disabled = true;

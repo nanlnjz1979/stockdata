@@ -7,6 +7,7 @@
 import os
 import json
 import logging
+import threading
 from typing import Any, Dict, Optional
 from datetime import datetime, timedelta
 
@@ -30,6 +31,12 @@ except Exception:
         return text[:max_length - 3] + "..." if len(text) > max_length else text
 
 logger = logging.getLogger(__name__)
+
+# generate() 的「读队列快照 → 比对 → 入队」必须整体串行，否则并发调用各自读到
+# 同一份「尚不存在」的快照、各入一份，去重失效（TOCTOU）。本模块只服务
+# STOCK_Update 一种 task_type，故一把进程内锁即等价于按 task_type 加锁。
+# 仅对进程内并发有效：跨进程仍需依赖 Mongo 索引，本次不改索引。
+_GENERATE_LOCK = threading.Lock()
 
 
 def _previous_close(code, start_date, conn):
@@ -387,101 +394,102 @@ class IncrementalUpdateTask(BaseTask):
         else:
             last_dates = _get_all_stocks_last_date(conn=conn)
 
-        active_task_param_keys = set()
-        if hasattr(self.orm, 'list_tasks'):
-            for task_status in ('待处理', '处理中'):
-                try:
-                    for task in self.orm.list_tasks(status=task_status, task_type=task_type, limit=100000):
-                        active_task_param_keys.add(_task_params_key(task.get('task_params')))
-                except Exception as e:
-                    logger.warning("查询已有增量更新任务失败: status=%s, error=%s", task_status, e)
-        
-        logger.info("[增量任务生成] 开始生成 task_type=%s code_count=%d", task_type, len(last_dates))
+        with _GENERATE_LOCK:
+            active_task_param_keys = set()
+            if hasattr(self.orm, 'list_tasks'):
+                for task_status in ('待处理', '处理中'):
+                    try:
+                        for task in self.orm.list_tasks(status=task_status, task_type=task_type, limit=100000):
+                            active_task_param_keys.add(_task_params_key(task.get('task_params')))
+                    except Exception as e:
+                        logger.warning("查询已有增量更新任务失败: status=%s, error=%s", task_status, e)
 
-        # 结束日期取「最近交易日」（交易日 16:30 前取上一交易日，节假日/周末取最近
-        # 交易日），而不是日历当天。否则假期会变成区间终点，且 end_date 逐日漂移会
-        # 让去重键每天都变，同一只股票在假期里天天被重新入队。
-        end_date = latest_trading_day().strftime('%Y%m%d')
+            logger.info("[增量任务生成] 开始生成 task_type=%s code_count=%d", task_type, len(last_dates))
 
-        # 循环生成每个股票的增量更新任务
-        task_ids = []
-        skip_no_range = 0
-        skip_non_trading = 0
-        skip_duplicate = 0
-        for code, last_date in last_dates.items():
+            # 结束日期取「最近交易日」（交易日 16:30 前取上一交易日，节假日/周末取最近
+            # 交易日），而不是日历当天。否则假期会变成区间终点，且 end_date 逐日漂移会
+            # 让去重键每天都变，同一只股票在假期里天天被重新入队。
+            end_date = latest_trading_day().strftime('%Y%m%d')
 
-            # 计算起始日期（最后交易日的次日）
-            if last_date:
-                start_date = (last_date + timedelta(days=1)).strftime('%Y%m%d')
-            else:
-                # 如果没有历史数据，使用默认起始日期
-                start_date = '20200101'
+            # 循环生成每个股票的增量更新任务
+            task_ids = []
+            skip_no_range = 0
+            skip_non_trading = 0
+            skip_duplicate = 0
+            for code, last_date in last_dates.items():
 
-            # 起止日期相同表示没有可生成的增量区间，避免创建空跑任务。
-            if start_date >= end_date:
-                skip_no_range += 1
-                logger.debug("股票 %s 无新增日期区间(%s~%s)，跳过生成任务", code, start_date, end_date)
-                continue
-            
-            # 判断起止日期是否均为非交易日，若是则跳过
-            if is_all_holiday(start_date, end_date):
-                skip_non_trading += 1
-                logger.debug("股票 %s 的起止日期(%s~%s)均为非交易日，跳过生成任务", code, start_date, end_date)
-                continue
+                # 计算起始日期（最后交易日的次日）
+                if last_date:
+                    start_date = (last_date + timedelta(days=1)).strftime('%Y%m%d')
+                else:
+                    # 如果没有历史数据，使用默认起始日期
+                    start_date = '20200101'
 
-            # 构造任务参数
-            task_params = {
-                'code': code,
-                'start_date': start_date,
-                'end_date': end_date,
-                'adjust': ''       # stock_daily 只保存不复权行情
-            }
+                # 起止日期相同表示没有可生成的增量区间，避免创建空跑任务。
+                if start_date >= end_date:
+                    skip_no_range += 1
+                    logger.debug("股票 %s 无新增日期区间(%s~%s)，跳过生成任务", code, start_date, end_date)
+                    continue
 
-            params_str = self._ensure_json_str(task_params)
-            params_key = _task_params_key(params_str)
-            if params_key in active_task_param_keys:
-                skip_duplicate += 1
-                logger.debug("股票 %s 已存在相同增量更新任务(%s~%s)，跳过生成任务", code, start_date, end_date)
-                continue
+                # 判断起止日期是否均为非交易日，若是则跳过
+                if is_all_holiday(start_date, end_date):
+                    skip_non_trading += 1
+                    logger.debug("股票 %s 的起止日期(%s~%s)均为非交易日，跳过生成任务", code, start_date, end_date)
+                    continue
+
+                # 构造任务参数
+                task_params = {
+                    'code': code,
+                    'start_date': start_date,
+                    'end_date': end_date,
+                    'adjust': ''       # stock_daily 只保存不复权行情
+                }
+
+                params_str = self._ensure_json_str(task_params)
+                params_key = _task_params_key(params_str)
+                if params_key in active_task_param_keys:
+                    skip_duplicate += 1
+                    logger.debug("股票 %s 已存在相同增量更新任务(%s~%s)，跳过生成任务", code, start_date, end_date)
+                    continue
 
 
 
-            self.task_type = task_type
-            self.task_desc = f"增量更新股票 {code} 从 {start_date} 到 {end_date}"
-            self.priority = priority
-            self.params_str = params_str
-            self.priority = priority
+                self.task_type = task_type
+                self.task_desc = f"增量更新股票 {code} 从 {start_date} 到 {end_date}"
+                self.priority = priority
+                self.params_str = params_str
+                self.priority = priority
 
-            # dry_run：只统计将要生成的任务，不真正入队
-            if dry_run:
-                task_ids.append(None)
+                # dry_run：只统计将要生成的任务，不真正入队
+                if dry_run:
+                    task_ids.append(None)
+                    active_task_param_keys.add(params_key)
+                    continue
+
+                # 生成任务ID并记录
+
+                task_id = super().generate()
+                task_ids.append(task_id)
                 active_task_param_keys.add(params_key)
-                continue
+                logger.debug("[增量任务生成] 入队 code=%s task_id=%s range=%s~%s", code, task_id, start_date, end_date)
 
-            # 生成任务ID并记录
-
-            task_id = super().generate()
-            task_ids.append(task_id)
-            active_task_param_keys.add(params_key)
-            logger.debug("[增量任务生成] 入队 code=%s task_id=%s range=%s~%s", code, task_id, start_date, end_date)
-
-        logger.info(
-            "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d skipped_duplicate=%d total=%d",
-            "(预览)" if dry_run else "",
-            len(task_ids),
-            skip_no_range,
-            skip_non_trading,
-            skip_duplicate,
-            len(last_dates),
-        )
-        return {
-            "generated": len(task_ids),
-            "skipped_no_range": skip_no_range,
-            "skipped_non_trading": skip_non_trading,
-            "skipped_duplicate": skip_duplicate,
-            "total": len(last_dates),
-            "dry_run": dry_run,
-        }
+            logger.info(
+                "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d skipped_duplicate=%d total=%d",
+                "(预览)" if dry_run else "",
+                len(task_ids),
+                skip_no_range,
+                skip_non_trading,
+                skip_duplicate,
+                len(last_dates),
+            )
+            return {
+                "generated": len(task_ids),
+                "skipped_no_range": skip_no_range,
+                "skipped_non_trading": skip_non_trading,
+                "skipped_duplicate": skip_duplicate,
+                "total": len(last_dates),
+                "dry_run": dry_run,
+            }
 
 
     def _parse_params(self) -> Dict[str, Any]:

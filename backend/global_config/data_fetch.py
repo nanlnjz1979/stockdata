@@ -35,6 +35,37 @@ _SOURCE_FIRST_WEIGHTS = {
 }
 
 
+def normalize_daily_frame(frame: pd.DataFrame, source: str) -> pd.DataFrame:
+    """Convert supported AkShare daily providers to stockdata's canonical units.
+
+    Sina reports volume in shares and turnover as a ratio. Eastmoney's historical
+    endpoint reports volume in lots and turnover in percentage points; normalize
+    both before provider fallback can mix rows from the two sources.
+    """
+    if source not in _SOURCE_LOG_NAMES:
+        raise ValueError(f"未知日线数据源: {source}")
+    if frame is None:
+        return pd.DataFrame()
+
+    normalized = frame.copy()
+    if source == "stock_zh_a_hist":
+        normalized = normalized.rename(columns={
+            "日期": "date",
+            "开盘": "open",
+            "收盘": "close",
+            "最高": "high",
+            "最低": "low",
+            "成交量": "volume",
+            "成交额": "amount",
+            "换手率": "turnover",
+        })
+        if "volume" in normalized:
+            normalized["volume"] = pd.to_numeric(normalized["volume"], errors="coerce") * 100
+        if "turnover" in normalized:
+            normalized["turnover"] = pd.to_numeric(normalized["turnover"], errors="coerce") / 100
+    return normalized
+
+
 class DataFetchError(Exception):
     """数据抓取异常类"""
 
@@ -546,6 +577,7 @@ class AkshareFetcher(DataFetcher):
                         _retry_context=f"{source_name} code={code} range={start_date}~{end_date} adjust={adjust or '-'}",
                         _log_final=False,
                     )
+                    df = normalize_daily_frame(df, source_name)
                     fetch_ended_at = datetime.now()
                     elapsed = (fetch_ended_at - fetch_started_at).total_seconds()
                     rows = 0 if df is None else len(df)

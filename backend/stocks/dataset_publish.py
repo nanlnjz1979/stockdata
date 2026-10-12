@@ -198,24 +198,34 @@ def publish_manifest(conn, manifest: Mapping[str, Any],
         raise PublishError("落盘后 manifestHash 与内存不一致，发布中止")
 
     published_at = datetime.now()
-    conn.execute(
-        f"""INSERT INTO {VERSION_TABLE}
-            (dataset_id, version, manifest_hash, coverage_start, coverage_end,
-             quality_status, storage_mode, manifest_json, manifest_path, published_at)
-            VALUES""",
-        [(
-            dataset_id,
-            version,
-            manifest["manifestHash"],
-            date.fromisoformat(manifest["coverage"]["start"]),
-            date.fromisoformat(manifest["coverage"]["end"]),
-            manifest.get("qualityStatus", ""),
-            manifest.get("storageMode", ""),
-            json.dumps(manifest, ensure_ascii=False, sort_keys=True),
-            target_path,
-            published_at,
-        )],
-    )
+    try:
+        conn.execute(
+            f"""INSERT INTO {VERSION_TABLE}
+                (dataset_id, version, manifest_hash, coverage_start, coverage_end,
+                 quality_status, storage_mode, manifest_json, manifest_path, published_at)
+                VALUES""",
+            [(
+                dataset_id,
+                version,
+                manifest["manifestHash"],
+                date.fromisoformat(manifest["coverage"]["start"]),
+                date.fromisoformat(manifest["coverage"]["end"]),
+                manifest.get("qualityStatus", ""),
+                manifest.get("storageMode", ""),
+                json.dumps(manifest, ensure_ascii=False, sort_keys=True),
+                target_path,
+                published_at,
+            )],
+        )
+    except Exception:
+        # 登记失败：回滚刚落盘的文件，保证「文件存在 ⟺ 已登记」。
+        # 否则文件残留而版本表无记录，后续对该版本的发布会被误判为孤儿文件永久拒绝。
+        try:
+            os.remove(target_path)
+            logger.warning("登记版本失败，已回滚 Manifest 文件: %s", target_path)
+        except OSError:
+            logger.error("登记版本失败且回滚 Manifest 文件失败: %s", target_path, exc_info=True)
+        raise
 
     logger.info("数据集 Manifest 已发布 dataset=%s version=%s hash=%s path=%s",
                 dataset_id, version, manifest["manifestHash"], target_path)

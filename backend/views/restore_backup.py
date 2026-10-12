@@ -21,6 +21,7 @@ from stocks.utils import normalize_path, join_path, safe_join
 # 恢复用 CSV 的行规范化工具已抽到独立模块；此处转出以保持既有导入路径可用。
 from views.restore_rows import (
     _get_restore_schema,
+    _get_restore_columns,
     _normalize_daily_row,
     _resolve_restore_dir,
     _should_include_restore_csv,
@@ -39,6 +40,9 @@ logger = logging.getLogger(__name__)
 _merge_jobs = {}
 _merge_jobs_lock = threading.RLock()
 _active_merge_job_id = None
+
+# 进程内任务表保留上限：超出后清理最旧的已完成任务，避免长期运行内存无限增长。
+MAX_MERGE_JOBS = 50
 
 # 从FileConfig类读取配置
 
@@ -113,11 +117,11 @@ class GetRestoreStockFiles(APIView):
                 'success': False,
                 'message': '无效的JSON请求体'
             }, status=400)
-        except Exception as e:
+        except Exception:
             logger.exception("获取股票文件列表时发生异常")
             return JsonResponse({
                 'success': False,
-                'message': f'获取股票代码失败: {str(e)}'
+                'message': '获取股票代码失败'
             }, status=500)
 
 
@@ -139,7 +143,8 @@ def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filenam
     normalized_file_count = 0
 
     if table_name in ('stock_daily', 'stock_daily_all'):
-        target_header = ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'turnover', 'outstanding_share']
+        # 列清单与 _get_restore_schema 同源，避免两处硬编码各自漂移
+        target_header = _get_restore_columns(table_name)
     else:
         target_header = None
 
@@ -288,11 +293,11 @@ class RestoreStockData(APIView):
                 'success': False,
                 'message': '无效的JSON请求体'
             }, status=400)
-        except Exception as e:
+        except Exception:
             logger.exception("处理股票代码时发生异常")
             return JsonResponse({
                 'success': False,
-                'message': f'处理失败: {str(e)}'
+                'message': '处理失败'
             }, status=500)
 
 
@@ -388,11 +393,11 @@ class RestoreStockAllData(APIView):
                 'success': False,
                 'message': '无效的JSON请求体'
             }, status=400)
-        except Exception as e:
+        except Exception:
             logger.exception("全量恢复股票数据时发生异常")
             return JsonResponse({
                 'success': False,
-                'message': f'处理失败: {str(e)}'
+                'message': '处理失败'
             }, status=500)
 
 
@@ -426,23 +431,11 @@ class MergeStockItem(APIView):
                     'message': '股票代码必须是6位数字'
                 }, status=400)
             
-            allowed_base = str(settings.BASE_DIR)
-            
-            def normalize_and_validate_path(path):
-                if path.startswith('/') or path.startswith('\\'):
-                    raise ValueError(f'不允许使用绝对路径: {path}')
-                
-                full_path = join_path(allowed_base, path)
-                full_path = safe_join(allowed_base, full_path.replace(allowed_base, '').lstrip('/'))
-                
-                if not os.path.exists(full_path) or not os.path.isdir(full_path):
-                    raise ValueError(f'无效的路径: {path}')
-                
-                return full_path
-            
             try:
-                main_full_path = normalize_and_validate_path(main_path)
-                append_full_path = normalize_and_validate_path(append_path)
+                # 复用 _resolve_merge_directory：与合并链路其余入口同一套目录校验，
+                # 不再内联一份等价实现
+                main_full_path = _resolve_merge_directory(main_path)
+                append_full_path = _resolve_merge_directory(append_path)
             except ValueError as e:
                 return JsonResponse({
                     'success': False,
@@ -463,24 +456,26 @@ class MergeStockItem(APIView):
             
             if main_file_exists:
                 try:
-                    with open(main_csv_path, 'r', encoding='utf-8') as f:
+                    # utf-8-sig：save_to_csv 落盘带 BOM，按 utf-8 读会让首行残留 ﻿，
+                    # 与追加文件比对表头时误报不一致
+                    with open(main_csv_path, 'r', encoding='utf-8-sig') as f:
                         main_data = f.readlines()
-                except Exception as e:
-                    logger.error(f"读取主目录CSV文件失败: {str(e)}")
+                except Exception:
+                    logger.exception("读取主目录CSV文件失败")
                     return JsonResponse({
                         'success': False,
-                        'message': f'读取主目录CSV文件失败: {str(e)}'
+                        'message': '读取主目录CSV文件失败'
                     }, status=500)
-            
+
             append_data = []
             try:
-                with open(append_csv_path, 'r', encoding='utf-8') as f:
+                with open(append_csv_path, 'r', encoding='utf-8-sig') as f:
                     append_data = f.readlines()
-            except Exception as e:
-                logger.error(f"读取追加目录CSV文件失败: {str(e)}")
+            except Exception:
+                logger.exception("读取追加目录CSV文件失败")
                 return JsonResponse({
                     'success': False,
-                    'message': f'读取追加目录CSV文件失败: {str(e)}'
+                    'message': '读取追加目录CSV文件失败'
                 }, status=500)
             
             if len(main_data) == 0:
@@ -542,11 +537,11 @@ class MergeStockItem(APIView):
                             backup_created = False
                     except Exception as e:
                         logger.warning(f"删除备份文件失败: {str(e)}")
-            except Exception as e:
-                logger.error(f"保存合并后的CSV文件失败: {str(e)}")
+            except Exception:
+                logger.exception("保存合并后的CSV文件失败")
                 return JsonResponse({
                     'success': False,
-                    'message': f'保存合并后的CSV文件失败: {str(e)}'
+                    'message': '保存合并后的CSV文件失败'
                 }, status=500)
             
             if main_file_exists:
@@ -580,11 +575,11 @@ class MergeStockItem(APIView):
                 'success': False,
                 'message': str(e)
             }, status=400)
-        except Exception as e:
+        except Exception:
             logger.exception(f"处理股票{stock_code}数据时发生异常")
             return JsonResponse({
                 'success': False,
-                'message': f'处理失败: {str(e)}'
+                'message': '处理失败'
             }, status=500)
 
 
@@ -683,7 +678,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
                         failed.append({'stock_code': merge_code, 'message': result.get('message', '未知错误')})
                 except Exception as exc:
                     logger.exception("[日线装载] 合并%s%s失败", code_label, merge_code)
-                    failed.append({'stock_code': merge_code, 'message': str(exc)})
+                    failed.append({'stock_code': merge_code, 'message': '合并失败'})
 
                 with _merge_jobs_lock:
                     job = _merge_jobs.get(job_id)
@@ -747,7 +742,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
         logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s", job_id, merged_rows, table_name)
     except Exception as exc:
         logger.exception("[日线装载] 执行异常 job=%s", job_id)
-        _update(status='failed', error=str(exc), percent=100,
+        _update(status='failed', error='装载执行失败', percent=100,
                 ended_at=datetime.now().isoformat(timespec='seconds'))
 
 
@@ -764,6 +759,24 @@ LOADABLE_TABLES = (
 
 class PipelineBusy(RuntimeError):
     """已有装载任务在排队或运行。"""
+
+
+def _prune_merge_jobs_locked():
+    """在持锁状态下清理最旧的已完成任务，把 _merge_jobs 控制在 MAX_MERGE_JOBS 内。
+
+    dict 按插入顺序迭代，因此从头删即最旧优先。排队/运行中的任务与当前 active
+    任务一律保留，否则后台线程的进度更新会写丢。
+    """
+    if len(_merge_jobs) <= MAX_MERGE_JOBS:
+        return
+    for job_id in list(_merge_jobs.keys()):
+        if len(_merge_jobs) <= MAX_MERGE_JOBS:
+            break
+        if job_id == _active_merge_job_id:
+            continue
+        if _merge_jobs[job_id].get('status') in ('queued', 'running'):
+            continue
+        _merge_jobs.pop(job_id, None)
 
 
 def _register_load_job(main_path, append_path, table_name):
@@ -808,6 +821,7 @@ def _register_load_job(main_path, append_path, table_name):
         }
         _merge_jobs[job_id] = job
         _active_merge_job_id = job_id
+        _prune_merge_jobs_locked()
     return job
 
 
@@ -859,9 +873,9 @@ def trigger_load_after_download(response_data, main_path, append_path, table_nam
         response_data['load_message'] = f'已自动启动装载（{table_name}）'
     except PipelineBusy:
         response_data['load_message'] = '已有装载任务在执行，本次未自动装载，请稍后重试'
-    except Exception as exc:
+    except Exception:
         logger.exception("自动装载启动失败 table=%s", table_name)
-        response_data['load_message'] = f'自动装载启动失败: {exc}'
+        response_data['load_message'] = '自动装载启动失败'
     return response_data
 
 
@@ -895,6 +909,6 @@ class RunDailyLoadPipeline(APIView):
             return JsonResponse({'success': False, 'message': '无效的JSON请求体'}, status=400)
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=400)
-        except Exception as exc:
+        except Exception:
             logger.exception("启动装载任务时发生异常")
-            return JsonResponse({'success': False, 'message': f'处理失败: {str(exc)}'}, status=500)
+            return JsonResponse({'success': False, 'message': '处理失败'}, status=500)
