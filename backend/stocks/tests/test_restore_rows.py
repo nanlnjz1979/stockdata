@@ -26,7 +26,7 @@ class RestoreSchemaTests(SimpleTestCase):
     def test_returns_columns_and_date_column(self):
         columns, date_col = _get_restore_schema("stock_daily")
         self.assertIn("code", columns)
-        self.assertIn("outstanding_share", columns)
+        self.assertNotIn("outstanding_share", columns)
         self.assertEqual(date_col, "date")
 
     def test_stock_daily_all_is_alias(self):
@@ -109,7 +109,6 @@ class DailyRowTests(SimpleTestCase):
             "code": "600000", "date": "2026-01-02",
             "open": "10.5", "close": "11.0", "high": "11.2", "low": "10.4",
             "volume": "1000", "amount": "10500.5", "turnover": "0.1",
-            "outstanding_share": "1e9",
         }
         row.update(overrides)
         return row
@@ -126,10 +125,11 @@ class DailyRowTests(SimpleTestCase):
         row["股票代码"] = "600000"
         self.assertEqual(_normalize_daily_row(row, "x.csv")["code"], "600000")
 
-    def test_missing_outstanding_share_defaults_to_zero(self):
+    def test_legacy_outstanding_share_column_is_dropped(self):
+        # 流通股本列已废弃：存量 CSV 仍带第 10 列，规范化按白名单映射，多余列应被丢弃
         row = self._full_row()
-        del row["outstanding_share"]
-        self.assertEqual(_normalize_daily_row(row, "x.csv")["outstanding_share"], "0")
+        row["outstanding_share"] = "1e9"
+        self.assertNotIn("outstanding_share", _normalize_daily_row(row, "x.csv"))
 
     def test_whitespace_is_stripped(self):
         out = _normalize_daily_row(self._full_row(code=" 600000 ", open=" 10.5 "), "x.csv")
@@ -203,7 +203,7 @@ class RestoreColumnsTests(SimpleTestCase):
         self.assertEqual(
             _get_restore_columns("stock_daily"),
             ["code", "date", "open", "close", "high", "low",
-             "volume", "amount", "turnover", "outstanding_share"],
+             "volume", "amount", "turnover"],
         )
 
     def test_stock_daily_all_is_alias(self):
@@ -227,9 +227,9 @@ class RestoreColumnsTests(SimpleTestCase):
             with open(path, "w", newline="", encoding="utf-8") as fh:
                 writer = csv.writer(fh)
                 writer.writerow(["code", "date", "open", "close", "high", "low",
-                                 "volume", "amount", "turnover", "outstanding_share"])
+                                 "volume", "amount", "turnover"])
                 writer.writerow(["600000", "2026-01-02", "10", "11", "11.2",
-                                 "10.4", "1000", "10500", "0.1", "1e9"])
+                                 "10.4", "1000", "10500", "0.1"])
 
             merged_path, *_ = _merge_stock_csvs_to_all(directory, table_name="stock_daily")
             with open(merged_path, newline="", encoding="utf-8") as fh:

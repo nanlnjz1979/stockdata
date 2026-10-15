@@ -2,7 +2,7 @@
 
 按 symbol 与日期范围返回日线。数据源由请求参数或配置（data_source）决定：
 database 走 ClickHouse，csv 读本地文件。输出列顺序固定为
-[date, open, high, low, close, volume, amount, outstanding_share, turnover]。
+[date, open, high, low, close, volume, amount, turnover]。
 """
 
 from rest_framework.views import APIView
@@ -59,8 +59,7 @@ class DailyDataView(APIView):
                     low,
                     volume,
                     amount,
-                    turnover,
-                    outstanding_share
+                    turnover
                 FROM stock_daily_qfq_v
                 {where_sql}
                 ORDER BY date ASC
@@ -75,8 +74,7 @@ class DailyDataView(APIView):
                     low,
                     volume,
                     amount,
-                    turnover,
-                    outstanding_share
+                    turnover
                 FROM stock_daily_hfq_v
                 {where_sql}
                 ORDER BY date ASC
@@ -91,8 +89,7 @@ class DailyDataView(APIView):
                     argMax(low, _version) AS low,
                     argMax(volume, _version) AS volume,
                     argMax(amount, _version) AS amount,
-                    argMax(turnover, _version) AS turnover,
-                    argMax(outstanding_share, _version) AS outstanding_share
+                    argMax(turnover, _version) AS turnover
                 FROM stock_daily
                 {where_sql}
                 GROUP BY date
@@ -114,8 +111,9 @@ class DailyDataView(APIView):
                     # 处理异常情况
                     td_s = str(td).split('T')[0].split(' ')[0]
                 
-                # 输出列顺序固定为 [date, open, high, low, close, volume, amount,
-                # outstanding_share, turnover]，故按 r 的下标重排（源 SELECT 顺序不同）
+                # 输出列顺序固定为 [date, open, high, low, close, volume, amount, turnover]，
+                # 而各源 SELECT 的顺序是 [date, open, close, high, low, volume, amount, turnover]，
+                # 故按 r 的下标重排（r[2]/r[3]/r[4] 依次是 close/high/low）
                 items.append([
                      td_s,
                      r[1],
@@ -124,7 +122,6 @@ class DailyDataView(APIView):
                      r[2],
                      r[5],
                      r[6],
-                     r[8],
                      r[7],
                 ])
         
@@ -188,7 +185,6 @@ class DailyDataView(APIView):
                         row.get('close'),
                         row.get('volume'),
                         row.get('amount'),
-                        row.get('outstanding_share'),
                         row.get('turnover'),
                     ])
             

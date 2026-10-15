@@ -85,7 +85,6 @@ def _insert_daily(code, df, conn=None):
             '成交量': 'volume',
             '成交额': 'amount',
             '换手率': 'turnover',
-            '流通股本': 'outstanding_share',
         }
         df = df.rename(columns=cols)
         values = []
@@ -107,7 +106,6 @@ def _insert_daily(code, df, conn=None):
                 _stored_int(r.get('volume')),
                 _stored_float(r.get('amount')),
                 _stored_float(r.get('turnover')),
-                _stored_float(r.get('outstanding_share')),
             ))
         if values:
             try:
@@ -115,7 +113,7 @@ def _insert_daily(code, df, conn=None):
                 conn_local.execute(
                     """
                     INSERT INTO stock_daily (
-                      code, date, open, close, high, low, volume, amount, turnover, outstanding_share
+                      code, date, open, close, high, low, volume, amount, turnover
                     ) VALUES
                     """,
                     values,

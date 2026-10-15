@@ -38,7 +38,7 @@ def _get_restore_schema(table_name):
     未登记的表名抛 ValueError——它同时也是「该表是否可装载」的白名单来源。
     """
     if table_name == 'stock_daily_all' or table_name == 'stock_daily':
-        return "(code, date, open, close, high, low, volume, amount, turnover, outstanding_share)", "date"
+        return "(code, date, open, close, high, low, volume, amount, turnover)", "date"
     if table_name == 'sw_index':
         return "(IndustryCode,date,indexClose,volume,pctChange,turnoverRate,pe,pb,avgPrice,amountRatio,floatMv,avgFloatMv,dividendYield)", "date"
     if table_name == 'fq_factor':
@@ -97,8 +97,6 @@ def _normalize_daily_row(row_dict, filename):
         'volume': (row_dict.get('volume') or '').strip(),
         'amount': (row_dict.get('amount') or '').strip(),
         'turnover': (row_dict.get('turnover') or '').strip(),
-        # 旧格式里没有 outstanding_share，回填 0，避免全量恢复被单个文件卡住
-        'outstanding_share': (row_dict.get('outstanding_share') or '0').strip() or '0',
     }
     required_fields = ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'turnover']
     missing_fields = [field for field in required_fields if normalized[field] == '']

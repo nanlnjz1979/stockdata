@@ -537,11 +537,11 @@
     detailTable.page = page;
     const slice = rows.slice((page - 1) * size, page * size);
     if (!slice.length) {
-      body.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center; padding:18px;">暂无数据</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center; padding:18px;">暂无数据</td></tr>';
     } else {
-      // 后端行序：[date, open, high, low, close, volume, amount, outstanding_share, turnover]
+      // 后端行序：[date, open, high, low, close, volume, amount, turnover]
       body.innerHTML = slice.map((row) => {
-        const [date, open, high, low, close, volume, amount, outstanding, turnover] = row;
+        const [date, open, high, low, close, volume, amount, turnover] = row;
         return `<tr>
           <td>${date ?? '-'}</td>
           <td>${fmtNum(open)}</td>
@@ -551,7 +551,6 @@
           <td>${fmtNum(volume, 0)}</td>
           <td>${fmtNum(amount)}</td>
           <td>${fmtNum(turnover)}</td>
-          <td>${fmtNum(outstanding, 0)}</td>
         </tr>`;
       }).join('');
     }

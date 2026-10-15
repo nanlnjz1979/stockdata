@@ -9,7 +9,6 @@ CREATE TABLE default.stock_daily
     `volume` Int64 CODEC(Delta(8), ZSTD(1)),
     `amount` Float64 CODEC(ZSTD(1)),
     `turnover` Float64 CODEC(ZSTD(1)),
-    `outstanding_share` Float64 CODEC(ZSTD(1)),
     `_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()
 )
 ENGINE = ReplacingMergeTree(_version)

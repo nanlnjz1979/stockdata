@@ -59,17 +59,16 @@ class CSVStdCheck(APIView):
         基于CSV文件格式的股票数据进行全面校验
         
         根据用户提供的CSV数据格式：
-        "code","date","open","close","high","low","volume", "amount", "turnover","outstanding_share"
+        "code","date","open","close","high","low","volume", "amount", "turnover"
         
         添加的校验规则：
-        1. 交易日期连续性检查
-        2. 成交额和成交量一致性检查
-        3. 换手率合理性检查
-        4. 流通股本稳定性检查
-        5. 价格数据连续性检查（无异常跳变）
-        6. 数据重复检查
-        7. 涨跌幅限制检查（A股±10%）
-        8. 价格逻辑关系检查（high >= open/close >= low）
+        1. 数据重复检查
+        2. 交易日期连续性检查
+        3. 成交额和成交量一致性检查
+        4. 换手率合理性检查
+        5. 涨跌幅限制检查（A股±10%）
+        6. 价格逻辑关系检查（high >= open/close >= low）
+        7. 价格数据连续性检查（无异常跳变）
         
         重要说明：所有数据对比检查不再按adjust_type分组，因为数据库已移除该字段
         """
@@ -107,7 +106,7 @@ class CSVStdCheck(APIView):
         - details: 全局details字典
         """
         try:
-            # 1. 交易日期连续性检查（除停牌日外）
+            # 2. 交易日期连续性检查（除停牌日外）
             if 'date' in df.columns and len(df) > 1:
                 df_copy = df.copy()
                 df_copy['date'] = pd.to_datetime(df_copy['date'])
@@ -122,7 +121,7 @@ class CSVStdCheck(APIView):
                     issues.append(f'检测到{gap_count}个交易日期异常间隔（超过5天）')
                     details['large_date_gaps_count'] = gap_count
             
-            # 2. 成交额和成交量一致性检查
+            # 3. 成交额和成交量一致性检查
             if all(col in df.columns for col in ['volume', 'amount', 'close']):
                 # 尝试转换为数值类型
                 try:
@@ -150,7 +149,7 @@ class CSVStdCheck(APIView):
                 except Exception as e:
                     issues.append(f'成交额一致性检查失败: {str(e)}')
             
-            # 3. 换手率合理性检查
+            # 4. 换手率合理性检查
             if 'turnover' in df.columns:
                 try:
                     df_numeric = df.copy()
@@ -202,32 +201,6 @@ class CSVStdCheck(APIView):
                 except Exception as e:
                     issues.append(f'换手率检查失败: {str(e)}')
             
-            # 4. 流通股本稳定性检查
-            if 'outstanding_share' in df.columns:
-                try:
-                    df_numeric = df.copy()
-                    df_numeric['outstanding_share'] = pd.to_numeric(df_numeric['outstanding_share'])
-                    
-                    # 检查流通股本不应为负值
-                    neg_outstanding = df_numeric['outstanding_share'] < 0
-                    neg_outstanding_count = neg_outstanding.sum()
-                    if neg_outstanding_count > 0:
-                        issues.append(f'检测到{neg_outstanding_count}条流通股本为负值的异常记录')
-                        details['negative_outstanding_count'] = neg_outstanding_count
-                    
-                    # 检查流通股本异常波动
-                    if len(df_numeric) > 1:
-                        outstanding_std = df_numeric['outstanding_share'].std()
-                        outstanding_mean = df_numeric['outstanding_share'].mean()
-                        
-                        if outstanding_mean > 0:
-                            cv = outstanding_std / outstanding_mean  # 变异系数
-                            if cv > 0.5:  # 变异系数超过50%视为异常波动
-                                issues.append('流通股本存在异常波动')
-                                details['流通股本变异系数'] = round(cv, 4)
-                except Exception as e:
-                    issues.append(f'流通股本检查失败: {str(e)}')
-            
             # 5. 涨跌幅限制检查（A股±10%）
             if 'close' in df.columns and 'date' in df.columns:
                 try:
@@ -278,7 +251,7 @@ class CSVStdCheck(APIView):
                 except Exception as e:
                     issues.append(f'涨跌幅检查失败: {str(e)}')
             
-            # 7. 价格逻辑关系检查
+            # 6. 价格逻辑关系检查
             price_columns = ['open', 'close', 'high', 'low']
             if all(col in df.columns for col in price_columns):
                 try:
@@ -301,7 +274,7 @@ class CSVStdCheck(APIView):
                 except Exception as e:
                     issues.append(f'价格逻辑检查失败: {str(e)}')
             
-            # 8. 价格数据连续性检查（无异常跳变）
+            # 7. 价格数据连续性检查（无异常跳变）
             if 'close' in df.columns and len(df) > 1:
                 try:
                     df_numeric = df.copy()

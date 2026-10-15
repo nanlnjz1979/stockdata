@@ -77,8 +77,7 @@ class StockData:
                 'low': float,
                 'volume': int,
                 'amount': float,
-                'turnover': float,
-                'outstanding_share': float
+                'turnover': float
             }
             
             df = pd.read_csv(

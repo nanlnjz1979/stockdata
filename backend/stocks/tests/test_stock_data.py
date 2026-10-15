@@ -14,7 +14,7 @@ from django.test import SimpleTestCase
 from db.stock_data import StockData
 
 COLUMNS = ["code", "date", "open", "close", "high", "low", "volume",
-           "amount", "turnover", "outstanding_share"]
+           "amount", "turnover"]
 
 
 class StockDataTestCase(SimpleTestCase):
@@ -29,23 +29,23 @@ class StockDataTestCase(SimpleTestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def write_csv(self, code, rows, columns=COLUMNS):
-        """rows: [(date, open, close, high, low, volume, amount, turnover, share)]"""
+        """rows: [(date, open, close, high, low, volume, amount, turnover)]"""
         path = os.path.join(self.dir, f"{code}.csv")
         data = []
         for r in rows:
             data.append({
                 "code": code, "date": r[0], "open": r[1], "close": r[2],
                 "high": r[3], "low": r[4], "volume": r[5], "amount": r[6],
-                "turnover": r[7], "outstanding_share": r[8],
+                "turnover": r[7],
             })
         pd.DataFrame(data, columns=columns).to_csv(path, index=False)
         return path
 
     def sample(self, code="600000"):
         return [
-            ("2026-01-02", 10.0, 10.5, 10.6, 9.9, 1000, 10500.0, 0.1, 1e9),
-            ("2026-01-05", 10.5, 11.0, 11.2, 10.4, 1200, 13200.0, 0.12, 1e9),
-            ("2026-01-06", 11.0, 10.8, 11.1, 10.7, 900, 9720.0, 0.09, 1e9),
+            ("2026-01-02", 10.0, 10.5, 10.6, 9.9, 1000, 10500.0, 0.1),
+            ("2026-01-05", 10.5, 11.0, 11.2, 10.4, 1200, 13200.0, 0.12),
+            ("2026-01-06", 11.0, 10.8, 11.1, 10.7, 900, 9720.0, 0.09),
         ]
 
 
@@ -103,7 +103,7 @@ class CachingTests(StockDataTestCase):
 
         # 追加一行并确保 mtime 变化
         rows = self.sample() + [("2026-01-07", 10.8, 11.5, 11.6, 10.7, 800,
-                                 9200.0, 0.08, 1e9)]
+                                 9200.0, 0.08)]
         self.write_csv("600000", rows)
         os.utime(path, (os.path.getmtime(path) + 10, os.path.getmtime(path) + 10))
 

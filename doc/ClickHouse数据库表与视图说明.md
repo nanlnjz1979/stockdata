@@ -18,19 +18,15 @@
 flowchart LR
     D[stock_daily\n日线原始行情] --> Q[stock_daily_qfq_v\n前复权行情]
     D --> H[stock_daily_hfq_v\n后复权行情]
-    D --> HV[stock_daily_hfq_vv\n后复权+昨收]
     F[fq_factor\n复权因子] --> Q
     F --> H
-    F --> HV
     F --> FV[fq_factor_v\n去重后的复权因子]
 
-    SF[stock_fin\n财务原始指标] --> SFV[stock_fin_v\n去重财务指标]
-    SFV --> SFV1[stock_fin_v1\n每只股票最新一期]
     SI[sw_industry_stocks\n申万股票行业归属] --> SIV[sw_industry_stocks_v]
-    SIV --> W[stock_daily_vvv / stock_data_vv\n股票综合快照]
+    SI --> W[stock_data\n股票综合快照]
     D --> W
     F --> W
-    SFV1 --> W
+    SF --> W
 
     IDX[stock_index\n股票指数成分] --> IDXV[stock_index_v]
     SW[sw_index\n申万行业指数] --> SWV[sw_index_v]
@@ -77,7 +73,7 @@ flowchart LR
 
 ### 5.1 `stock_daily`：股票日线原始行情
 
-以 `(code,date)` 为业务键保存开、高、低、收、成交量、成交额、换手率和流通股本。价格列使用 Delta + ZSTD 压缩，按月份分区，适合按股票和时间范围查询。
+以 `(code,date)` 为业务键保存开、高、低、收、成交量、成交额和换手率。价格列使用 Delta + ZSTD 压缩，按月份分区，适合按股票和时间范围查询。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -87,7 +83,6 @@ flowchart LR
 | `volume` | Int64 | 成交量，规范单位为股；东方财富 AkShare 数据在入库前由手换算为股 |
 | `amount` | Float64 | 成交额，人民币元 |
 | `turnover` | Float64 | 换手率，规范为小数比例（例如 1.23% 存为 0.0123） |
-| `outstanding_share` | Float64 | 流通股本，股；数据源未提供时当前旧表以 0 表示缺失，不可视为真实零股本 |
 | `_version` | UInt64 | ReplacingMergeTree 版本号 |
 
 ### 5.2 `fq_factor`：复权因子
@@ -208,21 +203,18 @@ flowchart LR
 | 视图 | 输出列 | 逻辑和适用场景 |
 |---|---:|---|
 | `fq_factor_v` | 4 | 对 `fq_factor` 按 `(code,date)` 使用 `argMax(...,_version)` 去重，输出最新 `qfq`/`hfq`。 |
-| `stock_daily_qfq_v` | 10 | 原始日线匹配交易日前最近复权因子，开高低收除以 `qfq`；保留成交量、成交额、换手率和流通股本。 |
-| `stock_daily_qfq_vv` | 10 | 与 `stock_daily_qfq_v` 当前定义相同，属于同口径的兼容命名视图。 |
-| `stock_daily_hfq_v` | 10 | 原始日线匹配交易日前最近复权因子，开高低收乘以 `hfq`，额外输出 `hfq`。 |
-| `stock_daily_hfq_vv` | 11 | 后复权行情，额外用窗口函数按股票和日期计算上一交易日收盘价 `close_lag1`。 |
+| `stock_daily_qfq_v` | 11 | 通过 `ASOF JOIN` 匹配交易日前最近复权因子，开高低收除以 `qfq`，并按股票和日期计算上一交易日收盘价 `close_lag1`；同时输出 `qfq`。 |
+| `stock_daily_hfq_v` | 11 | 通过 `ASOF JOIN` 匹配交易日前最近复权因子，开高低收乘以 `hfq`，并按股票和日期计算上一交易日收盘价 `close_lag1`。 |
 
 复权视图通过 `INNER JOIN` 匹配复权因子；没有可用因子的股票/日期不会出现在结果中。复权因子变更后视图会随查询实时反映物理表中的最新版本。
 
-### 6.2 财务指标视图
+### 6.2 财务指标读取
 
-| 视图 | 输出列 | 逻辑和适用场景 |
-|---|---:|---|
-| `stock_fin_v` | 82 | 对 `stock_fin` 按 `(code,date)` 聚合，所有指标使用 `argMax(指标,_version)`，保留每个财报日期一行。适合财务历史趋势。 |
-| `stock_fin_v1` | 82 | 基于 `stock_fin_v`，每只股票只保留 `max(date)`，适合股票列表/详情页的最新财务指标。 |
+财务原始数据保存在物理表 `stock_fin`。最新财务指标和估值统一从
+`stock_data` 读取；不再维护 `stock_fin_v` / `stock_fin_v1` 两个中间视图。
 
-两个视图的公共字段是 `code`、`date` 和上文列出的 80 个财务指标；指标值类型均为 `Float64`。
+如需历史财务序列，直接读取 `stock_fin`，按 `(code,date)` 去重时必须使用
+`_version` 选择同一报告期的最新写入版本，并明确报告期语义。
 
 ### 6.3 股票基础和行业视图
 
@@ -236,15 +228,17 @@ flowchart LR
 
 ### 6.4 综合股票快照视图
 
-`stock_daily_vvv` 与 `stock_data_vv` 当前实例中的定义和输出列完全相同，都是 93 列，可视为同一综合查询的两个兼容名称。
+`stock_data` 是股票综合快照视图，共 93 列。**它是「每股一行的此刻快照」，不是时序**：`close`/`hfq` 取每股最后一条记录，财务取每股最大报告期，因此不能用于逐日分档或回测。
 
-处理流程：
+处理流程（2026-10-14 起全部直读物理表，不再经过行业或财务中间视图）：
 
-1. 从 `stock_daily` 按股票取最新 `close`。
-2. 从 `fq_factor` 按股票取最新 `hfq`。
-3. 从 `sw_industry_stocks_v` 取得市场、名称和申万三级行业。
-4. 从 `stock_fin_v1` 取得每只股票最新财务指标。
+1. 以 `sw_industry_stocks` 去重后的每股一行作为主表，取得市场、名称和申万三级行业。
+2. 从 `stock_daily` 按股票取最新 `close`（`argMax(close, tuple(date, _version))`）。
+3. 从 `fq_factor` 按股票取最新 `hfq`（同上，日期优先）。
+4. 从 `stock_fin` 按股票取最大报告期的一行（`ORDER BY date DESC, _version DESC` + `LIMIT 1 BY code`）。
 5. 用 `LEFT JOIN` 汇总为一行股票快照。
+
+财务去重不可简化为 `argMax(指标, _version)`：`_version` 是写入时间，历史报告期一旦回填（`stock_fin` 在 `LOADABLE_TABLES` 中）就会拿到更大的 `_version`，从而盖掉最新报告期。
 
 输出字段分为：
 
@@ -252,10 +246,12 @@ flowchart LR
 |---|---|
 | 股票和行业维度 | `code`, `market`, `name`, `sw_first_level`, `sw_second_level`, `sw_third_level` |
 | 行情/复权 | `close`, `hfq` |
-| 预留估值字段 | `pe`, `pe_ttm`, `pb`, `dividend_yield`, `market_cap`（当前定义显式返回 `NULL`） |
-| 财务指标 | `stock_fin_v1` 中的 80 个指标，名称与第 5.3 节一致 |
+| 估值字段 | `pe`（收盘价/最近年度基本每股收益）、`pe_ttm`（本期累计 EPS + 上年全年 - 上年同期）、`pb`（收盘价/每股净资产）、`market_cap`（收盘价 × 股东权益/每股净资产）、`dividend_yield`（`stock_fin` 无分红数据，保持 `NULL`） |
+| 财务指标 | `stock_fin` 中的 80 个指标，名称与第 5.3 节一致 |
 
-由于是左连接，股票缺行情、因子或财务数据时对应字段为 `NULL`。当前实现将估值五字段固定为 `Nullable(Float64)` 空值，不能把它们解释为已计算的估值指标。
+由于是左连接，股票缺行情、因子或财务数据时对应字段为 `NULL`。其中 `pe`、`pe_ttm`、`pb`、`market_cap` 按上述公式计算；亏损、负净资产或缺少必要数据时返回 `NULL`。`dividend_yield` 因 `stock_fin` 不含分红数据，仍返回 `NULL`。
+
+行集由行业归属决定：主表是 `sw_industry_stocks`，没有申万分类的股票在结果里直接不出现，而不是以 `NULL` 出现。此外财务指标的 `date` 被 `EXCEPT` 丢弃，而各股的 `max(date)` 并不相同，这 80 列实为不同报告期的混合，无法从中判断某只股票的财务数据有多旧。
 
 ## 7. 查询和维护建议
 
@@ -265,11 +261,11 @@ flowchart LR
 |---|---|
 | 原始日线回溯 | `stock_daily` |
 | 前复权/后复权行情 | `stock_daily_qfq_v` / `stock_daily_hfq_v` |
-| 后复权并需要昨收 | `stock_daily_hfq_vv` |
-| 财务历史序列 | `stock_fin_v` |
-| 最新财务指标 | `stock_fin_v1` |
+| 后复权并需要昨收 | `stock_daily_hfq_v` |
+| 最新财务指标和估值 | `stock_data` |
+| 财务历史序列 | `stock_fin`（查询时按 `(code,date,_version)` 去重） |
 | 股票行业归属 | `sw_industry_stocks_v` |
-| 股票综合列表 | `stock_daily_vvv` 或 `stock_data_vv` |
+| 股票综合列表 | `stock_data` |
 | 指数成分快照（按采集批次） | `stock_index_constituent_snapshots` |
 
 ### 7.2 风险提示
@@ -277,10 +273,11 @@ flowchart LR
 1. 视图并不缓存结果，复杂综合视图会在查询时重新扫描和连接多个物理表；批量查询应限制日期/股票范围。
 2. ReplacingMergeTree 的物理合并是异步的。不要用物理表的 `count()` 直接当作业务去重后的记录数。
 3. `stock_info_v` 的列序错位已修正（2026-10-04）。原 `SELECT` 子句第 2 至 4 列顺序与列声明不一致，因 ClickHouse 的 `CREATE VIEW (列名) AS SELECT` 按位置绑定，`name` 列实际返回市场代码。现 `SELECT` 顺序已与声明对齐，公开 schema 不变。若实例中仍是旧视图，需 `DROP VIEW IF EXISTS default.stock_info_v` 后重新执行 `backend/db_script/stock_info_v.sql`。
-4. `stock_daily_vvv` 和 `stock_data_vv` 是重复定义，后续应统一一个名称，避免应用层出现口径分叉。
+4. 综合股票列表统一使用 `stock_data`，避免应用层出现多个同口径名称。
 5. `sw_industry_data` 使用普通 `MergeTree`，不会按 `_version` 自动替换；如需“最新一条”，应使用 `sw_industry_data_v` 或显式按业务时间筛选。
 6. SQL 文件中的 `inst_trading_tracker`、`inst_trading_tracker_local`、`stock_daily_all` 是 `ATTACH`/分布式表脚本，当前 `default.system.tables` 未发现对应对象，不应视为当前库已存在的表。
 7. `stock_index_constituent_snapshots` 由 AkShare 当前成分接口逐次追加；启用采集前没有可用历史成分，不能据此声称已回补历史调样。首次建库由 `shell/create_clickhouse_tables.sh` 创建，已有实例可执行 `backend/db_script/stock_index_constituent_snapshots.sql`。
+8. `stock_data` 已改为直读基表（2026-10-14），不再依赖 `sw_industry_stocks_v` 或财务中间视图，公开 schema 不变（仍 93 列）；原孪生视图 `stock_daily_vvv` 已删除。`stock_fin_v` / `stock_fin_v1` 也已移除，最新财务与估值统一使用 `stock_data`。历史财务直接查询 `stock_fin`，只能用 `ORDER BY date DESC, _version DESC` + `LIMIT 1 BY code` 或等价的 `(code,date,_version)` 去重逻辑。
 
 ## 8. 常用核对 SQL
 

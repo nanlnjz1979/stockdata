@@ -222,8 +222,7 @@ def save_to_csv(code, df, file_name:str=None):
             '最低': 'low',
             '成交量': 'volume',
             '成交额': 'amount',
-            '换手率': 'turnover',
-            '流通股本': 'outstanding_share'
+            '换手率': 'turnover'
         }
         df = df.rename(columns=cols)
         
@@ -231,16 +230,12 @@ def save_to_csv(code, df, file_name:str=None):
         if 'code' not in df.columns:
             df['code'] = code
 
-        # 统一补齐 outstanding_share 列，缺失时按 0 处理
-        if 'outstanding_share' not in df.columns:
-            df['outstanding_share'] = 0
-        
         # 确保日期格式正确
         if 'date' in df.columns:
             df['date'] = pd.to_datetime(df['date']).dt.strftime('%Y-%m-%d %H:%M:%S')  # 格式化为ISO 8601格式
         
         # 转换数值类型，确保正确的数值格式
-        numeric_columns = ['open', 'close', 'high', 'low', 'amount', 'turnover', 'outstanding_share']
+        numeric_columns = ['open', 'close', 'high', 'low', 'amount', 'turnover']
         for col in numeric_columns:
             if col in df.columns:
                 # 尝试将列转换为数值类型
@@ -250,16 +245,13 @@ def save_to_csv(code, df, file_name:str=None):
         if 'volume' in df.columns:
             df['volume'] = pd.to_numeric(df['volume'], errors='coerce').fillna(0).astype('int64')
         
-        # outstanding_share 缺失或无法转换时统一补 0
-        df['outstanding_share'] = pd.to_numeric(df['outstanding_share'], errors='coerce').fillna(0)
-        
         # 按统一标准字段输出，避免主备数据源列结构不一致
-        db_columns = ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'turnover', 'outstanding_share']
+        db_columns = ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'turnover']
 
         # 补齐缺失字段，保证最终CSV字段固定
         for col in db_columns:
             if col not in df.columns:
-                df[col] = 0 if col == 'outstanding_share' else ''
+                df[col] = ''
 
         # 只保留标准字段，并按固定顺序输出
         df = df[db_columns]

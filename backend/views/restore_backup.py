@@ -24,6 +24,7 @@ from views.restore_rows import (
     _get_restore_columns,
     _normalize_daily_row,
     _resolve_restore_dir,
+    _rewrite_csv_with_header,
     _should_include_restore_csv,
 )
 
@@ -261,16 +262,38 @@ class RestoreStockData(APIView):
             
             stock_schema, timestamp_col = _get_restore_schema(table_name)
 
-            success, message, data = import_csv_to_database(
-                csv_file_path=csv_file_path,
-                table_name=table_name,
-                schema=stock_schema,
-                timestamp_col=timestamp_col,
-                partition_by="DAY",
-                delimiter=",",
-                force_header=True,
-                atomic=True
-            )
+            # 单文件导入通道按列位置解析、只跳过首行：列数或顺序与 schema 不符会
+            # 直接解析失败。存量 daily CSV 可能仍带已废弃的 outstanding_share 列，
+            # 故日线表先按目标表头规范化重写一份临时文件（与全量合并链路同一口径，
+            # 多余列被丢弃、缺失列补空），导入后再删除；其余表沿用原始文件。
+            import_path = csv_file_path
+            temp_path = None
+            if table_name in ('stock_daily', 'stock_daily_all'):
+                temp_path = _rewrite_csv_with_header(
+                    csv_file_path,
+                    _get_restore_columns(table_name),
+                    _normalize_daily_row,
+                    'restore_single_',
+                )
+                import_path = temp_path
+
+            try:
+                success, message, data = import_csv_to_database(
+                    csv_file_path=import_path,
+                    table_name=table_name,
+                    schema=stock_schema,
+                    timestamp_col=timestamp_col,
+                    partition_by="DAY",
+                    delimiter=",",
+                    force_header=True,
+                    atomic=True
+                )
+            finally:
+                if temp_path:
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        logger.warning("删除临时规范化CSV失败: %s", temp_path)
             
             if success:
                 logger.info(f"股票 {stock_code} 导入成功")

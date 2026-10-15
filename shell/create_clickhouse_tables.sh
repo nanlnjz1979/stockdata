@@ -18,7 +18,6 @@ CREATE TABLE default.stock_daily
     volume Int64 CODEC(Delta, ZSTD),
     amount Float64 CODEC(ZSTD),
     turnover Float64 CODEC(ZSTD),
-    outstanding_share Float64 CODEC(ZSTD),
 
     _version UInt64
         DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()
@@ -42,13 +41,12 @@ high Float64 CODEC(Delta, ZSTD),
 low Float64 CODEC(Delta, ZSTD), 
 
 
-volume Int64 CODEC(Delta, ZSTD), 
-amount Float64 CODEC(ZSTD), 
-turnover Float64 CODEC(ZSTD), 
-outstanding_share Float64 CODEC(ZSTD), 
+volume Int64 CODEC(Delta, ZSTD),
+amount Float64 CODEC(ZSTD),
+turnover Float64 CODEC(ZSTD),
 
 
-_version UInt64 
+_version UInt64
 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks() 
 ) 
 ENGINE = ReplicatedReplacingMergeTree( 
@@ -74,13 +72,12 @@ open Float64,
 close Float64, 
 high Float64, 
 low Float64, 
-volume Int64, 
-amount Float64, 
-turnover Float64, 
-outstanding_share Float64, 
-_version UInt64 
-) 
-ENGINE = Distributed( 
+volume Int64,
+amount Float64,
+turnover Float64,
+_version UInt64
+)
+ENGINE = Distributed(
 QW_stock, -- 集群名字，单机可随意填 
 default, -- 本地数据库名 
 stock_daily, -- 本地表名 

@@ -34,7 +34,7 @@ class IndexDailySummaryView(APIView):
             # 同一 (code, date) 允许多版本共存，需按 _version 取最新。概况要的是
             # 「每个指数最新日期那一行」，故用 tuple(date, _version) —— date 定最新
             # 日期、_version 作同键去重 tie-break（与明细视图口径一致；参见
-            # db_script/stock_data_vv.sql 的 argMax(close, tuple(date, _version))）。
+            # db_script/stock_data.sql 的 argMax(close, tuple(date, _version))）。
             rows = conn.execute(
                 """
                 SELECT

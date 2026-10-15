@@ -1088,7 +1088,7 @@
         // 历史行情明细表已并入「分析 → 个股详情」（#stockDetailTable）
         const queryTable = qs('#stockDetailTable');
         if (queryTable) {
-          const rows = [['日期','开盘','最高','最低','收盘','成交量','成交额','换手率','流通股本']].concat(Array.from(queryTable.querySelectorAll('tr')).map(tr => Array.from(tr.children).map(td => td.textContent)));
+          const rows = [['日期','开盘','最高','最低','收盘','成交量','成交额','换手率']].concat(Array.from(queryTable.querySelectorAll('tr')).map(tr => Array.from(tr.children).map(td => td.textContent)));
           const csv = rows.map(r => r.map(v => '"'+String(v).replace(/"/g,'\"')+'"').join(',')).join('\n');
           const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
           const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob); a2.download = 'query.csv'; a2.click();

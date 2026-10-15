@@ -33,14 +33,12 @@ class DailyDataNormalizationTests(SimpleTestCase):
             "volume": [12_300],
             "amount": [1_254_600.0],
             "turnover": [0.0123],
-            "outstanding_share": [1_000_000],
         })
 
         normalized = normalize_daily_frame(frame, "stock_zh_a_daily")
 
         self.assertEqual(normalized.loc[0, "volume"], 12_300)
         self.assertAlmostEqual(normalized.loc[0, "turnover"], 0.0123)
-        self.assertEqual(normalized.loc[0, "outstanding_share"], 1_000_000)
 
     def test_unknown_source_is_rejected_instead_of_silently_guessing_units(self):
         with self.assertRaises(ValueError):

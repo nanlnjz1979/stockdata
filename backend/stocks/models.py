@@ -5,7 +5,7 @@ from django.db import models
 #
 # 这三个模型对应 SQLite 表，而实际行情/任务数据早已迁到 ClickHouse 与 MongoDB：
 #   - StockDaily  字段（change/change_rate/amplitude）与 ClickHouse 的 stock_daily
-#                 （open/close/high/low/volume/amount/turnover/outstanding_share）
+#                 （open/close/high/low/volume/amount/turnover）
 #                 完全不同，是 CSV/SQLite 时代的遗留
 #   - StockUpdateStatus  无任何调用方
 #   - Task        无人导入；任务监控实际用的是 django_q.models.Task
