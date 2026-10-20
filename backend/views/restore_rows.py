@@ -105,6 +105,40 @@ def _normalize_daily_row(row_dict, filename):
     return normalized
 
 
+def _get_restore_required_columns(table_name):
+    """返回一张表里「没有它这行就没意义」的键列。
+
+    合并时按 schema 投影会静默丢掉多余列、缺失列补空，这本身是对的（不同来源的
+    导出列不完全一致）。但如果一份 CSV 连键列都对不上——比如表头是 `a`——投影
+    会产出一整片空值，最后在 ClickHouse 那边报「Cannot parse input」，看不出是哪份
+    文件、哪个字段的问题。所以先按键列做一次体检，把错误留在 Python 侧、带上文件名。
+    """
+    if table_name == 'sw_index':
+        return ('IndustryCode', 'date')
+    if table_name == 'stock_index':
+        return ('code', 'index_code')
+    # 其余（stock_daily / stock_fin / fq_factor）都是 (code, date) 业务键
+    return ('code', 'date')
+
+
+def _project_row(row_dict, target_header, filename, required_columns):
+    """把一行按目标表头投影：多余的列丢弃，缺失的列补空串。
+
+    这是所有可装载表共用的规范化口径。之所以不直接原样拼接，是因为 CSV 的来源
+    不止一处：akshare 抓的、从 ClickHouse 导出的（会带 `_version` 这类表内列）、
+    手工整理的。列集合一旦和 schema 不完全一致，按位置解析的 INSERT 就会整体失败。
+
+    缺少键列时抛 ValueError——说明这份文件根本不是该表的数据。
+    """
+    missing = [column for column in required_columns if column not in row_dict]
+    if missing:
+        raise ValueError(
+            f'文件 {filename} 的表头与 {", ".join(required_columns)} 不匹配，'
+            f'缺少列: {", ".join(missing)}；该文件可能不是这张表的数据'
+        )
+    return [(row_dict.get(column) or '').strip() for column in target_header]
+
+
 def _rewrite_csv_with_header(csv_file_path, target_header, row_normalizer, temp_prefix):
     """将 CSV 重写为统一表头的临时文件，便于后续按固定 schema 导入。
 

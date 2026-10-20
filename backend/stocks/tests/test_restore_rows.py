@@ -236,3 +236,87 @@ class RestoreColumnsTests(SimpleTestCase):
                 header = next(csv.reader(fh))
 
         self.assertEqual(header, _get_restore_columns("stock_daily"))
+
+
+class MergeProjectionTests(SimpleTestCase):
+    """合并链路对所有可装载表都按 schema 投影，而不只是日线。
+
+    背景：财务数据目录曾被 4866 个内容为 ``a\\n1`` 的占位文件铺满，合并出的
+    all.csv 只有 1 列，导入时 ClickHouse 报 ``Cannot parse input: expected ','``，
+    错误里看不出是哪份文件、哪个字段的问题。这里锁住两件事：
+    多余列（如导出带出的 ``_version``）要被投影掉；键列对不上要当场报文件名。
+    """
+
+    # 取 schema 的前四列（顺序连续），这样断言「补空」时能直接按下标切
+    FIN_HEADER = ["code", "date", "CM_NPAS", "CM_TOR"]
+
+    def _write(self, directory, name, header, rows):
+        path = os.path.join(directory, name)
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(header)
+            writer.writerows(rows)
+        return path
+
+    def test_extra_columns_are_dropped(self):
+        from views.restore_backup import _merge_stock_csvs_to_all
+
+        with tempfile.TemporaryDirectory() as directory:
+            # ClickHouse 导出会多带 _version（表内列，不在 INSERT 列清单里）
+            self._write(directory, "000001.csv",
+                        self.FIN_HEADER + ["_version"],
+                        [["000001", "2025-12-31", "100", "2.0", "1790950733556296915"]])
+
+            merged_path, file_count, row_count, normalized = _merge_stock_csvs_to_all(
+                directory, table_name="stock_fin")
+
+            self.assertEqual((file_count, row_count, normalized), (1, 1, 1))
+            with open(merged_path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.reader(fh))
+
+        # 表头必须是完整 schema，数据行按 schema 位置对齐（多余列不写出去）
+        self.assertEqual(len(rows[0]), len(_get_restore_columns("stock_fin")))
+        self.assertEqual(rows[0][:4], self.FIN_HEADER)
+        self.assertEqual(rows[1][:4], ["000001", "2025-12-31", "100", "2.0"])
+
+    def test_missing_schema_columns_are_filled_blank(self):
+        from views.restore_backup import _merge_stock_csvs_to_all
+
+        with tempfile.TemporaryDirectory() as directory:
+            # 只给了前 4 列；其余 78 个指标列应补空，而不是让行变短
+            self._write(directory, "000001.csv", self.FIN_HEADER,
+                        [["000001", "2025-12-31", "100", "2.0"]])
+
+            merged_path, *_ = _merge_stock_csvs_to_all(directory, table_name="stock_fin")
+            with open(merged_path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.reader(fh))
+
+        self.assertEqual(len(rows[0]), len(rows[1]))
+        self.assertEqual(rows[1][4:], [""] * (len(rows[1]) - 4))
+
+    def test_header_without_key_columns_names_the_file(self):
+        from views.restore_backup import _merge_stock_csvs_to_all
+
+        with tempfile.TemporaryDirectory() as directory:
+            # 就是这次事故的形状：表头只有一个 a
+            self._write(directory, "000001.csv", ["a"], [["1"]])
+
+            with self.assertRaises(ValueError) as ctx:
+                _merge_stock_csvs_to_all(directory, table_name="stock_fin")
+
+        message = str(ctx.exception)
+        self.assertIn("000001.csv", message)
+        self.assertIn("code", message)
+
+    def test_stock_index_keys_on_code_and_index_code(self):
+        from views.restore_backup import _merge_stock_csvs_to_all
+
+        with tempfile.TemporaryDirectory() as directory:
+            # stock_index 没有 date 列，键列是 (code, index_code)
+            self._write(directory, "index.csv", ["code", "name", "index_code", "index_name"],
+                        [["600000", "浦发银行", "000001", "上证指数"]])
+
+            _, _, row_count, _ = _merge_stock_csvs_to_all(directory, table_name="stock_index")
+
+        self.assertEqual(row_count, 1)
+

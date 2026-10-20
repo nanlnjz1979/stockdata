@@ -22,7 +22,9 @@ from stocks.utils import normalize_path, join_path, safe_join
 from views.restore_rows import (
     _get_restore_schema,
     _get_restore_columns,
+    _get_restore_required_columns,
     _normalize_daily_row,
+    _project_row,
     _resolve_restore_dir,
     _rewrite_csv_with_header,
     _should_include_restore_csv,
@@ -129,7 +131,13 @@ class GetRestoreStockFiles(APIView):
 
 
 def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filename='all.csv'):
-    """将目录下全部股票 CSV 合并成一个 all.csv。"""
+    """将目录下全部股票 CSV 合并成一个 all.csv。
+
+    合并统一走「按 schema 投影」：列顺序以 `_get_restore_schema` 为唯一真值，
+    多余的列（如从 ClickHouse 导出时带出的 `_version`）丢弃，缺失的列补空。
+    这样不管 CSV 来自 akshare 抓取、数据库导出还是手工整理，产出的 all.csv 都与
+    INSERT 的列清单严格对齐。
+    """
     csv_files = []
     for filename in sorted(os.listdir(full_path)):
         if _should_include_restore_csv(filename, table_name):
@@ -140,58 +148,47 @@ def _merge_stock_csvs_to_all(full_path, table_name='stock_daily', output_filenam
 
     output_path = join_path(full_path, output_filename)
     total_rows = 0
-    header = None
     normalized_file_count = 0
 
-    if table_name in ('stock_daily', 'stock_daily_all'):
-        # 列清单与 _get_restore_schema 同源，避免两处硬编码各自漂移
-        target_header = _get_restore_columns(table_name)
-    else:
-        target_header = None
+    # 所有可装载表都按 schema 投影，而不是只对日线做：
+    # 财务/复权/申万的 CSV 来源不止一处，从 ClickHouse 导出的那份会多带 _version，
+    # 83 列对 82 列 schema 就会被按位置解析的 INSERT 整份拒掉（报 Cannot parse input）。
+    target_header = _get_restore_columns(table_name)
+    required_columns = _get_restore_required_columns(table_name)
+    # 日线另有一套字段映射：存量 CSV 可能用「股票代码」列名、还可能带已废弃的
+    # outstanding_share，这些由 _normalize_daily_row 负责，其余表走通用投影。
+    normalize_daily = table_name in ('stock_daily', 'stock_daily_all')
+    writer_header_written = False
 
     with open(output_path, 'w', encoding='utf-8', newline='') as outfile:
         writer = csv.writer(outfile)
         for filename in csv_files:
             csv_path = join_path(full_path, filename)
             with open(csv_path, 'r', encoding='utf-8-sig', newline='') as infile:
-                if target_header:
-                    reader = csv.DictReader(infile)
-                    file_header = reader.fieldnames
-                else:
-                    reader = csv.reader(infile)
-                    file_header = next(reader, None)
+                reader = csv.DictReader(infile)
+                file_header = reader.fieldnames
 
                 if not file_header:
                     logger.warning("跳过空CSV文件: %s", csv_path)
                     continue
 
-                if table_name in ('stock_daily', 'stock_daily_all'):
-                    if header is None:
-                        header = target_header
-                        writer.writerow(header)
-                    if list(file_header) != target_header:
-                        normalized_file_count += 1
+                if not writer_header_written:
+                    writer.writerow(target_header)
+                    writer_header_written = True
+                if list(file_header) != target_header:
+                    normalized_file_count += 1
 
-                    for row_dict in reader:
-                        if not row_dict or not any(str(cell).strip() for cell in row_dict.values()):
-                            continue
+                for row_dict in reader:
+                    if not row_dict or not any(str(cell).strip() for cell in row_dict.values()):
+                        continue
+                    if normalize_daily:
                         normalized_row = _normalize_daily_row(row_dict, filename)
                         writer.writerow([normalized_row[column] for column in target_header])
-                        total_rows += 1
-                else:
-                    if header is None:
-                        header = file_header
-                        writer.writerow(header)
-                    elif file_header != header:
-                        raise ValueError(f'文件表头不一致，无法全量恢复: {filename}')
+                    else:
+                        writer.writerow(_project_row(row_dict, target_header, filename, required_columns))
+                    total_rows += 1
 
-                    for row in reader:
-                        if not row or not any(str(cell).strip() for cell in row):
-                            continue
-                        writer.writerow(row)
-                        total_rows += 1
-
-    if header is None:
+    if not writer_header_written:
         raise ValueError('目录中的CSV文件均为空，无法生成 all.csv')
 
     return output_path, len(csv_files), total_rows, normalized_file_count
