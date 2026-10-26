@@ -20,3 +20,9 @@ original_index.html
 # 运行日志
 backend/logs/
 logs/
+
+# SQLite WAL/SHM（运行时产物，随 db.sqlite3 一起忽略）
+backend/db.sqlite3-*
+
+# 共享挂载点删除文件时留下的临时句柄（FUSE 产物，不属于项目内容）
+.fuse_hidden*

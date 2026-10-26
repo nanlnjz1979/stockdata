@@ -11,8 +11,8 @@ import tempfile
 from datetime import date, datetime
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
-from rest_framework.test import APIRequestFactory
+from django.test import SimpleTestCase, TestCase
+from rest_framework.test import APIClient, APIRequestFactory
 
 from stocks.dataset_manifest import DatasetSpec, build_manifest
 from stocks.dataset_publish import publish_manifest
@@ -217,3 +217,54 @@ class RouteWiringTests(SimpleTestCase):
         urls = walk(get_resolver().url_patterns)
         self.assertTrue(any("datasets/versions" in u for u in urls))
         self.assertTrue(any(u.endswith("/registration") for u in urls))
+
+
+class DatasetPublishTests(TestCase):
+    """手动发布入口：提交、去重、最近一次记录。
+
+    发布逻辑本身（版本号推导、质量门禁）在 test_dataset_publish / test_dataset_auto_publish
+    覆盖，这里只管接口把请求正确接到调度器上。
+    """
+
+    def setUp(self):
+        from views.dataset_manifest_views import PUBLISH_FUNCTION
+        self.client = APIClient()
+        self.func = PUBLISH_FUNCTION
+
+    def _run(self, started=None, stopped=None, success=None, name="手动发布数据集"):
+        from stocks.models import TaskRun
+        return TaskRun.objects.create(
+            name=name, func=self.func, started=started, stopped=stopped, success=success,
+        )
+
+    def test_post_triggers_publish(self):
+        created = {}
+
+        def fake_trigger(name, func, args=None, kwargs=None):
+            created["run"] = self._run()
+            return created["run"]
+
+        with patch("stocks.scheduler_light.is_running", return_value=True), \
+                patch("stocks.scheduler_light.trigger_now", side_effect=fake_trigger) as trigger:
+            response = self.client.post("/api/datasets/publish")
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["task_id"], str(created["run"].id))
+        trigger.assert_called_once_with("手动发布数据集", self.func, [], {})
+
+    def test_post_returns_active_run_without_triggering_again(self):
+        from django.utils import timezone
+        run = self._run(started=timezone.now())
+        with patch("stocks.scheduler_light.trigger_now") as trigger:
+            response = self.client.post("/api/datasets/publish")
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["task"]["id"], run.id)
+        trigger.assert_not_called()
+
+    def test_get_returns_latest_run(self):
+        self._run()
+        latest = self._run()
+        response = self.client.get("/api/datasets/publish")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["task"]["id"], latest.id)

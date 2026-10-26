@@ -4,8 +4,27 @@
 'all_stocks'），并落 ClickHouse 的 stock_info 表（见 save_stocks_to_db）。
 """
 import logging
+from datetime import date, datetime
 from typing import List, Dict, Any, Optional, Union
 from db.db_pool import get_conn, put_conn
+from stocks.dates import to_date
+
+
+def _normalize_listing_date(value) -> date:
+    """把上市日统一成 ``datetime.date``。
+
+    clickhouse-driver 往 Date 列写数据时要的是 date 对象，传 'YYYY-MM-DD' 字符串
+    会在序列化时报 ``'str' object has no attribute 'year'``，整批 INSERT 直接失败
+    （2026-10-21 实际踩到：4958 条数据一条也没写进去）。空值落成 1970-01-01——
+    列没有默认值，省略会变成同一天，至少不会让整批失败。
+    """
+    if value in (None, ""):
+        return date(1970, 1, 1)
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return to_date(value) or date(1970, 1, 1)
 
 
 class StockInfo:
@@ -201,6 +220,28 @@ class StockInfo:
             return {'error': f"获取市场{market}的股票信息失败: {e}"}
     
     @classmethod
+    def refresh_all(cls) -> int:
+        """强制从数据源拉取股票基础信息并写库，返回条数。
+
+        与 get_all_stocks 的区别：后者命中 FileConfig 缓存就直接返回，永远走不到
+        写库那一步——stock_info 表因此长期为空，而 QWeSDK 的选股器读的正是
+        stock_info_v。调度任务与命令行需要绕过缓存。
+        """
+        from global_config.file_config import DataConfig
+        from global_config.data_fetch import DataFetchFactory
+
+        fetcher = DataFetchFactory.get_fetcher("akshare")
+        stocks = fetcher.fetch_all_stock_basic_info() or []
+        if not stocks:
+            raise RuntimeError("数据源未返回股票基础信息")
+        DataConfig.set("all_stocks", stocks)
+        cls._code_name_index = None
+        cls._total_stock_count = len(stocks)
+        if not cls.save_stocks_to_db(stocks):
+            raise RuntimeError("股票基础信息写库失败")
+        return len(stocks)
+
+    @classmethod
     def save_stocks_to_db(cls, stocks: List[Dict[str, Any]]) -> bool:
         """
         将股票数据保存到ClickHouse数据库的stock_info表中
@@ -223,30 +264,30 @@ class StockInfo:
             # 获取数据库连接
             conn = get_conn()
             
-            # 构建INSERT查询 - 不包含listing_date，让ClickHouse使用默认值
-            # 注意：纯 INSERT，无去重/覆盖；重复保存同一批股票会追加重复行
+            # listing_date 必须显式写入：列没有默认值，省略会落成 1970-01-01，
+            # 下游按上市日筛选（新股/次新）时全部失真。
             insert_query = """
-                INSERT INTO stock_info (code, name, company_name, market)
+                INSERT INTO stock_info (code, name, company_name, market, listing_date)
                 VALUES
             """
-            
+
             # 准备数据
             data = []
-            
+
             for stock in stocks:
                 # 提取所需字段，确保字段存在
                 code = stock.get('code', '')
                 name = stock.get('name', '')
                 company_name = stock.get('company_name', '')
                 market = stock.get('market', '')
-                
+                listing_date = _normalize_listing_date(stock.get('listing_date'))
+
                 # 跳过缺少必要字段的数据
                 if not code or not name:
                     cls.logger.warning(f"跳过无效股票数据，缺少必要字段: {stock}")
                     continue
-                
-                # 只插入必填字段，listing_date使用ClickHouse默认值
-                data.append((code, name, company_name, market))
+
+                data.append((code, name, company_name, market, listing_date))
             
             if not data:
                 cls.logger.warning("没有有效数据可保存")

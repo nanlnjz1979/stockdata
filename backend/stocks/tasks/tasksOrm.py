@@ -1,43 +1,59 @@
-"""任务表（MongoDB tasks 集合）的 ORM 适配器。
+"""任务队列的 ORM 适配器（SQLite ``tasks`` 表）。
 
 QtasksOrm 是线程安全单例，供 BaseTask 与队列消费端使用；任务状态取值见
-TASK_STATUSES。任务以 _id=task_id 存储，task_params 为 JSON 字符串。
-"""
-from typing import Optional, List, Dict, Any, Tuple
-import threading
-import weakref
-import logging
-import datetime
-import re
-import time
+TASK_STATUSES。一条任务由生成方提供 task_id 入库，task_params 为 JSON 字符串。
 
-# 导入 MongoDB 连接池和配置工具
-from db import get_mongo_conn, put_mongo_conn
-from global_config import FileConfig
+## 为什么是 SQLite
+
+队列是应用元数据（谁在跑、跑没跑完），不是行情数据；量级只有几百到几万条，
+SQLite 完全够用。原先放 MongoDB 是 django-q 时代的遗留，为此多维护一套数据库
+并不划算。
+
+## 并发模型
+
+队列是「多线程认领、单行状态流转」，而 SQLite 同一时刻只允许一个写事务，所以
+这里做两层保护：
+
+1. **进程内**：所有写操作串行到 ``_WRITE_LOCK``，避免多个 worker 线程互抢写锁、
+   抛出 "database table is locked"（巡检模块踩过同一个坑）。
+2. **跨进程**：认领用「条件 UPDATE」而不是「先查后改」——UPDATE 的 WHERE 里带上
+   ``status='待处理'``，哪怕另一个进程抢先改了状态，这条 UPDATE 也只会影响 0 行，
+   同一个任务不会被执行两遍。
+
+认领失败直接返回 None（本轮少取一条），下一轮轮询会补上；比加锁等待简单，也
+不会在 SQLite 上制造锁升级死锁。
+"""
+import logging
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+from django.db.models import Count
+from django.utils import timezone
+
+from stocks.models import Task
 
 # 任务状态：单一真值源（后端常量）。前端从 /tasks/list 的 options.statuses 拉取，
 # 不再各自硬编码，避免「UI 有列但库无值」一类漂移。
 TASK_STATUSES = ["待处理", "处理中", "成功", "失败"]
-# 任务总览 / 类型选项的短 TTL 缓存：避免每次 GET 都全集合 $group / distinct。
+# 任务总览 / 类型选项的短 TTL 缓存：避免每次 GET 都做全表 GROUP BY / DISTINCT。
 SUMMARY_CACHE_TTL = 5.0
-# 常用查询字段的 MongoDB 索引（幂等创建，见 ensure_indexes）：
-#   status / task_type 用于过滤与队列取任务，created_at 用于列表排序，task_id 用于单任务查询。
-# 注意：param_contains 是对 task_params 的子串正则，普通索引无法加速——要索引化需把参数改存为
-# 结构化对象并给常用键（如 code）建索引，属存储迁移，暂未做。
-_TASK_INDEXES = [
-    [('task_id', 1)],
-    [('status', 1)],
-    [('task_type', 1)],
-    [('created_at', -1)],
-    [('status', 1), ('created_at', -1)],
-]
+# 进程内写锁：SQLite 的写并发很弱，把写操作串起来比依赖重试更可控。
+# 读操作不参与，WAL 模式下读不会被写阻塞。
+_WRITE_LOCK = threading.RLock()
+
+# 列表 / 单条查询统一返回的字段，与 Mongo 时代的文档结构保持一致，
+# 前端与调用方无需改动。
+_FIELDS = (
+    'task_id', 'task_type', 'task_desc', 'task_params',
+    'priority', 'status', 'attempt', 'created_at', 'started_at', 'ended_at',
+)
 
 
 class QtasksOrm:
-    """
-    线程安全的 MongoDB ORM 适配器：提供任务表的常用操作，供 BaseTask 使用。
-    实现为单例模式，确保全局唯一实例，避免多线程创建多个实例导致资源浪费。
-    增加了线程安全机制，避免多线程并发操作任务表时的数据不一致问题。
+    """线程安全的队列 ORM 适配器（单例）。
+
     提供：
       - insert_task(task_id, task_type, task_desc, task_params, priority, status)
       - update_task_status(task_id, status)
@@ -49,310 +65,76 @@ class QtasksOrm:
       - next_pending_task(task_type=None)
       - claim_task(task_id)
       - complete_task(task_id, success)
-    可复用外部连接或内部创建连接。
     """
-    # 单例模式实现
+
     _instance = None
     _instance_lock = threading.RLock()
-    
+
     def __new__(cls) -> 'QtasksOrm':
-        # 使用双重检查锁定模式实现线程安全的单例
+        # 双重检查锁定：多线程下只创建一个实例
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
-                    # 初始化连接和锁，只在第一次创建实例时执行
-                    cls._instance._initialize()
-        # 忽略传入的conn参数，始终使用连接池
         return cls._instance
-    
+
     @classmethod
     def get_instance(cls) -> 'QtasksOrm':
-        """
-        类方法：获取单例实例
-        """
+        """类方法：获取单例实例。"""
         return cls()
-    
-    def _initialize(self) -> None:
-        """
-        初始化实例变量，只在第一次创建实例时调用
-        直接使用 MongoDB 连接池获取连接
-        """
-        # 忽略外部传入的conn参数，始终使用连接池
-        self._external_conn = False
-        
-        # 使用 MongoDB 连接池获取连接
-        try:
-            self._conn = get_mongo_conn()
-        except Exception as e:
-            logging.error(f"创建MongoDB连接失败: {e}")
-            self._conn = None
-        
-        if not self._conn:
-            raise RuntimeError("MongoDB 连接不可用")
-        
-        # 获取 MongoDB 数据库和集合
-        self._db = self._conn[FileConfig.get('mongodb').get('database', 'stockdata')]
-        self._tasks_col = self._db['tasks']
-        
-        # 添加线程锁，保证关键操作的线程安全
-        self._lock = threading.RLock()
-        # 任务级锁字典：值为弱引用，仅在调用方 with 持有期间存活，无人使用时自动回收，
-        # 避免每处理过一个 task_id 就常驻一把 RLock 造成长跑进程内存缓慢增长。
-        self._task_locks = weakref.WeakValueDictionary()
-        self._task_locks_lock = threading.RLock()
-
-        # 建常用查询索引（幂等）
-        self.ensure_indexes()
-
-    def ensure_indexes(self, force: bool = False) -> None:
-        """幂等地为常用查询字段建索引；每个实例只跑一次（失败则下次初始化重试）。"""
-        if getattr(self, '_indexes_ensured', False) and not force:
-            return
-        if not hasattr(self, '_tasks_col') or self._tasks_col is None:
-            return
-        try:
-            for spec in _TASK_INDEXES:
-                self._tasks_col.create_index(spec)
-            self._indexes_ensured = True
-        except Exception as e:
-            logging.warning(f"创建任务索引失败: {e}")
 
     def __init__(self) -> None:
-        # 重写__init__避免重复初始化
+        # 单例，重复构造不做事
         pass
-        
 
     def close(self) -> None:
-        """
-        关闭数据库连接并清理资源
-        
-        注意：由于是单例模式，调用close后实例仍然存在，但连接会被关闭。
-        再次使用该实例时需要重新初始化连接。
-        """
-        with self._lock:
-            if hasattr(self, '_conn') and self._conn:
-                try:
-                    # 使用连接池归还连接
-                    put_mongo_conn(self._conn)
-                except Exception:
-                    pass
-                self._conn = None
-            
-            # 清理任务锁资源
-            with self._task_locks_lock:
-                self._task_locks.clear()
+        """兼容旧接口：MongoDB 时代用于归还连接，SQLite 下无需处理。
 
-    # 基础插入/更新
-    def insert_task(self, task_id: str, task_type: str, task_desc: str, task_params: str, priority: int, status: str) -> None:
+        Django 的连接由线程自己持有；后台线程退出时请调用
+        ``django.db.connection.close()``，不要依赖本方法。
         """
-        线程安全的任务插入方法
+        return None
+
+    # ------------------------------------------------------------------ 内部
+
+    @staticmethod
+    def _serialize(task: Task) -> Dict[str, Any]:
+        """模型 -> 字典，字段与旧 Mongo 文档一致（不含自增主键）。"""
+        return {field: getattr(task, field) for field in _FIELDS}
+
+    @staticmethod
+    def _order_by(sort_order: Optional[List[Tuple[str, int]]]):
+        """把 [(字段, 1/-1)] 翻译成 Django 的 order_by 参数。
+
+        1 表示升序、-1 表示降序；非法方向按升序处理，避免一个手误的参数把
+        整张列表的排序打乱。
         """
-        with self._get_task_lock(task_id):
-            try:
-                # 准备插入的数据
-                now = datetime.datetime.now()
-                task_data = {
-                    '_id': task_id,
-                    'task_id': task_id,
-                    'task_type': task_type,
-                    'task_desc': task_desc,
-                    'task_params': task_params,
-                    'priority': int(priority or 0),
-                    'status': status,
-                    'created_at': now,
-                    'started_at': None,
-                    'ended_at': None
-                }
-                
-                # 插入到 MongoDB 集合
-                self._tasks_col.insert_one(task_data)
-                self._invalidate_caches()
-                logging.debug(f"任务 {task_id} 已插入到 MongoDB")
-            except Exception as e:
-                logging.error(f"插入任务 {task_id} 失败: {str(e)}")
-                raise e
-
-    def update_task_status(self, task_id: str, status: str) -> None:
-        """
-        线程安全的任务状态更新方法
-        """
-        # 首先检查并确保连接有效
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接不存在或已关闭，重新初始化
-                self._initialize()
-                if not hasattr(self, '_conn') or not self._conn:
-                    logging.error(f"无法获取有效数据库连接，任务 {task_id} 状态更新失败")
-                    raise RuntimeError("数据库连接不可用")
-        
-        with self._get_task_lock(task_id):
-            try:
-                # 获取当前时间
-                now = datetime.datetime.now()
-                
-                # 准备更新操作
-                update_fields = {
-                    '$set': {
-                        'status': status
-                    }
-                }
-                
-                # 根据状态更新开始时间和结束时间
-                if status == '待处理':
-                    update_fields['$set']['started_at'] = None
-                    update_fields['$set']['ended_at'] = None
-                if status == '处理中':
-                    update_fields['$set']['started_at'] = now
-                    update_fields['$set']['ended_at'] = None
-                elif status in ['成功', '失败', '已取消']:
-                    update_fields['$set']['ended_at'] = now
-                
-                # 执行更新操作
-                result = self._tasks_col.update_one(
-                    {'task_id': task_id},  # 过滤条件
-                    update_fields,         # 更新操作
-                    upsert=False           # 不插入新文档
-                )
-                
-                # 检查是否有文档受到影响
-                if result.matched_count == 0:
-                    logging.warning(f"未找到任务 {task_id} 或更新失败")
-                else:
-                    logging.debug(f"任务 {task_id} 状态已更新为 {status}")
-                    
-            except Exception as e:
-                # 记录详细错误信息
-                error_msg = f"更新任务 {task_id} 状态时出错: {str(e)}"
-                logging.exception(error_msg)
-                raise
-
-    # 查询/列表
-    def _build_task_query(self, status: Optional[str] = None, task_type: Optional[str] = None, task_params: Optional[str] = None, param_contains: Optional[str] = None) -> Dict[str, Any]:
-        """组装查询条件；param_contains 做子串匹配，用 re.escape 转义以防正则注入。"""
-        query: Dict[str, Any] = {}
-        if status:
-            query['status'] = status
-        if task_type:
-            query['task_type'] = task_type
-        if task_params:
-            query['task_params'] = task_params
-        if param_contains:
-            query['task_params'] = {'$regex': re.escape(param_contains)}
-        return query
-
-    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
-        """按 task_id 查询单条任务（不含 _id），不存在返回 None。"""
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接已关闭，重新初始化
-                self._initialize()
-                
-            # 使用 MongoDB 查询获取单个任务
-            task = self._tasks_col.find_one(
-                {'task_id': task_id},
-                {'_id': 0, 'task_id': 1, 'task_type': 1, 'task_desc': 1, 'task_params': 1, 'priority': 1, 'status': 1, 'created_at': 1, 'started_at': 1, 'ended_at': 1}
-            )
-            return task if task else None
-
-    def list_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None, task_params: Optional[str] = None, limit: int = 10000, offset: int = 0, param_contains: Optional[str] = None, sort_order: Optional[List[Tuple[str, int]]] = None) -> List[Dict[str, Any]]:
-        """按条件分页列出任务；默认按优先级降序、开始时间降序。limit=0 表示不限量。"""
-        
-        if not hasattr(self, '_conn') or not self._conn:
-            # 连接不存在或已关闭，重新初始化
-            self._initialize()
-                
-        query = self._build_task_query(status, task_type, task_params, param_contains)
-        
-        # 构建排序条件
-        sort_order = sort_order or [
-            ('priority', -1),  # 按优先级降序
-            ('started_at', -1)  # 按开始时间降序
+        if not sort_order:
+            return ['-priority', '-started_at']
+        return [
+            ('-' if direction == -1 else '') + field
+            for field, direction in sort_order
         ]
 
-        safe_limit = max(0, int(limit or 0))
-        safe_offset = max(0, int(offset or 0))
-        
-        # 执行查询
-        cursor = self._tasks_col.find(
-            query,
-            {'_id': 0, 'task_id': 1, 'task_type': 1, 'task_desc': 1, 'task_params': 1, 'priority': 1, 'status': 1, 'created_at': 1, 'started_at': 1, 'ended_at': 1}
-        ).sort(sort_order).skip(safe_offset)
-
-        if safe_limit:
-            cursor = cursor.limit(safe_limit)
-        
-        # 将 MongoDB 游标转换为列表
-        return list(cursor)
-
-    def count_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None, task_params: Optional[str] = None, param_contains: Optional[str] = None) -> int:
-        """
-        返回任务数量，避免前端轮询时把所有任务都查出来再计数。
-        """
-        if not hasattr(self, '_conn') or not self._conn:
-            self._initialize()
-
-        query = self._build_task_query(status, task_type, task_params, param_contains)
-
-        try:
-            return int(self._tasks_col.count_documents(query))
-        except Exception as e:
-            logging.error(f"统计任务数量失败: query={query}, error={str(e)}")
-            return 0
-
-    def reset_processing_tasks_to_pending(self, task_type: Optional[str] = None) -> int:
-        """
-        后端进程重启或队列异常退出后，数据库可能残留无人处理的“处理中”任务。
-        将这些任务回收到“待处理”，方便下一次任务队列继续消费。
-        """
-        if not hasattr(self, '_conn') or not self._conn:
-            self._initialize()
-
-        query = {'status': '处理中'}
+    def _filter(
+        self,
+        status: Optional[str] = None,
+        task_type: Optional[str] = None,
+        task_params: Optional[str] = None,
+        param_contains: Optional[str] = None,
+    ):
+        """按条件构造查询集；param_contains 做子串匹配（LIKE，自动转义）。"""
+        qs = Task.objects.all()
+        if status:
+            qs = qs.filter(status=status)
         if task_type:
-            query['task_type'] = task_type
-
-        try:
-            result = self._tasks_col.update_many(
-                query,
-                {
-                    '$set': {
-                        'status': '待处理',
-                        'started_at': None,
-                        'ended_at': None,
-                    }
-                }
-            )
-            modified = int(getattr(result, 'modified_count', 0) or 0)
-            if modified:
-                self._invalidate_caches()
-            return modified
-        except Exception as e:
-            logging.error(f"回收处理中任务失败: query={query}, error={str(e)}")
-            return 0
-
-    def bulk_reset_to_pending(self, statuses: List[str]) -> int:
-        """
-        把处于给定状态的任务批量改回「待处理」（清空 started_at/ended_at），返回修改条数。
-        用于「失败重试」等批量操作，替代逐条 update_one。
-        """
-        wanted = [str(s).strip() for s in (statuses or []) if str(s).strip()]
-        if not wanted:
-            return 0
-        if not hasattr(self, '_conn') or not self._conn:
-            self._initialize()
-        try:
-            result = self._tasks_col.update_many(
-                {'status': {'$in': wanted}},
-                {'$set': {'status': '待处理', 'started_at': None, 'ended_at': None}},
-            )
-            modified = int(getattr(result, 'modified_count', 0) or 0)
-            self._invalidate_caches()
-            logging.info(f"批量重置为待处理: {wanted} -> {modified} 条")
-            return modified
-        except Exception as e:
-            logging.error(f"批量重置任务失败: statuses={wanted}, error={str(e)}")
-            return 0
+            qs = qs.filter(task_type=task_type)
+        if task_params:
+            qs = qs.filter(task_params=task_params)
+        if param_contains:
+            # 两者都指向 task_params，后写的子串条件生效（沿用旧行为）
+            qs = qs.filter(task_params__contains=param_contains)
+        return qs
 
     def _invalidate_caches(self) -> None:
         """写操作后清掉聚合/类型缓存，保证总览与筛选项及时更新。"""
@@ -361,304 +143,324 @@ class QtasksOrm:
         self._types_cache = None
         self._types_cache_at = 0.0
 
+    # ------------------------------------------------------------- 写入接口
+
+    def insert_task(self, task_id: str, task_type: str, task_desc: str, task_params: str,
+                    priority: int, status: str, attempt: int = 0) -> None:
+        """插入一条任务；task_id 重复时抛 IntegrityError（与旧版唯一键行为一致）。
+
+        ``attempt`` 是已重试次数，队列自动重试时由调用方传 1、2…，首次为 0。
+        """
+        with _WRITE_LOCK:
+            try:
+                Task.objects.create(
+                    task_id=task_id,
+                    task_type=task_type or '',
+                    task_desc=task_desc or '',
+                    task_params=task_params or '{}',
+                    priority=int(priority or 0),
+                    status=status,
+                    attempt=int(attempt or 0),
+                    created_at=timezone.now(),
+                    started_at=None,
+                    ended_at=None,
+                )
+                self._invalidate_caches()
+            except Exception as exc:
+                logging.error("插入任务 %s 失败: %s", task_id, exc)
+                raise
+
+    def update_task_status(self, task_id: str, status: str) -> None:
+        """更新任务状态，并按状态维护 started_at / ended_at。
+
+        - 待处理：两个时间都清空（重试或回收）；
+        - 处理中：记开始时间、清结束时间；
+        - 成功/失败/已取消：记结束时间；
+        - 其它状态：只改状态，不动时间戳（与旧实现一致）。
+        """
+        fields: Dict[str, Any] = {'status': status}
+        now = timezone.now()
+        if status == '待处理':
+            fields['started_at'] = None
+            fields['ended_at'] = None
+        if status == '处理中':
+            fields['started_at'] = now
+            fields['ended_at'] = None
+        elif status in ('成功', '失败', '已取消'):
+            fields['ended_at'] = now
+
+        with _WRITE_LOCK:
+            try:
+                updated = Task.objects.filter(task_id=task_id).update(**fields)
+                if not updated:
+                    logging.warning("未找到任务 %s 或更新失败", task_id)
+                self._invalidate_caches()
+            except Exception as exc:
+                logging.exception("更新任务 %s 状态时出错: %s", task_id, exc)
+                raise
+
+    def update_task(self, task_id: str, task_desc: Optional[str] = None, task_params: Optional[str] = None,
+                    priority: Optional[int] = None, status: Optional[str] = None) -> None:
+        """按字段更新任务；未提供任何字段时直接返回。"""
+        fields: Dict[str, Any] = {}
+        if task_desc is not None:
+            fields['task_desc'] = task_desc
+        if task_params is not None:
+            fields['task_params'] = task_params
+        if priority is not None:
+            fields['priority'] = int(priority)
+        if status is not None:
+            fields['status'] = status
+        if not fields:
+            return
+
+        with _WRITE_LOCK:
+            updated = Task.objects.filter(task_id=task_id).update(**fields)
+            if not updated:
+                logging.warning("未找到任务 %s 或更新失败", task_id)
+            self._invalidate_caches()
+
+    def delete_task(self, task_id: str) -> None:
+        """删除单条任务；不存在只记警告（沿用旧行为，无返回值）。"""
+        with _WRITE_LOCK:
+            deleted, _ = Task.objects.filter(task_id=task_id).delete()
+            if not deleted:
+                logging.warning("未找到任务 %s 或删除失败", task_id)
+            else:
+                self._invalidate_caches()
+
+    def delete_all_tasks(self) -> int:
+        """删除所有任务，返回删除条数。"""
+        with _WRITE_LOCK:
+            deleted, _ = Task.objects.all().delete()
+            self._invalidate_caches()
+            logging.info("已删除所有任务，数量: %s", deleted)
+            return int(deleted or 0)
+
+    def delete_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None,
+                     param_contains: Optional[str] = None) -> int:
+        """按筛选条件删除任务，返回删除条数。
+
+        至少需要一个筛选条件：无条件删除会清空整表，属于高危操作，必须显式走
+        delete_all_tasks；这里直接拒绝空条件，避免调用方误传导致误删。
+        """
+        if not any([status, task_type, param_contains]):
+            raise ValueError("delete_tasks 需要至少一个筛选条件；删除全部请使用 delete_all_tasks")
+
+        with _WRITE_LOCK:
+            qs = self._filter(status=status, task_type=task_type, param_contains=param_contains)
+            deleted, _ = qs.delete()
+            self._invalidate_caches()
+            logging.info("按条件删除任务 status=%s task_type=%s param_contains=%s，数量: %s",
+                         status, task_type, param_contains, deleted)
+            return int(deleted or 0)
+
+    def bulk_reset_to_pending(self, statuses: List[str]) -> int:
+        """把处于给定状态的任务批量改回「待处理」，返回修改条数（用于失败重试）。
+
+        「处理中」永远不重置：任务可能正被某个 worker 执行，重置后会被另一个
+        worker 再次认领，同一只股票被并发抓取、写两遍。真孤儿由队列启动时的
+        reconcile / reset_processing_tasks_to_pending 统一回收。
+        """
+        wanted = [
+            str(s).strip() for s in (statuses or [])
+            if str(s).strip() and str(s).strip() != '处理中'
+        ]
+        if not wanted:
+            return 0
+
+        with _WRITE_LOCK:
+            try:
+                updated = Task.objects.filter(status__in=wanted).update(
+                    status='待处理', started_at=None, ended_at=None
+                )
+                self._invalidate_caches()
+                logging.info("批量重置为待处理: %s -> %s 条", wanted, updated)
+                return int(updated or 0)
+            except Exception as exc:
+                logging.error("批量重置任务失败: statuses=%s, error=%s", wanted, exc)
+                return 0
+
+    def reset_processing_tasks_to_pending(self, task_type: Optional[str] = None) -> int:
+        """把残留的「处理中」任务回收到「待处理」。
+
+        进程重启或队列异常退出后，数据库里可能留着没人认领的「处理中」；回收后
+        下一次启动队列能继续消费。
+        """
+        qs = Task.objects.filter(status='处理中')
+        if task_type:
+            qs = qs.filter(task_type=task_type)
+
+        with _WRITE_LOCK:
+            try:
+                updated = qs.update(status='待处理', started_at=None, ended_at=None)
+                if updated:
+                    self._invalidate_caches()
+                return int(updated or 0)
+            except Exception as exc:
+                logging.error("回收处理中任务失败: error=%s", exc)
+                return 0
+
+    def next_pending_task(self, task_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """原子认领下一个待处理任务，返回认领后的任务字典；没有可认领的返回 None。
+
+        认领 = 「挑一条」+「条件 UPDATE」。条件 UPDATE 保证并发下同一条任务不会
+        被两个 worker 同时拿到：另一个进程抢先改了状态时，本次 UPDATE 影响 0 行，
+        换下一条重试（最多 5 次），仍拿不到才返回 None。
+        """
+        with _WRITE_LOCK:
+            # 条件 UPDATE 落空说明这条刚被别的进程抢走，换下一条再试；重试几次仍
+            # 失败才返回 None（调用方据此结束本轮消费）。不重试的话，一次偶发
+            # 竞争就会让 worker 提前退出、队列显示「执行完成」但还剩待处理。
+            for _ in range(5):
+                qs = Task.objects.filter(status='待处理')
+                if task_type:
+                    qs = qs.filter(task_type=task_type)
+                candidate = qs.order_by('-priority', 'created_at', 'task_id').first()
+                if candidate is None:
+                    return None
+
+                now = timezone.now()
+                updated = Task.objects.filter(pk=candidate.pk, status='待处理').update(
+                    status='处理中', started_at=now, ended_at=None
+                )
+                if not updated:
+                    continue
+
+                # 就地更新内存里的字段，省一次 refresh_from_db
+                candidate.status = '处理中'
+                candidate.started_at = now
+                candidate.ended_at = None
+                self._invalidate_caches()
+                return self._serialize(candidate)
+            return None
+
+    def claim_task(self, task_id: str) -> bool:
+        """按 task_id 认领：仅当任务仍为「待处理」时置为「处理中」。"""
+        now = timezone.now()
+        with _WRITE_LOCK:
+            updated = Task.objects.filter(task_id=task_id, status='待处理').update(
+                status='处理中', started_at=now, ended_at=None
+            )
+            if updated:
+                self._invalidate_caches()
+                logging.debug("任务 %s 已成功认领", task_id)
+                return True
+
+        # 未更新成功：区分「已被别人认领」与「任务不存在/状态不对」，只影响日志
+        current = Task.objects.filter(task_id=task_id).values_list('status', flat=True).first()
+        if current == '处理中':
+            logging.debug("任务 %s 已被其他线程认领", task_id)
+        else:
+            logging.warning("任务 %s 认领失败，当前状态: %s", task_id, current or '不存在')
+        return False
+
+    def complete_task(self, task_id: str, success: bool) -> None:
+        """结束任务：成功/失败，同时写结束时间。"""
+        self.update_task_status(task_id, "成功" if success else "失败")
+
+    def create_task(self, task_type: str, task_desc: str = "", task_params: str = "{}",
+                    priority: int = 0, status: str = "待处理", task_id: Optional[str] = None,
+                    attempt: int = 0) -> str:
+        """便捷创建：自动生成 task_id 并插入，返回 task_id。"""
+        tid = task_id or uuid.uuid4().hex
+        self.insert_task(tid, task_type, task_desc, task_params, priority, status, attempt=attempt)
+        return tid
+
+    # ------------------------------------------------------------- 读取接口
+
+    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """按 task_id 查询单条任务，不存在返回 None。"""
+        task = Task.objects.filter(task_id=task_id).first()
+        return self._serialize(task) if task else None
+
+    def list_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None,
+                   task_params: Optional[str] = None, limit: int = 10000, offset: int = 0,
+                   param_contains: Optional[str] = None,
+                   sort_order: Optional[List[Tuple[str, int]]] = None) -> List[Dict[str, Any]]:
+        """按条件分页列出任务；默认按优先级降序、开始时间降序。limit=0 表示不限量。"""
+        qs = self._filter(status, task_type, task_params, param_contains)
+        qs = qs.order_by(*self._order_by(sort_order))
+
+        safe_offset = max(0, int(offset or 0))
+        safe_limit = max(0, int(limit or 0))
+        # 一次算好上下界，避免依赖「先切 offset 再切 limit」的链式语义
+        if safe_limit:
+            qs = qs[safe_offset:safe_offset + safe_limit]
+        elif safe_offset:
+            qs = qs[safe_offset:]
+        return [self._serialize(task) for task in qs]
+
+    def count_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None,
+                    task_params: Optional[str] = None, param_contains: Optional[str] = None) -> int:
+        """返回任务数量，避免前端轮询时把所有任务都查出来再计数。"""
+        try:
+            return int(self._filter(status, task_type, task_params, param_contains).count())
+        except Exception as exc:
+            logging.error("统计任务数量失败: error=%s", exc)
+            return 0
+
     def list_task_types(self, ttl: float = SUMMARY_CACHE_TTL) -> List[str]:
-        """
-        返回全部任务类型，用于前端筛选项，不受任务列表分页限制。
-        带短 TTL 缓存（distinct 扫全集合）。
-        """
+        """返回全部任务类型，用于前端筛选项，不受任务列表分页限制（带短 TTL 缓存）。"""
         now = time.monotonic()
         cached = getattr(self, '_types_cache', None)
         if cached is not None and (now - getattr(self, '_types_cache_at', 0.0)) < ttl:
             return cached
 
-        if not hasattr(self, '_conn') or not self._conn:
-            self._initialize()
-
         try:
-            task_types = self._tasks_col.distinct('task_type', {'task_type': {'$nin': [None, '']}})
-            result = sorted(str(task_type) for task_type in task_types if str(task_type).strip())
+            types = (
+                Task.objects.exclude(task_type='')
+                .values_list('task_type', flat=True)
+                .distinct()
+                .order_by('task_type')
+            )
+            result = [str(t) for t in types if str(t).strip()]
             self._types_cache = result
             self._types_cache_at = now
             return result
-        except Exception as e:
-            logging.error(f"获取任务类型失败: {str(e)}")
+        except Exception as exc:
+            logging.error("获取任务类型失败: %s", exc)
             return []
 
     def get_summary(self, ttl: float = SUMMARY_CACHE_TTL) -> Dict[str, Any]:
-        """
-        按 task_type + status 聚合统计，返回总览数据。
-        返回: {"total": N, "types": {type_name: {total, 待处理, 处理中, ...}}, "status_total": {...}}
-        带短 TTL 缓存（$group 扫全集合）；写操作通过 _invalidate_caches 失效。
+        """按 task_type + status 聚合统计，返回总览数据（带短 TTL 缓存）。
+
+        返回: {"total": N, "types": {类型: {total, 待处理, 处理中, ...}},
+               "status_total": {状态: N}}
         """
         now = time.monotonic()
         cached = getattr(self, '_summary_cache', None)
         if cached is not None and (now - getattr(self, '_summary_cache_at', 0.0)) < ttl:
             return cached
 
-        if not hasattr(self, '_conn') or not self._conn:
-            self._initialize()
-        STATUSES = TASK_STATUSES
         try:
-            pipeline = [{"$group": {"_id": {"task_type": "$task_type", "status": "$status"}, "count": {"$sum": 1}}}]
-            results = list(self._tasks_col.aggregate(pipeline))
-            summary: Dict[str, Any] = {"total": 0, "types": {}, "status_total": {s: 0 for s in STATUSES}}
-            for r in results:
-                tt = r["_id"].get("task_type") or "未分类"
-                st = r["_id"].get("status") or "未知"
-                cnt = r["count"]
-                if tt not in summary["types"]:
-                    summary["types"][tt] = {"total": 0, **{s: 0 for s in STATUSES}}
-                summary["types"][tt]["total"] += cnt
-                if st in summary["types"][tt]:
-                    summary["types"][tt][st] = cnt
-                if st in summary["status_total"]:
-                    summary["status_total"][st] += cnt
-                summary["total"] += cnt
+            rows = (
+                Task.objects.values('task_type', 'status')
+                .annotate(count=Count('id'))
+                .order_by()
+            )
+            summary: Dict[str, Any] = {
+                "total": 0,
+                "types": {},
+                "status_total": {s: 0 for s in TASK_STATUSES},
+            }
+            for row in rows:
+                task_type = row['task_type'] or '未分类'
+                status = row['status'] or '未知'
+                count = int(row['count'] or 0)
+
+                if task_type not in summary["types"]:
+                    summary["types"][task_type] = {"total": 0, **{s: 0 for s in TASK_STATUSES}}
+                summary["types"][task_type]["total"] += count
+                if status in summary["types"][task_type]:
+                    summary["types"][task_type][status] = count
+                if status in summary["status_total"]:
+                    summary["status_total"][status] += count
+                summary["total"] += count
+
             self._summary_cache = summary
             self._summary_cache_at = now
             return summary
-        except Exception as e:
-            logging.error(f"获取任务总览失败: {str(e)}")
+        except Exception as exc:
+            logging.error("获取任务总览失败: %s", exc)
             return {"total": 0, "types": {}, "status_total": {}}
-
-    # 便捷创建/更新/删除
-    def create_task(self, task_type: str, task_desc: str = "", task_params: str = "{}", priority: int = 0, status: str = "待处理", task_id: Optional[str] = None) -> str:
-        """便捷创建：自动生成 task_id 并插入，返回 task_id。"""
-        import uuid
-        tid = uuid.uuid4().hex
-        self.insert_task(tid, task_type, task_desc, task_params, priority, status)
-        return tid
-
-    def update_task(self, task_id: str, task_desc: Optional[str] = None, task_params: Optional[str] = None, priority: Optional[int] = None, status: Optional[str] = None) -> None:
-        """
-        线程安全的任务更新方法
-        """
-        if not any([task_desc is not None, task_params is not None, priority is not None, status is not None]):
-            return
-            
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接不存在或已关闭，重新初始化
-                self._initialize()
-                
-        with self._get_task_lock(task_id):
-            # 准备更新字段
-            update_fields = {
-                '$set': {}
-            }
-            
-            if task_desc is not None:
-                update_fields['$set']['task_desc'] = task_desc
-            if task_params is not None:
-                update_fields['$set']['task_params'] = task_params
-            if priority is not None:
-                update_fields['$set']['priority'] = int(priority)
-            if status is not None:
-                update_fields['$set']['status'] = status
-            
-            if not update_fields['$set']:
-                return
-            
-            # 执行更新操作
-            result = self._tasks_col.update_one(
-                {'task_id': task_id},
-                update_fields,
-                upsert=False
-            )
-            
-            # 检查是否有文档受到影响
-            if result.matched_count == 0:
-                logging.warning(f"未找到任务 {task_id} 或更新失败")
-            else:
-                logging.debug(f"任务 {task_id} 已更新")
-
-    def delete_task(self, task_id: str) -> None:
-        """
-        线程安全的任务删除方法
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接已关闭，重新初始化
-                self._initialize()
-                
-        with self._get_task_lock(task_id):
-            # 执行删除操作
-            result = self._tasks_col.delete_one({'task_id': task_id})
-            
-            # 检查是否有文档受到影响
-            if result.deleted_count == 0:
-                logging.warning(f"未找到任务 {task_id} 或删除失败")
-            else:
-                self._invalidate_caches()
-                logging.debug(f"任务 {task_id} 已删除")
-                
-            # 删除任务后清理对应的任务锁
-            if hasattr(self, '_task_locks_lock') and hasattr(self, '_task_locks'):
-                with self._task_locks_lock:
-                    if task_id in self._task_locks:
-                        del self._task_locks[task_id]
-
-    def delete_all_tasks(self) -> int:
-        """
-        删除所有任务，不受 list_tasks 默认 limit 限制。
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                self._initialize()
-
-            result = self._tasks_col.delete_many({})
-            deleted_count = int(getattr(result, 'deleted_count', 0) or 0)
-            self._invalidate_caches()
-
-            if hasattr(self, '_task_locks_lock') and hasattr(self, '_task_locks'):
-                with self._task_locks_lock:
-                    self._task_locks.clear()
-
-            logging.info(f"已删除所有任务，数量: {deleted_count}")
-            return deleted_count
-
-    def delete_tasks(self, status: Optional[str] = None, task_type: Optional[str] = None, param_contains: Optional[str] = None) -> int:
-        """
-        按筛选条件删除任务，返回删除数量。
-
-        至少需要一个筛选条件：无条件删除会清空整表，属于高危操作，必须显式走
-        delete_all_tasks；这里直接拒绝空条件，避免调用方误传导致误删。
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                self._initialize()
-
-            query = self._build_task_query(status=status, task_type=task_type, param_contains=param_contains)
-            if not query:
-                raise ValueError("delete_tasks 需要至少一个筛选条件；删除全部请使用 delete_all_tasks")
-
-            result = self._tasks_col.delete_many(query)
-            deleted_count = int(getattr(result, 'deleted_count', 0) or 0)
-            self._invalidate_caches()
-            logging.info(f"按条件删除任务 {query}，数量: {deleted_count}")
-            return deleted_count
-
-    # 选择与认领/完成
-    def next_pending_task(self, task_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """
-        原子认领下一个待处理任务，并把状态置为“处理中”。
-
-        多线程队列消费时，查询和认领必须在一次数据库操作里完成，否则多个
-        worker 可能先后读到同一条“待处理”任务，再重复执行。
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接不存在或已关闭，重新初始化
-                self._initialize()
-                
-            # 构建查询条件
-            query = {'status': '待处理'}
-            if task_type:
-                query['task_type'] = task_type
-            
-            # 构建排序条件
-            sort_order = [
-                ('priority', -1),  # 按优先级降序
-                ('created_at', 1),
-                ('task_id', 1)
-            ]
-
-            now = datetime.datetime.now()
-            task = self._tasks_col.find_one_and_update(
-                query,
-                {
-                    '$set': {
-                        'status': '处理中',
-                        'started_at': now
-                    },
-                    '$unset': {
-                        'ended_at': ''
-                    }
-                },
-                sort=sort_order,
-                projection={'_id': 0, 'task_id': 1, 'task_type': 1, 'task_desc': 1, 'task_params': 1, 'priority': 1, 'status': 1, 'created_at': 1, 'started_at': 1, 'ended_at': 1}
-            )
-            return task if task else None
-
-    def _get_task_lock(self, task_id: str) -> threading.RLock:
-        """获取特定任务ID的锁，用于细粒度的任务级并发控制。
-
-        锁以弱引用保存在 _task_locks 中：只要调用方在 with 语句里持有强引用，
-        同一 task_id 的并发调用就拿到同一把锁（互斥语义不变）；当没有任何调用方
-        再持有它时，锁被自动回收，不会随处理过的 task_id 数量无界增长。
-        """
-        # 确保锁字典和锁对象存在
-        if not hasattr(self, '_task_locks'):
-            self._task_locks = weakref.WeakValueDictionary()
-        if not hasattr(self, '_task_locks_lock'):
-            self._task_locks_lock = threading.RLock()
-
-        with self._task_locks_lock:
-            # 必须先取到强引用再返回：若中途无人持有，弱引用字典的条目会被回收
-            lock = self._task_locks.get(task_id)
-            if lock is None:
-                lock = threading.RLock()
-                self._task_locks[task_id] = lock
-            return lock
-    
-    def claim_task(self, task_id: str) -> bool:
-        """
-        线程安全的任务认领方法，使用任务级锁和数据库事务确保并发安全
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接已关闭，重新初始化
-                self._initialize()
-                
-        # 使用任务级别的锁，避免同一任务被多个线程同时认领
-        with self._get_task_lock(task_id):
-            try:
-                # 获取当前时间
-                now = datetime.datetime.now()
-                
-                # 乐观锁式认领：仅当当前为待处理时更新为处理中，并记录开始时间
-                result = self._tasks_col.update_one(
-                    {
-                        'task_id': task_id,
-                        'status': '待处理'  # 乐观锁条件
-                    },
-                    {
-                        '$set': {
-                            'status': '处理中',
-                            'started_at': now
-                        }
-                    }
-                )
-                
-                # 检查是否有文档受到影响
-                if result.modified_count > 0:
-                    logging.debug(f"任务 {task_id} 已成功认领")
-                    return True
-                
-                # 再次检查任务状态以确保结果准确性；若已是“处理中”，说明被别的
-                # worker 抢先认领，当前调用方不能继续执行这条任务。
-                t = self.get_task(task_id)
-                if t and t.get("status") == "处理中":
-                    logging.debug(f"任务 {task_id} 已被其他线程认领")
-                    return False
-                
-                logging.warning(f"任务 {task_id} 认领失败，可能已被其他线程处理")
-                return False
-                
-            except Exception as e:
-                logging.error(f"认领任务 {task_id} 失败: {str(e)}")
-                return False
-
-    def complete_task(self, task_id: str, success: bool) -> None:
-        """
-        线程安全的任务完成方法
-        """
-        with self._lock:
-            if not hasattr(self, '_conn') or not self._conn:
-                # 连接已关闭，重新初始化
-                self._initialize()
-                
-        with self._get_task_lock(task_id):
-            # 完成时同时写入结束时间
-            self.update_task_status(task_id, "成功" if success else "失败")
-            # 任务锁由 _task_locks 的弱引用自动回收，无需在此手动清理。

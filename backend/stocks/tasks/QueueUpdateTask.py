@@ -1,4 +1,4 @@
-"""任务队列消费端：多线程消费 MongoDB 里「待处理」的任务。
+"""任务队列消费端：多线程消费 SQLite ``tasks`` 表里「待处理」的任务。
 
 _start_queue_update_thread 启动线程池，_worker_thread 原子认领并执行任务；
 _queue_ctrl 保存内存态进度，get_queue_performance 据此估算速度与 ETA。队列只
@@ -13,6 +13,7 @@ import time
 import logging
 import os
 import random
+import uuid
 from collections import deque
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
@@ -83,6 +84,7 @@ _queue_ctrl = {
         'updated_count': 0,
         'success_count': 0,
         'failed_count': 0,
+        'retry_count': 0,
         'failure_rate': 0.0,
         'total_codes': 0,
         'initial_pending_count': 0,
@@ -99,8 +101,53 @@ _queue_ctrl = {
     'started_monotonic': None,
     # 最近完成时间点（单调时钟），配合滑动窗口估算速度
     'completion_times': deque(maxlen=5000),
+    # 本次运行里至少成功过一个的任务类型；队列跑空后据此执行收尾（如 CSV 装载）
+    'completed_types': set(),
+    # 各任务类型的连续失败计数（成功即清零）；达到 CONSECUTIVE_FAILURE_LIMIT 触发熔断
+    'consecutive_failures': {},
     'thread_lock': threading.Lock()  # 用于线程安全操作
 }
+
+
+def _record_task_outcome(task_type: str, ok: bool) -> bool:
+    """记录一次任务成败，返回是否已达到熔断条件。
+
+    连续失败按任务类型分别计数：东财挂了不该连累新浪源的申万任务；
+    任何一次成功都清零该类型的计数——偶发失败交错在成功里是正常抖动，
+    只有「一口气全失败」才是持续性故障的信号。调用方须已持有 thread_lock。
+    """
+    limit = CONSECUTIVE_FAILURE_LIMIT
+    if limit <= 0:
+        return False
+    counters = _queue_ctrl.setdefault('consecutive_failures', {})
+    if ok:
+        counters.pop(task_type, None)
+        return False
+    count = counters.get(task_type, 0) + 1
+    counters[task_type] = count
+    return count >= limit
+
+
+def _stop_queue_on_shutdown():
+    """解释器退出时先让工作线程收工。
+
+    线程池的工作线程不是守护线程，``concurrent.futures`` 在解释器退出阶段会 join
+    它们（它自己也注册了 ``threading._register_atexit``）。工作线程只要还能认领到
+    任务就不会退出，于是 ``Ctrl-C`` 或 ``runserver`` 的自动重载会一直卡到队列跑空
+    ——2026-10-21 实测：保存一个 ``.py`` 后子进程卡在「旧进程还在下载、新代码迟迟
+    不生效」。``threading._shutdown`` 按注册的逆序执行回调，这里注册得比
+    ``concurrent.futures`` 晚（模块导入时它已经注册过了），所以会先跑，把
+    ``stop_event`` 立起来，工作线程下一轮就不再认领新任务。
+    """
+    try:
+        _queue_ctrl['stop_event'].set()
+    except Exception:  # pragma: no cover - 退出阶段不应再抛
+        pass
+
+
+if hasattr(threading, '_register_atexit'):  # Python 3.9+；低版本退化为原行为
+    threading._register_atexit(_stop_queue_on_shutdown)
+
 
 def get_queue_ctrl():
     """获取队列控制器（供外部使用）"""
@@ -157,6 +204,82 @@ def _refresh_failure_rate_locked():
     processed = (_queue_ctrl['state'].get('success_count') or 0) + (_queue_ctrl['state'].get('failed_count') or 0)
     failed = _queue_ctrl['state'].get('failed_count') or 0
     _queue_ctrl['state']['failure_rate'] = round(failed / processed, 4) if processed else 0.0
+
+
+# 单条任务最多执行次数（首次 + 1 次重试）。下载类失败大多是网络抖动/限流，
+# 重试一次能救回相当一部分；不设上限则遇到持续性故障（接口改版、代码 bug）
+# 会把队列变成死循环，几千条任务反复跑。
+MAX_TASK_ATTEMPTS = 2
+
+# 连续失败熔断：同一任务类型连续失败这么多条且成功 0 条时，判定数据源或环境
+# 出了持续性故障（断网、被限流、接口改版），自动停下队列并把剩余任务留在
+# 待处理，等人工确认或下个调度周期再试。没有熔断时，2026-10-24 凌晨东财接口
+# 整体不可达，4600+ 条 ETF 任务在 20 分钟内全部跑成失败、又各自重试一遍。
+# 设 0 或负数关闭熔断。
+CONSECUTIVE_FAILURE_LIMIT = _get_int_setting("QUEUE_CONSECUTIVE_FAILURE_LIMIT", 30)
+
+
+def _should_retry(item) -> bool:
+    """是否还能再重试一次。attempt 是已重试次数，首次执行为 0。"""
+    try:
+        attempt = int(item.get('attempt') or 0)
+    except (TypeError, ValueError):
+        attempt = 0
+    return attempt + 1 < MAX_TASK_ATTEMPTS
+
+
+def enqueue_retry(orm, item):
+    """把失败任务按原参数重新入队，返回新 task_id；不该重试时返回 None。
+
+    原任务保留「失败」记录，新任务是一条干净记录（attempt+1），这样：
+    - 失败次数统计不会被重试抹掉；
+    - 任务列表里能看出「这条是第几次尝试」；
+    - 重试任务同样进 active_codes 去重，避免期间又被生成一遍。
+    """
+    if not _should_retry(item):
+        return None
+
+    attempt = int(item.get('attempt') or 0) + 1
+    new_id = uuid.uuid4().hex
+    desc = (item.get('task_desc') or '') + f'（第 {attempt} 次重试）'
+    # 优先级递减，排到队尾：重试任务等当前批次跑完再试，天然形成退避
+    priority = int(item.get('priority') or 0) - 1
+    orm.insert_task(
+        new_id,
+        item.get('task_type') or '',
+        desc,
+        item.get('task_params') or '{}',
+        priority,
+        '待处理',
+        attempt=attempt,
+    )
+    return new_id
+
+
+def _run_finalizers():
+    """队列跑空后，为本次跑过的任务类型各执行一次收尾。
+
+    复权因子、财务数据、指数成份都是「逐只抓取写 CSV」，装载却是整目录的批量
+    操作；放在单个任务里会重复执行 N 次，只能等队列空了统一做。只对本次至少成功
+    过一个任务的类型调用——全部失败时装载没有新数据可导，白跑一趟。
+    """
+    from stocks.tasks import TASK_CLASSES
+
+    with _queue_ctrl['thread_lock']:
+        task_types = sorted(_queue_ctrl.get('completed_types') or [])
+        _queue_ctrl['completed_types'] = set()
+
+    for task_type in task_types:
+        task_cls = TASK_CLASSES.get(task_type)
+        if task_cls is None or getattr(task_cls, 'finalize', None) is None:
+            continue
+        try:
+            message = task_cls.finalize()
+        except Exception:
+            logger.exception("[队列收尾] type=%s 执行失败", task_type)
+            continue
+        if message:
+            logger.info("[队列收尾] type=%s %s", task_type, message)
 
 
 def _shutdown_executor(executor):
@@ -233,7 +356,7 @@ def _worker_thread():
     """多线程任务处理函数"""
     import logging
     logger = logging.getLogger(__name__)
-    from stocks.tasks import DTBInstTradingTrackerTask, DownloadDailyTask, IncrementalUpdateTask, IndexDownloadTask, IndexUpdateTask, QtasksOrm
+    from stocks.tasks import TASK_CLASSES, QtasksOrm
     
     # 每个线程独立获取连接
     conn = None
@@ -249,6 +372,8 @@ def _worker_thread():
         orm = QtasksOrm.get_instance()
         
         while not _queue_ctrl['stop_event'].is_set():
+            # 解释器退出（Ctrl-C、runserver 自动重载）时由 _stop_queue_on_shutdown
+            # 立起 stop_event，这里下一轮就会跳出，进程才退得干净。
             # 检查是否暂停
             while _queue_ctrl['state']['paused']:
                 if _queue_ctrl['stop_event'].is_set():
@@ -300,19 +425,10 @@ def _worker_thread():
                         _queue_ctrl['state']['current_codes'].append(current_task_code)
                     _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
 
-                # 根据类型构造任务
-                task = None
-                if taskType == DownloadDailyTask.taskID():
-                    task = DownloadDailyTask()
-                elif taskType == DTBInstTradingTrackerTask.taskID():
-                    task = DTBInstTradingTrackerTask()
-                elif taskType == IncrementalUpdateTask.taskID():
-                    task = IncrementalUpdateTask()
-                elif taskType == IndexDownloadTask.taskID():
-                    task = IndexDownloadTask()
-                elif taskType == IndexUpdateTask.taskID():
-                    task = IndexUpdateTask()
-                else:
+                # 根据类型构造任务：task_type -> 类的映射集中在 stocks.tasks.TASK_CLASSES
+                task_cls = TASK_CLASSES.get(taskType)
+                task = task_cls() if task_cls is not None else None
+                if task is None:
                     # 更新任务状态为失败
                     orm.update_task_status(tid, "失败")
                     status_finalized = True
@@ -383,17 +499,68 @@ def _worker_thread():
                     current_task_started_wall = None
 
                 # 更新状态统计
+                circuit_broken = False
                 with _queue_ctrl['thread_lock']:
                     _queue_ctrl['state']['updated_count'] += 1
                     _queue_ctrl['completion_times'].append(time.monotonic())
                     if ok:
                         _queue_ctrl['state']['success_count'] += 1
+                        # 记下成功过的类型，队列跑空后据此执行收尾（CSV 装载）。
+                        # setdefault：测试会整体替换 _queue_ctrl，别假设键一定在。
+                        _queue_ctrl.setdefault('completed_types', set()).add(taskType)
                     else:
                         _queue_ctrl['state']['failed_count'] += 1
                     _refresh_failure_rate_locked()
+                    # 连续失败熔断：同一类型一口气失败太多条且零成功，说明数据源
+                    # 或环境出了持续性故障；早停能把剩余任务保在待处理，不白跑。
+                    circuit_broken = _record_task_outcome(taskType, ok)
                     if current_task_code in _queue_ctrl['state']['current_codes']:
                         _queue_ctrl['state']['current_codes'].remove(current_task_code)
                     _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
+
+                # 失败自动重试：原任务保留失败记录，新任务按原参数重新入队。
+                # 队列正在结束时不重试，否则「结束」后又会冒出新任务。
+                if not ok and not _queue_ctrl['stop_event'].is_set():
+                    try:
+                        retry_id = enqueue_retry(orm, item)
+                        if retry_id:
+                            attempt = int(item.get('attempt') or 0) + 1
+                            logger.warning(
+                                "[队列重试] thread=%s task_id=%s type=%s code=%s 失败，"
+                                "已重新入队 %s（第 %s 次）",
+                                thread_id, tid, taskType, current_task_code, retry_id, attempt)
+                            with _queue_ctrl['thread_lock']:
+                                _queue_ctrl['state']['retry_count'] = \
+                                    (_queue_ctrl['state'].get('retry_count') or 0) + 1
+                    except Exception as e:
+                        logger.error("[队列重试] task_id=%s 重新入队失败: %s", tid, str(e))
+
+                # 熔断在重试入队之后触发：当前失败任务照常留下失败记录与重试机会，
+                # 但队列整体停下来，待处理任务保持原状等人工或下个调度周期。
+                if circuit_broken:
+                    logger.error(
+                        "[队列熔断] type=%s 连续失败 %d 条且零成功，疑似数据源持续故障，"
+                        "自动停止队列；剩余任务保留在待处理", taskType, CONSECUTIVE_FAILURE_LIMIT)
+                    try:
+                        from stocks.notifications import send_alert
+                        send_alert(
+                            '队列熔断',
+                            f'任务类型 {taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
+                            f'队列已自动停止，剩余任务保留待处理，请检查数据源后重新启动',
+                            level='error',
+                        )
+                    except Exception:
+                        logger.warning("[队列熔断] 发送告警失败（不影响熔断动作）")
+                    request_queue_stop()
+                    # 停止原因写进 state，最后退出的线程汇总状态时沿用这条文案
+                    #（否则会被「队列已停止，剩余 N 个待处理」覆盖，看不出是熔断）。
+                    with _queue_ctrl['thread_lock']:
+                        _queue_ctrl['state']['circuit_break_message'] = (
+                            f'已熔断停止：{taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
+                            f'疑似数据源故障；剩余任务保留待处理，检查数据源后可重新启动'
+                        )
+                        _queue_ctrl['state']['message'] = _queue_ctrl['state']['circuit_break_message']
+                    break
 
                 # 短暂休眠，避免CPU占用过高
                 time.sleep(0.01)
@@ -415,6 +582,14 @@ def _worker_thread():
                 put_conn(conn)
             except Exception as e:
                 logger.error("[队列任务] thread=%s 归还连接到连接池失败: %s", thread_id, str(e))
+
+        # Django 的 SQLite 连接是线程私有的，后台线程不走请求周期，没人替它关闭。
+        # 线程退出时主动关掉，否则每起一次队列就漏一个连接（WAL 下还会留着读句柄）。
+        try:
+            from django.db import connection as django_connection
+            django_connection.close()
+        except Exception as e:
+            logger.warning("[队列任务] thread=%s 关闭 SQLite 连接失败: %s", thread_id, str(e))
         
         # 移除当前代码
         if current_task_code:
@@ -424,6 +599,7 @@ def _worker_thread():
                 _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
                     
         # 更新活动线程数
+        should_finalize = False
         with _queue_ctrl['thread_lock']:
             _queue_ctrl['active_threads'] = max(0, _queue_ctrl['active_threads'] - 1)
             # 如果所有线程都完成，更新控制器状态
@@ -442,15 +618,21 @@ def _worker_thread():
                     logger.warning("[队列结束] 获取待处理任务数失败: %s", e)
 
                 stopped_with_pending = _queue_ctrl['state']['stopped'] and pending_count > 0
-                _queue_ctrl['state']['message'] = (
-                    f'队列已停止，剩余 {pending_count} 个待处理，点击启动可继续'
-                    if stopped_with_pending
-                    else '队列执行完成'
-                )
+                # 熔断时的文案由触发线程写进 consecutive_failures 之后（见下），
+                # 这里不覆盖：其他停止路径维持原有文案。
+                if not _queue_ctrl['state'].get('circuit_break_message'):
+                    _queue_ctrl['state']['message'] = (
+                        f'队列已停止，剩余 {pending_count} 个待处理，点击启动可继续'
+                        if stopped_with_pending
+                        else '队列执行完成'
+                    )
                 _queue_ctrl['thread_pool'] = None
                 started_at = _queue_ctrl['state'].get('started_at')
                 ended_at = _queue_ctrl['state'].get('ended_at')
                 elapsed = (ended_at - started_at).total_seconds() if started_at and ended_at else 0
+                # 只有正常跑空才收尾：中途停止时剩余任务还会继续写 CSV，
+                # 此刻装载只是白跑一趟，等恢复后再次跑空时统一做。
+                should_finalize = not stopped_with_pending
                 logger.info(
                     "%s total=%d processed=%d success=%d failed=%d pending=%d elapsed=%.2fs",
                     "[队列停止]" if stopped_with_pending else "[队列完成]",
@@ -461,6 +643,11 @@ def _worker_thread():
                     pending_count,
                     elapsed,
                 )
+
+        # 收尾必须在锁外执行：finalize 里可能启动装载、读写文件，耗时不确定；
+        # 而且 _queue_ctrl 的锁在测试替身里是普通 Lock（非重入），在锁内调用会死锁。
+        if should_finalize:
+            _run_finalizers()
 
 
 def _start_queue_update_thread():
@@ -518,6 +705,9 @@ def _start_queue_update_thread():
             }
             
         _queue_ctrl['stop_event'].clear()
+        _queue_ctrl['completed_types'] = set()
+        # 上次运行的熔断计数与文案不带到这次运行：重新启动意味着人工已确认环境恢复
+        _queue_ctrl['consecutive_failures'] = {}
         _queue_ctrl['state'].update({
             'running': True,
             'paused': False,
@@ -526,6 +716,7 @@ def _start_queue_update_thread():
             'updated_count': 0,
             'success_count': 0,
             'failed_count': 0,
+            'retry_count': 0,
             'failure_rate': 0.0,
             'total_codes': 0,
             'initial_pending_count': 0,
@@ -535,6 +726,7 @@ def _start_queue_update_thread():
             'started_at': timezone.now(),
             'ended_at': None,
             'message': '队列启动中',
+            'circuit_break_message': '',
         })
         _queue_ctrl['active_threads'] = 0
         _queue_ctrl['started_monotonic'] = time.monotonic()
@@ -554,6 +746,7 @@ def _start_queue_update_thread():
                     'updated_count': 0,
                     'success_count': 0,
                     'failed_count': 0,
+                    'retry_count': 0,
                     'failure_rate': 0.0,
                     'total_codes': 0,
                     'initial_pending_count': 0,

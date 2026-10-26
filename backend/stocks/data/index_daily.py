@@ -34,7 +34,7 @@ class IndexDailySummaryView(APIView):
             # 同一 (code, date) 允许多版本共存，需按 _version 取最新。概况要的是
             # 「每个指数最新日期那一行」，故用 tuple(date, _version) —— date 定最新
             # 日期、_version 作同键去重 tie-break（与明细视图口径一致；参见
-            # db_script/stock_data.sql 的 argMax(close, tuple(date, _version))）。
+            # db/sql/stock_data.sql 的 argMax(close, tuple(date, _version))）。
             rows = conn.execute(
                 """
                 SELECT
@@ -90,7 +90,7 @@ class IndexDailyDataView(APIView):
         try:
             conn = get_conn()
             # code 已校验为 6 位数字、日期已格式化为 YYYY-MM-DD；仍走 dict 参数化
-            # 而非 f-string 拼接，与 dragon_tiger.py 保持一致、杜绝注入面。
+            # 而非 f-string 拼接，杜绝注入面。
             rows = conn.execute(
                 """
                 SELECT

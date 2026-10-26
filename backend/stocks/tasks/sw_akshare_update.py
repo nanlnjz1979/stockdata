@@ -10,7 +10,7 @@
 - `data/sw_index_append/<code>.csv` —— 每个指数待装载的增量（装载成功后清空）。
 
 旧的「按层级/年区间」碎片文件（`sw_index_download/<level>/<起>_<止>.csv`）已废弃；
-旧表由浏览器插件导出、经 restore 导入，已归档为 `sw_index_legacy`（见 db_script/sw_index.sql）。
+旧表由浏览器插件导出、经 restore 导入，已归档为 `sw_index_legacy`（见 db/sql/sw_index.sql）。
 """
 
 import logging
@@ -26,6 +26,8 @@ import requests
 from django.conf import settings
 
 from db.db_pool import get_conn, put_conn
+
+from stocks.dates import to_date
 
 logger = logging.getLogger(__name__)
 
@@ -109,27 +111,23 @@ def _is_stopping() -> bool:
         return bool(_state['stopping'])
 
 
-def _to_date(value) -> Optional[date]:
-    """把 date/datetime/字符串统一成 date；无法解析返回 None。"""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).split()[0].split('T')[0]
-    try:
-        return datetime.strptime(text, '%Y-%m-%d').date()
-    except ValueError:
-        return None
+def _min_stored_date(conn) -> Optional[date]:
+    """所有指数里「最早一个的最新日期」，用于补齐单个指数的历史空洞。
 
-
-def _max_stored_date(conn) -> Optional[date]:
-    # ClickHouse max(DateTime) 在空表上返回 epoch 零值，而不是 NULL。
-    rows = conn.execute(f"SELECT maxOrNull(date) FROM {TABLE}")
+    以前取全表 max(date)：只要有一只指数更新到最新，其它指数缺失的历史区间
+    就永远不会再被抓（起点永远是 max+1）。改成按指数取各自的 max，再取最小，
+    这样落后的指数会把自己的缺口重新拉一遍；正常情况下各指数日期一致，
+    行为与原来相同。
+    """
+    # ClickHouse 聚合在空表上返回 epoch 零值，用 minOrNull 区分「没有数据」
+    rows = conn.execute(
+        f"SELECT minOrNull(last_date) FROM ("
+        f"SELECT IndustryCode, maxOrNull(date) AS last_date FROM {TABLE} "
+        f"GROUP BY IndustryCode)"
+    )
     if not rows or rows[0][0] is None:
         return None
-    return _to_date(rows[0][0])
+    return to_date(rows[0][0])
 
 
 def _row_tuple(record: dict) -> tuple:
@@ -140,7 +138,7 @@ def _row_tuple(record: dict) -> tuple:
         if caster is str:
             out.append(str(value) if value is not None else '')
         elif caster is None:
-            day = _to_date(value)
+            day = to_date(value)
             out.append(datetime(day.year, day.month, day.day) if day else datetime(1970, 1, 1))
         else:
             try:
@@ -405,13 +403,13 @@ def _run(start: date, end: date) -> None:
 
 
 def _resolve_range(start: Optional[date], end: Optional[date]) -> tuple:
-    """确定抓取区间：显式给定则用之；否则增量（表内 max(date)+1 ~ 今天）。"""
+    """确定抓取区间：显式给定则用之；否则增量（最落后指数的 max(date)+1 ~ 今天）。"""
     if end is None:
         end = date.today()
     if start is None:
         conn = get_conn()
         try:
-            last = _max_stored_date(conn)
+            last = _min_stored_date(conn)
         finally:
             put_conn(conn)
         start = (last + timedelta(days=1)) if last else DEFAULT_START
@@ -470,7 +468,11 @@ def _alert_failure(start, end, rows, failed) -> None:
 
 
 def sw_akshare_job() -> str:
-    """调度器任务入口：同步跑完一次增量更新，异常不外抛；失败或零写入会告警。"""
+    """调度器任务入口：同步跑完一次增量更新，异常不外抛。
+
+    返回 ``done:`` / ``noop:`` / ``skipped:`` / ``failed:`` 状态串；有层级或装载
+    失败时返回 ``failed:``（零写入但无失败仍算 done，仅告警）。
+    """
     with _lock:
         if _state['running']:
             return "skipped: 已有更新在进行中"
@@ -491,8 +493,14 @@ def sw_akshare_job() -> str:
         failed = _state.get('failed') or []
         if failed or rows == 0:
             _alert_failure(start, end, rows, failed)
-        suffix = f", failed={failed}" if failed else ""
-        return f"done: {start} ~ {end}, rows={rows}{suffix}"
+        # 有层级/装载失败时必须返回 failed：调度器按返回值判定成败（见
+        # scheduler_light._outcome_is_success），任务监控页也展示这个字符串。
+        # 若仍返回 done，一次「3 个层级成功、1 个层级失败」的运行会被记成成功。
+        # 零写入（非交易日）不算失败，只告警，避免每个周末都记一条假失败。
+        if failed:
+            return (f"failed: {start} ~ {end}, rows={rows}, "
+                    f"failed={','.join(failed)}")
+        return f"done: {start} ~ {end}, rows={rows}"
     except Exception as exc:
         logger.exception("[申万akshare] 定时任务异常")
         with _lock:

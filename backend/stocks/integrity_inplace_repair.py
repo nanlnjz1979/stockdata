@@ -20,6 +20,8 @@ import logging
 import re
 from typing import Dict, Iterable, List
 
+from stocks.utils import sql_in_list
+
 logger = logging.getLogger(__name__)
 
 _TABLE = 'stock_daily'
@@ -39,8 +41,8 @@ def _valid_codes(codes: Iterable[str]) -> List[str]:
 
 
 def _in_clause(codes: List[str]) -> str:
-    """构造安全的 IN 列表。代码已白名单校验，仅含数字与点，无注入面。"""
-    return ",".join(f"'{c}'" for c in codes)
+    """构造安全的 IN 列表（校验规则见 stocks/utils/sql.py）。"""
+    return sql_in_list(codes)
 
 
 def plan_drop_bad_price(conn, codes: Iterable[str]) -> Dict[str, int]:

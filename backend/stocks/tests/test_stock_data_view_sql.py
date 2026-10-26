@@ -4,7 +4,8 @@ import unittest
 
 VIEW_SQL = (
     Path(__file__).resolve().parents[2]
-    / "db_script"
+    / "db"
+    / "sql"
     / "stock_data.sql"
 ).read_text(encoding="utf-8")
 

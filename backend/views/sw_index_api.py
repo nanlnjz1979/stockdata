@@ -33,13 +33,14 @@ def _parse_date(value):
 class SWIndexUpdateStartView(APIView):
     """POST /api/stocks/sw/index/update —— 启动一次申万指数更新。
 
-    请求体可选 ``start``/``end``（YYYY-MM-DD）；缺省则由采集侧做增量。
+    请求体或查询串可选 ``start``/``end``（YYYY-MM-DD）；缺省则由采集侧做增量。
+    查询串也支持是为了让前端用「无请求体」的简单请求提交（避免 CORS 预检）。
     """
 
     def post(self, request):
         data = request.data or {}
-        start = _parse_date(data.get("start"))
-        end = _parse_date(data.get("end"))
+        start = _parse_date(data.get("start") or request.query_params.get("start"))
+        end = _parse_date(data.get("end") or request.query_params.get("end"))
         result = sw_akshare_update.start_update(start, end)
         return Response({"success": bool(result.get("started")), **result})
 

@@ -204,6 +204,7 @@ class UpdateStatusView(APIView):
         from db.db_pool import get_conn, put_conn, get_pool_stats
         from global_config.stock_info import StockInfo
         from stocks.tasks import QtasksOrm
+        from views.restore_backup import latest_load_job, pending_load_summary
 
         qdb_ok = False
         qdb_error = None
@@ -271,6 +272,8 @@ class UpdateStatusView(APIView):
             'stock_basic_count': stock_basic_count,
             'controller': ctrl,
             'queue_controller': queue_ctrl,
+            'load_pipeline': latest_load_job(),
+            'load_pending': pending_load_summary(),
             'questdb': {
                 'connected': qdb_ok,
                 'error': qdb_error,

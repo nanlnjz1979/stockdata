@@ -98,26 +98,47 @@ def _projected_days():
 
 
 def _latest_open_day(calendar: Optional[Dict], projected=None) -> Optional[date]:
-    """取已发布日历里最近的一个开市日；日历缺失或无开市日返回 None。
+    """取「数据本应更新到」的最近交易日；日历缺失或无开市日返回 None。
 
     projected 为工作日投影区日期集合：这些日期不可判定，应从「最近开市日」中
     排除，避免把投影出来的未来日期当成真实交易日（与 latest_trading_day 口径一致）。
+
+    还必须按「现在」截断：日历里带着到年底的未来开市日，直接取 max 会把
+    2026-12-31 当成最新交易日，于是所有股票都被判成落后几十天（实测近 2 万条
+    误报）。这里复用 resolve_reference_date，16:30 前自动回退到上一交易日。
     """
     if not calendar:
         return None
     projected = projected or ()
-    open_days = [
+    open_days = sorted(
         day for day, is_open in calendar.items() if is_open and day not in projected
-    ]
-    return max(open_days) if open_days else None
+    )
+    if not open_days:
+        return None
+    from stocks.trading_calendar import resolve_reference_date
+
+    return resolve_reference_date(datetime.now(), open_days, True)
 
 
 # 跨表一致性检查用到的表（固定常量，非用户输入，无注入风险）
 _DAILY_TABLE = 'stock_daily'
 _QFQ_VIEW = 'stock_daily_qfq_v'
 _HFQ_VIEW = 'stock_daily_hfq_v'
+_FACTOR_TABLE = 'fq_factor'
 _INDUSTRY_TABLE = 'sw_industry_stocks'
 _INDEX_TABLE = 'stock_index'
+# 2026-10-23：ETF / 指数日线不在逐只扫描范围内（代码池是 A 股个股），
+# 只能做数据集级的时效检查，否则这两张表停更了巡检也看不出来。
+_ETF_TABLE = 'etf_daily'
+_INDEX_DAILY_TABLE = 'index_daily'
+
+# 复权因子按周刷新（周六 19:00），落后超过这个天数就说明刷新没跑成
+FACTOR_STALE_DAYS = 10
+# ETF / 指数日线与股票日线同一天交易，落后超过这个天数即为异常。
+# 两边都按各自 max(date) 比较，长假不会误报。
+SERIES_STALE_DAYS = 3
+# 单只股票检查报错超过这个比例，整次巡检记为失败（少量瞬时错误不影响结论）
+ERROR_FAIL_RATIO = 0.1
 
 # 数据集级问题用保留代码，便于前端与导出时与个股 finding 区分
 DATASET_CODE = '__dataset__'
@@ -195,6 +216,41 @@ def _check_cross_table(conn, calendar: Optional[Dict],
                     })
     except Exception as exc:
         logger.warning("[巡检] 复权覆盖检查失败: %s", exc)
+
+    # 2b. 复权因子时效：fq_factor 是 qfq/hfq 视图的输入，停更后视图日期仍跟着
+    # 基表走，2 的检查看不出来，只能单独比因子表的最大日期。
+    try:
+        factor_last = _max_date(conn, _FACTOR_TABLE)
+        base_last = _max_date(conn, _DAILY_TABLE)
+        if factor_last and base_last:
+            lag = (base_last - factor_last).days
+            if lag > FACTOR_STALE_DAYS:
+                issues.append({
+                    'code': 'factor_stale',
+                    'message': f'复权因子最晚 {factor_last}，比行情基表 {base_last} 落后 {lag} 天，'
+                               f'qfq/hfq 视图会拿旧因子换算',
+                })
+    except Exception as exc:
+        logger.warning("[巡检] 复权因子时效检查失败: %s", exc)
+
+    # 2c. ETF / 指数日线时效：这两张表不在逐只扫描范围内，只能比最大日期
+    try:
+        base_last = _max_date(conn, _DAILY_TABLE)
+    except Exception as exc:
+        logger.warning("[巡检] 读取行情基表日期失败: %s", exc)
+        base_last = None
+    if base_last:
+        for table, label in ((_ETF_TABLE, 'ETF 日线'), (_INDEX_DAILY_TABLE, '指数日线')):
+            try:
+                last = _max_date(conn, table)
+                if last and (base_last - last).days > SERIES_STALE_DAYS:
+                    issues.append({
+                        'code': f'{table}_stale',
+                        'message': f'{label}最晚 {last}，比股票日线 {base_last} 落后 '
+                                   f'{(base_last - last).days} 天，对应更新任务可能没跑成',
+                    })
+            except Exception as exc:
+                logger.warning("[巡检] %s 时效检查失败: %s", label, exc)
 
     # 3. 行业归属：sw_industry_stocks 的代码应都能在 stock_daily 找到
     try:
@@ -403,6 +459,25 @@ def _persist_findings(run_id: int, findings: List[dict]) -> None:
     ])
 
 
+def final_status(stopped, completed, total, checked, errors):
+    """根据执行结果判定巡检状态。
+
+    空跑（total/checked 为 0）与大面积检查失败都不能记成功——曾经出现过
+    checked=0 却 success、errors=4866 却 success 的记录。
+    """
+    from stocks.models import IntegrityRun
+
+    if stopped:
+        return IntegrityRun.STATUS_STOPPED
+    if not completed:
+        return IntegrityRun.STATUS_FAILED
+    if total == 0 or checked == 0:
+        return IntegrityRun.STATUS_FAILED
+    if errors and errors > checked * ERROR_FAIL_RATIO:
+        return IntegrityRun.STATUS_FAILED
+    return IntegrityRun.STATUS_SUCCESS
+
+
 def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
     """执行一次巡检。在独立线程中运行。"""
     from stocks.models import IntegrityRun
@@ -502,13 +577,24 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             except Exception as exc:
                 logger.error("[巡检] 批量落库失败（%d 条）: %s", len(batch), exc)
 
+    completed = False
+    interrupted = False
     try:
         max_workers = max(1, min(DEFAULT_SCAN_WORKERS, len(codes) or 1))
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             for code in codes:
                 if _ctrl['stop_event'].is_set():
+                    interrupted = True
                     break
-                executor.submit(worker, code)
+                try:
+                    executor.submit(worker, code)
+                except RuntimeError as exc:
+                    # 进程正在退出时 concurrent.futures 会拒绝新任务
+                    # （cannot schedule new futures after interpreter shutdown）。
+                    # 停止提交剩余检查；本次运行按失败收尾——未完成的巡检不能算成功。
+                    logger.warning("[巡检] 无法继续提交检查任务（进程关闭中）: %s", exc)
+                    interrupted = True
+                    break
                 # 主线程周期性落库，避免大量 finding 积压在内存
                 with findings_lock:
                     buffered = len(pending_findings)
@@ -516,11 +602,18 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
                     flush_pending()
         # 线程池退出后清空剩余
         flush_pending()
+        completed = not interrupted
     finally:
         stopped = _ctrl['stop_event'].is_set()
-        final_status = IntegrityRun.STATUS_STOPPED if stopped else IntegrityRun.STATUS_SUCCESS
         run.refresh_from_db()
-        run.status = final_status
+        final_status_value = final_status(
+            stopped=stopped,
+            completed=completed,
+            total=run.total or 0,
+            checked=counters['checked'],
+            errors=counters['errors'],
+        )
+        run.status = final_status_value
         run.finished = timezone.now()
         run.checked = counters['checked']
         run.passed = counters['passed']
@@ -548,7 +641,7 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         _ctrl['thread'] = None
         logger.info(
             "[巡检结束] run=%s status=%s checked=%d passed=%d warning=%d failed=%d errors=%d",
-            run_id, final_status, counters['checked'], counters['passed'],
+            run_id, final_status_value, counters['checked'], counters['passed'],
             counters['warning'], counters['failed'], counters['errors'],
         )
 

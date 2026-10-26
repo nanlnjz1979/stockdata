@@ -2,8 +2,7 @@
  * 市场数据页模块（按 IIFE 分段，各段独立初始化）。
  *
  * 分段：申万分类/指数更新(initSwData)、更新健康热力图(initHeatmap)、
- * 侧栏标签导航(initTabs)、任务监控(initTaskMonitor)、龙虎榜机构
- * 追踪(initLHBQuery)。
+ * 侧栏标签导航(initTabs)、任务监控(initTaskMonitor)。
  *
  * 对外暴露（供 analysis-dashboard.js 调用）：window.exportHeatmap、
  * window.refreshHealthBoard、window.showHealthIdle。
@@ -83,8 +82,12 @@
     startBtn.addEventListener('click', async () => {
       startBtn.disabled = true;
       try {
-        // 不带自定义头/请求体 → 浏览器按「简单请求」处理，不触发 CORS 预检
-        const res = await fetch(`${API_BASE}/api/stocks/sw/index/update`, { method: 'POST' });
+        // 起点放查询串：不带请求体 → 浏览器按「简单请求」处理，不触发 CORS 预检。
+        // 留空则沿用增量口径（各指数从自己已有的最新日期继续）。
+        let endpoint = `${API_BASE}/api/stocks/sw/index/update`;
+        const startDate = qs('#swIndexStartDate')?.value;
+        if (startDate) endpoint += `?start=${encodeURIComponent(startDate)}`;
+        const res = await fetch(endpoint, { method: 'POST' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         msgEl.textContent = data.message || '';
@@ -560,42 +563,43 @@
       textEl.className = 'tree-node-text';
       
       // 构建显示文本，包含行业名称和所有统计信息
-      let nodeText = node.name;
-      
+      // 名称/代码/估值都来自接口，拼进 innerHTML 前必须转义
+      let nodeText = escapeHtml(node.name);
+
       // 行业代码
-      nodeText += ` <span class="node-metric">${node.id}</span>`;
-      
+      nodeText += ` <span class="node-metric">${escapeHtml(node.id)}</span>`;
+
       // 计算下一级分类个数
       const subCategoryCount = node.children ? node.children.length : 0;
       if (subCategoryCount > 0) {
         nodeText += ` <span class="sub-category-count">(子分类:${subCategoryCount})</span>`;
       }
-      
+
       // 统计信息
       const stats = [];
-      
+
       // 显示成份个数
       if (node.data.component_count) {
-        stats.push(`成份: ${node.data.component_count}`);
+        stats.push(`成份: ${escapeHtml(node.data.component_count)}`);
       }
-      
+
       // 显示TTM市盈率
       const pe = node.data.ttm_pe;
       if (pe) {
         const peClass = parseFloat(pe) > 0 && parseFloat(pe) < 30 ? 'positive' : 'negative';
-        stats.push(`市盈率: <span class="node-metric ${peClass}">${pe}</span>`);
+        stats.push(`市盈率: <span class="node-metric ${peClass}">${escapeHtml(pe)}</span>`);
       }
-      
+
       // 显示市净率
       if (node.data.pb_ratio) {
-        stats.push(`市净率: ${node.data.pb_ratio}`);
+        stats.push(`市净率: ${escapeHtml(node.data.pb_ratio)}`);
       }
-      
+
       // 显示股息率
       const dividend = node.data.static_dividend_yield;
       if (dividend) {
         const dividendClass = parseFloat(dividend) > 2 ? 'positive' : '';
-        stats.push(`股息率: <span class="node-metric ${dividendClass}">${dividend}%</span>`);
+        stats.push(`股息率: <span class="node-metric ${dividendClass}">${escapeHtml(dividend)}%</span>`);
       }
       
       // 将统计信息添加到文本中
@@ -1061,72 +1065,6 @@
     }
   }
 
-  // 生成增量任务：先 dry-run 预览，确认后再真正入队
-  // 确认对话框用 core.js 的全局 window.showConfirmDialog
-  async function generateIncrementalTasks() {
-    const btn = document.getElementById('generateIncrementalTasks');
-    const oldText = btn?.textContent || '';
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '预览中...';
-    }
-    try {
-      const previewResp = await fetch(`${API_BASE}/api/stocks/update/incremental/generate?dry_run=1`, {
-        method: 'POST'
-      });
-      const preview = await previewResp.json().catch(() => ({}));
-      if (!previewResp.ok || preview.success === false) {
-        throw new Error(preview.message || `HTTP ${previewResp.status}`);
-      }
-
-      const willGenerate = preview.generated ?? 0;
-      if (willGenerate <= 0) {
-        toast(`没有需要生成的增量任务（跳过：无区间 ${preview.skipped_no_range ?? 0}，非交易日 ${preview.skipped_non_trading ?? 0}，重复 ${preview.skipped_duplicate ?? 0}）`);
-        return;
-      }
-
-      const bodyHtml = `
-        <p style="margin-top:0;">将为 <strong>${willGenerate}</strong> 只股票生成增量更新任务并入队。</p>
-        <ul style="margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9;">
-          <li>覆盖股票总数：${preview.total ?? '-'}</li>
-          <li>跳过·无新增区间：${preview.skipped_no_range ?? 0}</li>
-          <li>跳过·均为非交易日：${preview.skipped_non_trading ?? 0}</li>
-          <li>跳过·已存在相同任务：${preview.skipped_duplicate ?? 0}</li>
-          <li>当前待处理任务：${preview.pending_after ?? 0} 个</li>
-        </ul>
-        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只会入队，由更新队列实际执行下载。</p>
-      `;
-
-      window.showConfirmDialog({
-        title: '确认生成增量更新任务',
-        bodyHtml,
-        confirmText: `生成 ${willGenerate} 个任务`,
-        onConfirm: async () => {
-          const resp = await fetch(`${API_BASE}/api/stocks/update/incremental/generate`, {
-            method: 'POST'
-          });
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok || data.success === false) {
-            throw new Error(data.message || `HTTP ${resp.status}`);
-          }
-          toast(`${data.message || '增量任务生成完成'}，待处理 ${data.pending_after ?? '-'} 个`);
-          await refreshHeatmap();
-          if (typeof pollProgress === 'function') {
-            pollProgress();
-          }
-        }
-      });
-    } catch (error) {
-      console.error('生成增量更新任务失败:', error);
-      toast(`生成增量更新任务失败：${error.message || error}`);
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = oldText || '生成增量更新任务';
-      }
-    }
-  }
-
   // 加载动画
   function getLoadingSpinner() {
     let spinner = document.getElementById('loadingSpinner');
@@ -1184,11 +1122,6 @@
     const refreshBtn = document.getElementById('heatmapRefresh');
     if (refreshBtn) refreshBtn.addEventListener('click', refreshHeatmap);
 
-    const generateIncrementalBtn = document.getElementById('generateIncrementalTasks');
-    if (generateIncrementalBtn) {
-      generateIncrementalBtn.addEventListener('click', generateIncrementalTasks);
-    }
-
     const periodSelect = document.getElementById('heatmapPeriod');
     if (periodSelect) periodSelect.addEventListener('change', refreshHeatmap);
 
@@ -1243,14 +1176,17 @@
 // 标签导航与标题更新
 (function initTabs(){
   const tabs = qsa('.sidebar .tab');
-  const titleMap = { query: '龙虎榜', analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
+  const titleMap = { analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
     qs('#pageTitle').textContent = titleMap[target] || '模块';
+    // 通知各模块当前页签：轮询回调据此跳过不可见页面的请求
+    PageLifecycle.setSection(target);
   }
   tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.target)));
-  showTab('query');
+  // 默认停在「分析」——侧栏第一项
+  showTab('analysis');
 })();
 
 // 行情图初始化（ECharts，占位数据）
@@ -1309,6 +1245,8 @@
     
     // 设置新的定时器，并注册到MemoryManager
     const intervalId = setInterval(() => {
+      // 切走页签或窗口不可见时不打接口；回到本页签时 tab 点击会补一次加载
+      if (!PageLifecycle.isActive('task-monitor')) return;
       loadAllData();
     }, autoRefreshInterval);
     MemoryManager.registerInterval(AUTO_REFRESH_KEY, intervalId);
@@ -1338,11 +1276,8 @@
   window.addEventListener('unload', stopAutoRefresh);
 
   // 格式化时间
-  function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, c => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-    ));
-  }
+  // 注意：HTML 转义用 core.js 的全局 escapeHtml，本模块不再自带副本——
+  // 两套实现不同步时，一处修了另一处仍是 XSS 缺口。
 
   function formatDateTime(dateTime) {
     if (!dateTime) return '-';
@@ -1369,6 +1304,91 @@
     return `<span class="task-status ${cls}">${escapeHtml(label)}</span>`;
   }
 
+  // 开始/结束合并为「开始 → 结束（耗时）」，省一列宽度且免去心算。
+  // 运行中任务没有结束时间，显示「已运行 N」。
+  function formatDuration(started, stopped) {
+    if (!started) return '';
+    const start = new Date(started).getTime();
+    if (Number.isNaN(start)) return '';
+    if (!stopped) return '已运行';
+    const total = Math.max(0, Math.floor((new Date(stopped).getTime() - start) / 1000));
+    if (total < 60) return `${total}s`;
+    const minutes = Math.floor(total / 60);
+    const hours = Math.floor(minutes / 60);
+    if (hours) return `${hours} 时 ${minutes % 60} 分`;
+    return `${minutes} 分 ${total % 60}s`;
+  }
+
+  function formatTimeRange(started, stopped) {
+    const startText = formatDateTime(started);
+    if (!stopped) return started ? `${startText}（已运行）` : startText;
+    const dur = formatDuration(started, stopped);
+    // 结束时间只留时分秒（与开始同天时），前缀箭头表达先后
+    const stopShort = new Date(stopped);
+    const sameDay = started && stopShort.toDateString() === new Date(started).toDateString();
+    const stopText = sameDay
+      ? stopShort.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+      : formatDateTime(stopped);
+    return `${startText} → ${stopText}${dur ? `（${dur}）` : ''}`;
+  }
+
+  // 结果列摘要：任务 result 是任务自己的日志文本，长短格式不一。
+  // 常见前缀解析成可读摘要；解析不了的截断展示原文。返回 { summary, kind }，
+  // kind 用于结果徽标配色（ok/warn/fail/none）。
+  function summarizeResult(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return { summary: '-', kind: 'none' };
+    if (raw === 'True') return { summary: '完成', kind: 'ok' };
+    if (raw === 'False') return { summary: '无结果', kind: 'warn' };
+
+    let m = raw.match(/^done:\s*(\S+)\s*~\s*(\S+),\s*rows=(\d+)/);
+    if (m) return { summary: `完成 · 补 ${Number(m[3]).toLocaleString()} 行（${m[1]}~${m[2]}）`, kind: 'ok' };
+
+    m = raw.match(/^Success\.\s*checked=(\d+)\s*passed=(\d+)\s*warning=(\d+)\s*failed=(\d+)/);
+    if (m) {
+      const [, checked, passed, warning, failed] = m.map(Number);
+      const kind = failed > 0 ? 'fail' : (warning > 0 ? 'warn' : 'ok');
+      const parts = [`巡检 ${checked.toLocaleString()}`, `通过 ${passed.toLocaleString()}`];
+      if (warning) parts.push(`告警 ${warning.toLocaleString()}`);
+      if (failed) parts.push(`失败 ${failed.toLocaleString()}`);
+      return { summary: parts.join(' · '), kind };
+    }
+
+    m = raw.match(/^failed:\s*(.+)/);
+    if (m) return { summary: m[1].trim(), kind: 'fail' };
+
+    // 兜底：截断原文，避免长日志撑爆结果列
+    const clipped = raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
+    const kind = /^error|exception|失败|错误/i.test(raw) ? 'fail' : 'none';
+    return { summary: clipped, kind };
+  }
+
+  function resultBadge(kind) {
+    if (kind === 'none') return '';
+    const map = { ok: ['ok', '正常'], warn: ['queue', '有告警'], fail: ['fail', '异常'] };
+    const [cls, label] = map[kind];
+    return `<span class="task-status ${cls}">${label}</span>`;
+  }
+
+  // 任务名的技术名 → 友好名映射。匹配不到时原样展示（title 里始终保留原名）。
+  const TASK_NAME_MAP = {
+    CFG_STOCK_Update: '股票日线更新',
+    CFG_INDEX_Update: '指数日线更新',
+    CFG_ETF_Update: 'ETF 日线更新',
+    CFG_ADJUST_FACTOR_Update: '复权因子更新',
+    CFG_FINANCIAL_DATA_Update: '财务数据更新',
+    CFG_INDEX_COMPONENTS_Update: '指数成份更新',
+    SW_INDEX_SYNC: '申万指数同步',
+    SW_CLASSIFICATION_SYNC: '申万分类同步',
+    ETF_FACTOR_SYNC: 'ETF 复权因子同步',
+    INTEGRITY_SCAN: '数据完整性巡检',
+    INTEGRITY_PRUNE: '巡检历史清理',
+    DATASET_AUTO_PUBLISH: '数据集自动发布',
+  };
+  function friendlyTaskName(name) {
+    return TASK_NAME_MAP[name] || name;
+  }
+
   // 调度重复状态胶囊
   function repeatsBadge(text) {
     let cls = 'limited';
@@ -1377,12 +1397,65 @@
     return `<span class="task-status ${cls}">${escapeHtml(text || '未知')}</span>`;
   }
 
+  // 逾期时长：秒 -> 「1 天 3 小时」这类可读文本，用于「已错过」提示
+  function formatOverdue(seconds) {
+    const total = Math.max(0, Number(seconds) || 0);
+    if (total >= 86400) {
+      const days = Math.floor(total / 86400);
+      const hours = Math.floor((total % 86400) / 3600);
+      return hours ? `${days} 天 ${hours} 小时` : `${days} 天`;
+    }
+    if (total >= 3600) return `${Math.floor(total / 3600)} 小时`;
+    return `${Math.max(1, Math.floor(total / 60))} 分钟`;
+  }
+
+  // 渲染调度器健康横幅。
+  // 后端 scheduler.state 为 failed 表示轮询连续失败（典型是 SQLite 连接层坏了），
+  // 这时所有定时任务都停摆，必须在页面上直说，不能只靠用户发现数据没更新。
+  function renderSchedulerHealth(scheduler) {
+    const el = qs('#schedulerHealth');
+    if (!el) return;
+    if (!scheduler) {
+      el.hidden = true;
+      return;
+    }
+
+    let level = '';
+    let text = '';
+    const failures = Number(scheduler.consecutive_failures) || 0;
+    const since = scheduler.seconds_since_success;
+
+    if (!scheduler.thread_alive && !scheduler.holds_lock) {
+      level = 'error';
+      text = '调度器未在本进程运行（多进程部署时由持锁进程调度；若长期如此请检查后端进程）';
+    } else if (scheduler.state === 'failed') {
+      level = 'error';
+      text = `调度器已停摆：连续失败 ${failures} 次，最近错误 ${scheduler.last_error || '未知'}`
+        + (since != null ? `；距上次成功 ${formatOverdue(since)}` : '');
+    } else if (scheduler.state === 'degraded') {
+      level = 'warn';
+      text = `调度器轮询失败 ${failures} 次，正在退避重试：${scheduler.last_error || '未知'}`;
+    } else if (since != null && since > 1800) {
+      level = 'warn';
+      text = `调度器已 ${formatOverdue(since)} 未成功轮询，请确认后端是否在运行`;
+    }
+
+    if (!level) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.className = `health-banner ${level}`;
+    el.textContent = text;
+  }
+
   // 加载任务统计
   async function loadStatistics() {
     try {
       const response = await fetch(`${API_BASE}/api/tasks/monitor`);
       const data = await response.json();
-      
+
       if (data.success && data.statistics) {
         const stats = data.statistics;
         qs('#statTotal').textContent = stats.total || 0;
@@ -1392,36 +1465,72 @@
         qs('#statFailed').textContent = stats.failed || 0;
         qs('#statSchedules').textContent = stats.schedules || 0;
       }
+      renderSchedulerHealth(data.scheduler);
     } catch (error) {
       console.error('加载任务统计失败:', error);
     }
   }
 
-  // 加载最近任务
+  // 统计卡点击 → 过滤最近任务。再点同一张卡取消过滤。
+  const FILTER_LABELS = { queued: '排队中', started: '运行中', success: '成功', failed: '失败' };
+  function setRecentFilter(status) {
+    recentFilter = (recentFilter === status) ? null : status;
+    document.querySelectorAll('#taskMonitorStats .stat-filter').forEach((card) => {
+      card.classList.toggle('active', Boolean(recentFilter) && card.dataset.filter === recentFilter);
+    });
+    const hint = qs('#recentFilterHint');
+    if (hint) {
+      hint.hidden = !recentFilter;
+      hint.textContent = recentFilter ? `（只看${FILTER_LABELS[recentFilter] || recentFilter}，点击统计卡取消）` : '';
+    }
+    loadRecentTasks();
+  }
+  const statsGrid = qs('#taskMonitorStats');
+  if (statsGrid) {
+    statsGrid.addEventListener('click', (event) => {
+      const card = event.target.closest('.stat-filter');
+      if (card) setRecentFilter(card.dataset.filter || null);
+    });
+  }
+
+  // 最近任务当前的过滤状态：null=全部，'failed' 等取值与后端 status 参数一致
+  let recentFilter = null;
+
+  // 加载最近任务。statusFilter 非空时带 status 参数查后端（如点统计卡「失败」只看失败）。
   async function loadRecentTasks() {
     try {
-      const response = await fetch(`${API_BASE}/api/tasks/recent?limit=20`);
+      const params = new URLSearchParams();
+      params.set('limit', recentFilter ? 100 : 20);
+      if (recentFilter) params.set('status', recentFilter);
+      const response = await fetch(`${API_BASE}/api/tasks/recent?${params}`);
       const data = await response.json();
-      
+
       if (data.success && data.tasks) {
         recentTasksTable.innerHTML = '';
-        
+
         // 按开始时间降序排序
         const sortedTasks = [...data.tasks].sort((a, b) => {
           const timeA = a.started ? new Date(a.started).getTime() : 0;
           const timeB = b.started ? new Date(b.started).getTime() : 0;
           return timeB - timeA; // 降序排序
         });
-        
+
+        if (!sortedTasks.length && recentFilter) {
+          recentTasksTable.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);">没有${recentFilter === 'failed' ? '失败' : '符合条件'}的任务</td></tr>`;
+          return;
+        }
+
         sortedTasks.forEach(task => {
+          const failed = task.status === '失败';
+          const { summary, kind } = summarizeResult(task.result);
           const tr = document.createElement('tr');
+          if (failed) tr.className = 'task-row-failed';
           tr.innerHTML = `
-            <td class="ellip" title="${escapeHtml(task.name || '')}">${escapeHtml(task.name || '未命名任务')}</td>
+            <td class="ellip" title="${escapeHtml(task.name || '')}">${escapeHtml(friendlyTaskName(task.name))}</td>
             <td class="ellip" title="${escapeHtml(task.func || '')}">${escapeHtml(task.func || '-')}</td>
             <td class="nowrap">${statusBadge(task.status)}</td>
-            <td class="nowrap">${formatDateTime(task.started)}</td>
-            <td class="nowrap">${formatDateTime(task.stopped)}</td>
-            <td><div class="clamp" title="${escapeHtml(task.result || '')}">${escapeHtml(task.result || '-')}</div></td>
+            <td class="nowrap">${formatTimeRange(task.started, task.stopped)}</td>
+            <td><div class="clamp" title="${escapeHtml(task.result || '')}">${resultBadge(kind)}${escapeHtml(summary)}</div></td>
           `;
 
           recentTasksTable.appendChild(tr);
@@ -1444,17 +1553,31 @@
         
         data.schedules.forEach(schedule => {
           const tr = document.createElement('tr');
-          // 名称前的状态点：有错误日志标红，否则绿（不再把整名列染成绿/红）
-          const dot = schedule.err_log
-            ? `<span class="sched-dot err" title="${escapeHtml(schedule.err_log)}"></span>`
+          // 名称前的状态点：错过整轮标红并给出原因，其余绿（不再把整名列染成绿/红）
+          const overdueHint = schedule.overdue
+            ? (schedule.overdue_reason === 'last_run'
+                ? `上次执行距今超过一个调度周期，中间至少漏跑一轮（逾期 ${formatOverdue(schedule.overdue_seconds)}）`
+                : `预定时间已过期超过一个调度周期仍未被调度器执行（逾期 ${formatOverdue(schedule.overdue_seconds)}）`)
+            : '';
+          const dot = schedule.overdue
+            ? `<span class="sched-dot err" title="${escapeHtml(overdueHint)}"></span>`
             : '<span class="sched-dot ok"></span>';
+          const overdueBadge = schedule.overdue
+            ? `<span class="sched-overdue" title="${escapeHtml(overdueHint)}">已错过 ${escapeHtml(formatOverdue(schedule.overdue_seconds))}</span>`
+            : '';
+
+          // 停用/禁用的任务不会再跑，next_run 显示「—」避免误读成「等待执行」。
+          // 后端未单独返回 enabled，以 repeats_status 文案为准（已停用/已禁用均含在内）。
+          const inactive = schedule.repeats_status === '已停用' || schedule.repeats_status === '已禁用';
+          const nextRunText = inactive ? '—' : formatDateTime(schedule.next_run);
 
           tr.innerHTML = `
             <td><span class="sched-name">${dot}${escapeHtml(schedule.name)}</span></td>
             <td class="nowrap">${escapeHtml(schedule.schedule_type || '-')}</td>
             <td class="ellip" title="${escapeHtml(schedule.func || '')}">${escapeHtml(schedule.func || '-')}</td>
-            <td class="nowrap">${formatDateTime(schedule.next_run)}</td>
-            <td class="nowrap">${repeatsBadge(schedule.repeats_status)}</td>
+            <td class="nowrap">${formatDateTime(schedule.last_run)}</td>
+            <td class="nowrap${inactive ? ' muted' : ''}">${nextRunText}</td>
+            <td class="nowrap">${repeatsBadge(schedule.repeats_status)}${overdueBadge}</td>
           `;
 
           schedulesTable.appendChild(tr);
@@ -1496,254 +1619,4 @@
     startAutoRefresh();
   }
 
-})();
-
-// 龙虎榜机构追踪
-(function initLHBQuery() {
-  console.log('初始化龙虎榜机构追踪功能');
-  const btn = qs('#lhbBtn');
-  const dateEl = qs('#lhbDate');
-  const queryTypeEl = qs('#lhbQueryType');
-  const tbody = qs('#lhbTable');
-  const loadingEl = qs('#lhbLoading');
-  const noDataEl = qs('#lhbNoData');
-  
-  // 排序相关变量
-  let currentData = []; // 存储原始数据
-  let sortColumn = null; // 当前排序列索引
-  let sortDirection = 0; // 0: 不排序, 1: 升序, -1: 降序
-  
-  // 可排序的列索引（直接对应数组索引位置）
-  const sortableColumns = {
-    2: 2, // 买入金额（数组索引2）
-    3: 3, // 买入次数（数组索引3）
-    4: 4, // 卖出金额（数组索引4）
-    5: 5, // 卖出次数（数组索引5）
-    6: 6   // 净额（数组索引6）
-  };
-  
-  console.log('龙虎榜DOM元素状态:', { btn, dateEl, queryTypeEl, tbody, loadingEl, noDataEl });
-  
-  if (!btn || !dateEl || !queryTypeEl || !tbody || !loadingEl || !noDataEl) {
-    console.warn('龙虎榜相关DOM元素未找到');
-    return;
-  }
-  
-  // 设置默认日期为当天（按本地时区拼 YYYY-MM-DD；toISOString 走 UTC，
-  // 东八区凌晨会算成前一天）
-  const today = new Date();
-  const pad2 = (n) => String(n).padStart(2, '0');
-  const formattedToday = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
-  dateEl.value = formattedToday;
-  
-  // 更新表头样式，添加排序图标
-    function updateTableHeader() {
-      const thead = tbody.parentNode.querySelector('thead tr');
-      if (thead) {
-        // 重置所有表头样式
-        Array.from(thead.querySelectorAll('th')).forEach((th, index) => {
-          // 清除之前的排序图标和样式
-          th.innerHTML = th.textContent.replace(/\s*↑|↓$/g, '').trim();
-          th.style.cursor = sortableColumns[index] ? 'pointer' : 'default';
-          // 重置颜色为默认值
-          th.style.color = '';
-          
-          // 添加排序图标和样式
-          if (sortableColumns[index] && sortColumn === index) {
-            if (sortDirection === 1) {
-              th.innerHTML += ' ↑';
-              th.style.color = '#f56c6c';
-            } else if (sortDirection === -1) {
-              th.innerHTML += ' ↓';
-              th.style.color = '#67c23a';
-            }
-            // 不排序状态不设置颜色
-          }
-        });
-      }
-    }
-  
-  // 排序函数
-  function sortData() {
-    if (!sortColumn || sortDirection === 0) {
-      return currentData.slice();
-    }
-    
-    const index = sortableColumns[sortColumn];
-    if (index === undefined) return currentData.slice();
-    
-    return currentData.slice().sort((a, b) => {
-      const valA = parseFloat(a[index] || 0);
-      const valB = parseFloat(b[index] || 0);
-      
-      if (sortDirection === 1) {
-        return valA - valB;
-      } else {
-        return valB - valA;
-      }
-    });
-  }
-  
-  // 渲染表格数据
-  function renderTable(data) {
-    tbody.innerHTML = '';
-    
-    // 限制显示最多200条记录
-    data.slice(0, 200).forEach(function(row) {
-      // 解析数据，从数组索引获取数据
-      // 数组索引对应关系：0-code, 1-name, 2-buy_amount, 3-buy_times, 4-sell_amount, 5-sell_times, 6-net_amount, 7-query_type
-      const stockCode = row[0] || '-';
-      const stockName = row[1] || '-';
-      const buyAmount = row[2] || 0;
-      const buyTimes = row[3] || 0;
-      const sellAmount = row[4] || 0;
-      const sellTimes = row[5] || 0;
-      const netAmount = row[6] || (parseFloat(buyAmount) - parseFloat(sellAmount)).toFixed(2);
-      const queryType = row[7] || queryTypeEl.value;
-      
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>${escapeHtml(stockCode)}</td>
-        <td>${escapeHtml(stockName)}</td>
-        <td>${escapeHtml(buyAmount)}</td>
-        <td>${escapeHtml(buyTimes)}</td>
-        <td>${escapeHtml(sellAmount)}</td>
-        <td>${escapeHtml(sellTimes)}</td>
-        <td>${escapeHtml(netAmount)}</td>
-        <td>${escapeHtml(queryType)}</td>
-      `;
-      
-      // 设置净额的样式
-      const netTd = tr.querySelector('td:nth-child(7)');
-      if (parseFloat(netAmount) > 0) {
-        netTd.style.color = '#f56c6c';
-      } else if (parseFloat(netAmount) < 0) {
-        netTd.style.color = '#67c23a';
-      }
-      
-      tbody.appendChild(tr);
-    });
-  }
-  
-  // 初始化表头点击事件
-  function initTableSorting() {
-    const thead = tbody.parentNode.querySelector('thead tr');
-    if (thead) {
-      Array.from(thead.querySelectorAll('th')).forEach((th, index) => {
-        if (sortableColumns[index]) {
-          th.style.cursor = 'pointer';
-          th.addEventListener('click', function() {
-            // 切换排序状态：0 -> 1 -> -1 -> 0
-            if (sortColumn === index) {
-              // 当前列已经排序，切换到下一个状态
-              if (sortDirection === 1) {
-                sortDirection = -1; // 升序 -> 降序
-              } else if (sortDirection === -1) {
-                sortDirection = 0; // 降序 -> 不排序
-              } else {
-                sortDirection = 1; // 不排序 -> 升序
-              }
-            } else {
-              sortColumn = index;
-              sortDirection = 1; // 新列默认升序
-            }
-            
-            // 更新表头样式
-            updateTableHeader();
-            
-            // 重新渲染排序后的数据
-            const sortedData = sortData();
-            renderTable(sortedData);
-          });
-        }
-      });
-    }
-  }
-  
-  // 通用查询函数
-  async function queryDragonTiger() {
-    const ingestDate = (dateEl.value || '').trim();
-    const queryType = queryTypeEl.value;
-
-    console.log('查询参数:', { ingestDate, queryType });
-
-    // 构建API请求URL（后端 DragonTigerDetailView 已移除，只有列表这一个端点）
-    // 榜单类型参数用 query_type（后端仍兼容旧的 symbol 名）
-    let url = `${API_BASE}/api/stocks/data/dragon_tiger?date=${encodeURIComponent(ingestDate)}&query_type=${encodeURIComponent(queryType)}`;
-    console.log('最终请求URL:', url);
-    
-    // 重置排序状态
-    sortColumn = null;
-    sortDirection = 0;
-    
-    // 设置加载状态
-    btn.disabled = true;
-    btn.textContent = '查询中...';
-    tbody.innerHTML = '';
-    loadingEl.style.display = 'block';
-    noDataEl.style.display = 'none';
-    
-    try {
-      // 发送请求
-      const res = await fetch(url);
-      
-      if (!res.ok) {
-        throw new Error(`HTTP错误，状态码: ${res.status}`);
-      }
-      
-      const data = await res.json();
-      
-      // 检查响应数据格式
-      if (Array.isArray(data)) {
-        // 保存原始数据
-        currentData = data;
-        
-        if (data.length === 0) {
-          noDataEl.style.display = 'block';
-          toast('未找到符合条件的龙虎榜数据');
-          return;
-        }
-        
-        // 更新表头样式
-        updateTableHeader();
-        
-        // 渲染表格
-        renderTable(data);
-        
-        // 表格只渲染前 200 条，提示里如实说明，避免"报全量、显示截断"的错觉
-        const shown = Math.min(data.length, 200);
-        toast(data.length > 200
-          ? `查询完成：共 ${data.length} 条，仅显示前 ${shown} 条`
-          : `查询完成：${data.length} 条龙虎榜记录`);
-      } else {
-        // 如果不是预期的数组格式，尝试转换为JSON字符串以便调试
-        console.log('返回的数据格式:', data);
-        noDataEl.style.display = 'block';
-        toast('后端返回的数据格式不正确');
-      }
-    } catch (e) {
-      console.error('龙虎榜查询错误:', e);
-      noDataEl.style.display = 'block';
-      toast('查询失败：' + (e.message || '未知错误'));
-    } finally {
-      // 恢复按钮状态
-      btn.disabled = false;
-      btn.textContent = '查询';
-      loadingEl.style.display = 'none';
-    }
-  }
-  
-  // 初始化表格排序
-  initTableSorting();
-  
-  // 移除可能存在的旧事件监听器，防止重复绑定
-  const newBtn = btn.cloneNode(true);
-  btn.parentNode.replaceChild(newBtn, btn);
-  
-  // 查询按钮事件
-  newBtn.addEventListener('click', function() {
-    queryDragonTiger();
-  });
-  
-  // 详情按钮已移除
 })();

@@ -13,6 +13,11 @@ import tempfile
 from django.conf import settings
 
 from stocks.utils import join_path, normalize_path, safe_join
+from stocks.csv_contract import (
+    get_restore_columns,
+    get_restore_required_columns,
+    get_restore_schema,
+)
 
 
 def _resolve_restore_dir(path):
@@ -37,17 +42,7 @@ def _get_restore_schema(table_name):
 
     未登记的表名抛 ValueError——它同时也是「该表是否可装载」的白名单来源。
     """
-    if table_name == 'stock_daily_all' or table_name == 'stock_daily':
-        return "(code, date, open, close, high, low, volume, amount, turnover)", "date"
-    if table_name == 'sw_index':
-        return "(IndustryCode,date,indexClose,volume,pctChange,turnoverRate,pe,pb,avgPrice,amountRatio,floatMv,avgFloatMv,dividendYield)", "date"
-    if table_name == 'fq_factor':
-        return "(code, date, hfq, qfq)", "date"
-    if table_name == 'stock_fin':
-        return "(code, date, CM_NPAS, CM_TOR, CM_OC, CM_NP, CM_NRNP, CM_TSE_NA, CM_GW, CM_NOCF, CM_BEPS, CM_NAPS, CM_CFPS, CM_ROE, CM_ROA, CM_GM, CM_NPM, CM_PER, CM_ALR, PSI_BEPS, PSI_DEPS, PSI_DEPS_LSC, PSI_DNAPS_PSC, PSI_ANAPS_PSC, PSI_NAPS_LSC, PSI_OCFPS, PSI_NCFPS, PSI_FCFFPS, PSI_FCFEPS, PSI_UPPS, PSI_CRPS, PSI_SRPS, PSI_REPS, PSI_ORPS, PSI_TORPS, PSI_EBITPS, PCP_ROE, PCP_DROE, PCP_AROE, PCP_AROE_ENR, PCP_DROE_ENR, PCP_EBITM, PCP_ROA, PCP_ROTC, PCP_ROIC, PCP_AROAAt_EI, PCP_GM, PCP_NPM, PCP_CEPR, PCP_OPM, PCP_ANPMTA, PCP_ANPMTA_IMI, GCP_NPAS, GCP_TOR, GCP_NP, GCP_NRNP, GCP_TORGR, GCP_GRNPAPC, EQL_NOCF_SR, EQL_NOCF_TOR, EQL_CER, EQL_PER, EQL_CSR, EQL_NOCF_NPAPC, EQL_IT_TP, FR_CR, FR_QR, FR_CQR, FR_ALR, FR_EM, FR_EM_IMINA, FR_DER, FR_CashR, OCP_ART, OCP_ARTD, OCP_IT, OCP_ITD, OCP_TAT, OCP_TATD, OCP_CAT, OCP_CATD, OCP_APT)", "date"
-    if table_name == 'stock_index':
-        return "(code, name, index_code, index_name)", "code"
-    raise ValueError(f'不支持的表名: {table_name}')
+    return get_restore_schema(table_name)
 
 
 def _get_restore_columns(table_name):
@@ -56,8 +51,7 @@ def _get_restore_columns(table_name):
     列清单只应有一处真值源：这里从 schema 字符串解析出列表，供需要「列名序列」
     的调用方（如合并 all.csv 时写表头/比对表头）复用，避免两处硬编码各自漂移。
     """
-    schema, _ = _get_restore_schema(table_name)
-    return [column.strip() for column in schema.strip().strip('()').split(',')]
+    return list(get_restore_columns(table_name))
 
 
 def _is_stock_restore_file(filename):
@@ -76,7 +70,8 @@ def _should_include_restore_csv(filename, table_name):
     if filename.lower() == 'all.csv':
         return False
 
-    if table_name in ('stock_daily', 'stock_daily_all', 'fq_factor', 'stock_fin', 'sw_index'):
+    if table_name in ('stock_daily', 'stock_daily_all', 'fq_factor', 'stock_fin',
+                      'sw_index', 'etf_daily', 'index_daily', 'etf_fq_factor'):
         return _is_stock_restore_file(filename)
 
     if table_name == 'stock_index':
@@ -113,12 +108,7 @@ def _get_restore_required_columns(table_name):
     会产出一整片空值，最后在 ClickHouse 那边报「Cannot parse input」，看不出是哪份
     文件、哪个字段的问题。所以先按键列做一次体检，把错误留在 Python 侧、带上文件名。
     """
-    if table_name == 'sw_index':
-        return ('IndustryCode', 'date')
-    if table_name == 'stock_index':
-        return ('code', 'index_code')
-    # 其余（stock_daily / stock_fin / fq_factor）都是 (code, date) 业务键
-    return ('code', 'date')
+    return get_restore_required_columns(table_name)
 
 
 def _project_row(row_dict, target_header, filename, required_columns):

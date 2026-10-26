@@ -19,4 +19,4 @@ BIND_PORT="${STOCKDATA_PORT:-8000}"
 
 echo "启动后端服务 (禁用代理)..."
 echo "后端地址: http://${BIND_ADDR}:${BIND_PORT}"
-python manage.py runserver "${BIND_ADDR}:${BIND_PORT}"
+python manage.py runserver --noreload "${BIND_ADDR}:${BIND_PORT}"

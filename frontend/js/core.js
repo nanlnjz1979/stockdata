@@ -211,6 +211,47 @@ MemoryManager.registerInterval('periodicCleanup', setInterval(() => {
 console.log('[MemoryManager] 内存管理模块已初始化');
 
 // =======================================
+// 页面生命周期：当前在哪个 section、窗口是否可见
+// =======================================
+// 各模块的轮询（任务监控 5s、状态卡 3s、巡检 1.5s）原先只按「按钮是否点过」
+// 启动/停止，切到别的页签或把窗口最小化后仍在后台打接口。这里统一提供
+// isActive(sectionId)：只有当那个 section 正显示、且窗口可见时才为真，
+// 轮询回调开头判一次即可跳过无意义请求；不需要各模块自己记一套状态。
+const PageLifecycle = {
+  currentSection: '',
+  _listeners: new Set(),
+
+  // 切页签（由 initTabs 的 showTab 调用）
+  setSection(id) {
+    if (this.currentSection === id) return;
+    this.currentSection = id;
+    this._emit();
+  },
+
+  isActive(sectionId) {
+    return this.currentSection === sectionId && document.visibilityState === 'visible';
+  },
+
+  // 订阅「可见性变化」，用于需要在恢复可见时补一次刷新的模块
+  onChange(fn) {
+    this._listeners.add(fn);
+    return () => this._listeners.delete(fn);
+  },
+
+  _emit() {
+    this._listeners.forEach((fn) => {
+      try {
+        fn(this.currentSection, document.visibilityState === 'visible');
+      } catch (err) {
+        console.error('[PageLifecycle] 监听器执行失败:', err);
+      }
+    });
+  },
+};
+
+document.addEventListener('visibilitychange', () => PageLifecycle._emit());
+
+// =======================================
 // 简易事件工具
 // =======================================
 function qs(sel) { return document.querySelector(sel); }
@@ -327,29 +368,6 @@ async function fetchDryRun(url, body = {}) {
   apply();
 })();
 
-// 内存清理功能
-(function initMemoryClean(){
-  const btn = qs('#memoryCleanBtn');
-  if (!btn) return;
-  
-  btn.addEventListener('click', () => {
-    console.log('[内存清理] 用户点击清理内存');
-    
-    // 记录清理前的状态
-    const beforeStats = MemoryManager.getStats();
-    console.log('[内存清理] 清理前状态:', beforeStats);
-    
-    // 执行全面清理
-    MemoryManager.cleanupAll();
-    
-    // 记录清理后的状态
-    const afterStats = MemoryManager.getStats();
-    console.log('[内存清理] 清理后状态:', afterStats);
-    
-    // 提示用户
-    toast('内存清理完成！释放了缓存数据', 3000);
-  });
-  
-  console.log('[内存清理] 初始化完成');
-})();
+// 内存清理按钮已移除：cleanupAll 会清掉所有轮询与图表实例且不恢复，
+// 点一次自动刷新和图表就永久失效。页面隐藏时仍由 MemoryManager 清理缓存。
 

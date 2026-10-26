@@ -1,7 +1,6 @@
 """views 层两类中危问题的回归测试（2026-10-11 审计）。
 
-1. 错误响应不再回传内部异常文本/堆栈——只给归类后的用户可读文案。
-2. adjust_factor 状态字典改为就地更新，读写的仍是同一个对象。
+错误响应不再回传内部异常文本/堆栈——只给归类后的用户可读文案。
 
 这些断言刻意用「内部细节字符串不出现在响应里」的方式验证，避免实现细节
 变动时测试跟着漂移。
@@ -12,7 +11,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 from rest_framework.test import APIClient, APIRequestFactory
 
-from views import adjust_factor_views, taskview
+from views import taskview
 
 
 class TaskViewErrorSanitizationTests(SimpleTestCase):
@@ -41,17 +40,3 @@ class AnalysisViewErrorSanitizationTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 500)
         self.assertNotIn("secret-internal-detail", response.data["error"])
-
-
-class AdjustFactorStatusIdentityTests(SimpleTestCase):
-    """状态字典必须始终是同一个对象——重绑定会让 pause/resume 写到旧字典。"""
-
-    def test_start_failure_keeps_status_dict_identity(self):
-        original = adjust_factor_views.adjust_factor_update_status
-        with patch("global_config.stock_info.StockInfo.get_all_stocks",
-                   side_effect=RuntimeError("no stock list")):
-            response = adjust_factor_views.AdjustFactorUpdateView.as_view()(
-                APIRequestFactory().post("/start", {}, format="json"))
-
-        self.assertEqual(response.status_code, 500)
-        self.assertIs(adjust_factor_views.adjust_factor_update_status, original)

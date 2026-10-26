@@ -11,7 +11,7 @@ import json
 from datetime import date
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from stocks.models import IntegrityFinding, IntegrityRun
 from stocks.tasks import IntegrityScanTask
@@ -20,6 +20,7 @@ from stocks.tasks.IntegrityScanTask import (
     _check_one,
     _find_missing_dates,
     _latest_open_day,
+    final_status,
     _normalize_days,
     _projected_days,
 )
@@ -63,6 +64,11 @@ class LatestOpenDayTests(TestCase):
         self.assertEqual(
             _latest_open_day(cal, {date(2026, 12, 31)}), date(2026, 9, 30)
         )
+
+    def test_ignores_future_open_days(self):
+        # 年历里带着未来开市日，不能当成「最新交易日」，否则全量误报更新不及时
+        cal = {date(2026, 9, 30): True, date(2099, 12, 31): True}
+        self.assertEqual(_latest_open_day(cal), date(2026, 9, 30))
 
     def test_none_when_only_projected_open_days(self):
         cal = {date(2026, 12, 31): True}
@@ -353,6 +359,52 @@ class CrossTableCheckTests(TestCase):
         self.assertEqual(finding['severity'], 'warning')
         self.assertIn('adjustment_coverage_short', {i['code'] for i in finding['issues']})
 
+    def test_stale_factor_table_is_reported(self):
+        # 视图日期跟着基表走，因子表停更只能单独比
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+                'fq_factor': date(2026, 7, 2),
+            },
+            missing={},
+        )
+        finding = _check_cross_table(conn, None, None)
+        self.assertEqual(finding['severity'], 'warning')
+        self.assertIn('factor_stale', {i['code'] for i in finding['issues']})
+
+    def test_stale_etf_and_index_daily_is_reported(self):
+        # 这两张表不在逐只扫描的代码池里，只能靠数据集级时效检查兜底
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+                'etf_daily': date(2026, 9, 25),
+                'index_daily': date(2026, 9, 26),
+            },
+            missing={},
+        )
+        finding = _check_cross_table(conn, None, None)
+        codes = {i['code'] for i in finding['issues']}
+        self.assertIn('etf_daily_stale', codes)
+        self.assertIn('index_daily_stale', codes)
+        self.assertEqual(finding['severity'], 'warning')
+
+    def test_recent_etf_and_index_daily_is_clean(self):
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+                'etf_daily': date(2026, 9, 30),
+                'index_daily': date(2026, 9, 29),
+            },
+            missing={},
+        )
+        self.assertIsNone(_check_cross_table(conn, None, None))
+
     def test_industry_and_index_missing(self):
         conn = self.Conn(
             max_dates={
@@ -399,6 +451,41 @@ class CrossTableInRunTests(TestCase):
         self.assertTrue(findings.filter(code='__dataset__').exists())
         run.refresh_from_db()
         self.assertIn('dataset_issue_count', json.loads(run.summary))
+
+
+class ShutdownRaceTests(TestCase):
+    """进程关闭时 executor.submit 抛 RuntimeError：运行应记为失败而非成功。"""
+
+    def test_submit_after_shutdown_marks_run_failed(self):
+        run = IntegrityRun.objects.create(trigger='schedule', status=IntegrityRun.STATUS_QUEUED)
+
+        class ShutdownExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def submit(self, *args, **kwargs):
+                raise RuntimeError(
+                    "cannot schedule new futures after interpreter shutdown")
+
+        class Conn:
+            def execute(self, sql, params=None, *a, **k):
+                return [(0,)]
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: Conn()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_one', return_value=None), \
+             patch.object(IntegrityScanTask, 'ThreadPoolExecutor', ShutdownExecutor):
+            IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, IntegrityRun.STATUS_FAILED)
 
 
 class RepairApiTests(TestCase):
@@ -499,3 +586,29 @@ class StartScanGuardTests(TestCase):
         self.assertTrue(first['started'])
         self.assertFalse(second['started'])
         self.assertTrue(second.get('already_running'))
+
+
+class FinalStatusTests(SimpleTestCase):
+    """巡检状态判定：空跑与大面积报错不能记成功。"""
+
+    def test_all_checked_succeeds(self):
+        self.assertEqual(final_status(False, True, 4800, 4800, 0), 'success')
+
+    def test_empty_run_fails(self):
+        # 股票列表取数失败返回空列表时曾经记成功
+        self.assertEqual(final_status(False, True, 0, 0, 0), 'failed')
+
+    def test_no_checked_but_total_fails(self):
+        self.assertEqual(final_status(False, True, 4800, 0, 0), 'failed')
+
+    def test_high_error_ratio_fails(self):
+        self.assertEqual(final_status(False, True, 100, 100, 50), 'failed')
+
+    def test_low_error_ratio_succeeds(self):
+        self.assertEqual(final_status(False, True, 1000, 1000, 5), 'success')
+
+    def test_stopped_wins(self):
+        self.assertEqual(final_status(True, True, 4800, 100, 0), 'stopped')
+
+    def test_interrupted_fails(self):
+        self.assertEqual(final_status(False, False, 4800, 100, 0), 'failed')

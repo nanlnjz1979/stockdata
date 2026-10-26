@@ -308,6 +308,14 @@ def publish_calendar_snapshot(conn, rows, market="CN_A", source="akshare+officia
             synced_at,
         )],
     )
+    # 当前表只保留最新快照：每次同步整份重写，历史快照只在 SNAPSHOT_TABLE 留元数据。
+    # 不清理的话每天多一份全量（实测同一日期已重复 13 次），既占空间，也让忘了带
+    # snapshot_id 的查询看到重复行。
+    conn.execute(
+        f"ALTER TABLE {CALENDAR_TABLE} DELETE "
+        "WHERE market = %(market)s AND snapshot_id != %(snapshot_id)s",
+        {"market": market, "snapshot_id": snapshot_id},
+    )
     _clear_calendar_cache()
     return snapshot_id
 

@@ -14,9 +14,12 @@ from datetime import datetime
 # 导入文件配置类
 from global_config.file_config import FileConfig
 # 导入股票数据读取类
-from db.stock_data import StockData
+from stocks.data.stock_csv import StockData
 # 导入全局路径工具
 from stocks.utils import normalize_path, join_path
+# 日期参数解析统一在 stocks/dates.py：接口既收 YYYYMMDD 也收 YYYY-MM-DD
+from stocks.dates import parse_date_param as _parse_date_param
+
 
 class DailyDataView(APIView):
     def _get_data_from_database(self, code, start_date, end_date, adjust):
@@ -235,15 +238,13 @@ class DailyDataView(APIView):
             return Response({'error': f'处理symbol参数失败: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            # 先解析为datetime对象进行验证
-            start_datetime = datetime.strptime(start_s, '%Y%m%d')
-            end_datetime = datetime.strptime(end_s, '%Y%m%d')
-            # 转换为适合SQL查询的字符串格式 'YYYY-MM-DD'
-            start_date = start_datetime.strftime('%Y-%m-%d')
-            end_date = end_datetime.strftime('%Y-%m-%d')
-            
+            # 解析日期做校验。前端日期控件给的是 YYYY-MM-DD，
+            # 老调用方（脚本、QWeSDK）用 YYYYMMDD，两种都接受。
+            start_date = _parse_date_param(start_s).strftime('%Y-%m-%d')
+            end_date = _parse_date_param(end_s).strftime('%Y-%m-%d')
+
         except Exception:
-            return Response({'error': 'start_date 或 end_date 格式错误，应为 YYYYMMDD'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'start_date 或 end_date 格式错误，应为 YYYYMMDD 或 YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
         
         # 根据配置选择数据源
         if data_source.lower() == 'csv':

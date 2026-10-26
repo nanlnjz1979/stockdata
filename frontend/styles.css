@@ -25,6 +25,22 @@
   --panel-adjust: #f9f7ff;
   --panel-financial: #f0fff4;
   --panel-index: #fff0f5;
+  /* 恢复模式按操作类型着色：增量=绿、全量=蓝、排查=琥珀。
+     浅色主题用浅底+深字，暗色主题另赋值，避免浅底浅字不可读 */
+  --mode-incremental-bg: rgba(25, 135, 84, 0.08);
+  --mode-incremental-border: var(--success-solid);
+  --mode-incremental-fg: var(--success-fg);
+  /* 数据更新页按钮分色：增量实心绿、一次性实心蓝。
+     不直接绑 --success-solid / --btn-primary，因后者在浅/暗主题下配白字对比度不足 4.5:1；
+     这两个变量专为「实心按钮 + 白字」场景取更深一档。 */
+  --btn-incremental-solid: #157347;
+  --btn-once-solid: #155fd1;
+  --mode-full-bg: rgba(22, 119, 255, 0.08);
+  --mode-full-border: var(--primary);
+  --mode-full-fg: var(--primary);
+  --mode-debug-bg: rgba(255, 193, 7, 0.10);
+  --mode-debug-border: #e0a800;
+  --mode-debug-fg: var(--warn-fg);
   /* 严重度徽标：浅底 + 深字，暗色主题另赋值，避免浅底浅字不可读 */
   --warn-bg: rgba(255, 193, 7, 0.16);
   --warn-fg: #8a6100;
@@ -90,6 +106,19 @@
   --tint-green: rgba(76, 175, 80, 0.12);
   --tint-red: rgba(239, 68, 68, 0.12);
   --tint-warn: rgba(255, 193, 7, 0.14);
+  /* 恢复模式暗色着色：半透明底 + 亮字 */
+  --mode-incremental-bg: rgba(46, 160, 67, 0.12);
+  --mode-incremental-border: var(--success-solid);
+  --mode-incremental-fg: var(--success-fg);
+  --mode-full-bg: rgba(98, 160, 255, 0.12);
+  --mode-full-border: var(--primary);
+  --mode-full-fg: var(--primary);
+  --mode-debug-bg: rgba(255, 193, 7, 0.14);
+  --mode-debug-border: #ffd166;
+  --mode-debug-fg: var(--warn-fg);
+  /* 暗色主题下实心按钮底色要更深，白字才够 4.5:1 */
+  --btn-incremental-solid: #1a7a3d;
+  --btn-once-solid: #2563eb;
 }
 
 /* 日志列表样式 */
@@ -315,6 +344,16 @@ label:hover {
   background: var(--danger-bg);
 }
 .btn:disabled { opacity: .55; cursor: not-allowed; transform: none; filter: none; }
+/* 数据更新页按任务类型分色：增量=绿、一次性=蓝，呼应同页「恢复模式」配色。
+   只改底色，hover/active/disabled 走 .btn 通用规则。 */
+.btn.incremental { background: var(--btn-incremental-solid); }
+.btn.incremental.outline {
+  background: transparent; color: var(--success-fg); border-color: var(--success-solid);
+}
+.btn.once { background: var(--btn-once-solid); }
+.btn.once.outline {
+  background: transparent; color: var(--primary); border-color: var(--primary);
+}
 /* 计划任务「危险操作」区：与筛选工具条分离，降低不可恢复删除的误触概率 */
 .task-danger-card { border-color: var(--danger-fg); }
 .task-danger-card h3 { color: var(--danger-fg); }
@@ -721,6 +760,12 @@ label:hover {
   flex-wrap: wrap;
   margin-top: 10px;
 }
+/* 手动任务卡里的第二段（如 ETF 回填）与进度行 */
+.manual-job-divider { margin: 14px 0 12px; border: 0; border-top: 1px solid var(--border); }
+.manual-job-field { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.manual-job-field .input { width: 148px; }
+.manual-job-progress { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.manual-job-progress:empty { display: none; }
 .card-head .btn { padding: 7px 12px; font-size: 13px; }
 
 /* 队列卡头部：把「生成全量更新任务」按钮与其状态并到右侧，
@@ -1447,13 +1492,39 @@ small.muted { color: var(--muted); }
   cursor: pointer;
   transition: all .15s ease;
 }
-.restore-mode:hover { border-color: var(--primary); }
-.restore-mode:has(input:checked) {
-  border-color: var(--primary);
-  box-shadow: inset 0 0 0 1px var(--primary);
+/* 按操作类型着色：增量=绿、全量=蓝、排查=琥珀。
+   未选中时只给左侧边框一条色带，选中时整框高亮+底色变化，一眼区分。 */
+.restore-mode[data-mode-type="incremental"] { border-left: 3px solid var(--mode-incremental-border); }
+.restore-mode[data-mode-type="full"]         { border-left: 3px solid var(--mode-full-border); }
+.restore-mode[data-mode-type="debug"]        { border-left: 3px solid var(--mode-debug-border); }
+
+.restore-mode[data-mode-type="incremental"]:hover { border-color: var(--mode-incremental-border); border-left-color: var(--mode-incremental-border); }
+.restore-mode[data-mode-type="full"]:hover         { border-color: var(--mode-full-border); border-left-color: var(--mode-full-border); }
+.restore-mode[data-mode-type="debug"]:hover        { border-color: var(--mode-debug-border); border-left-color: var(--mode-debug-border); }
+
+.restore-mode[data-mode-type="incremental"]:has(input:checked) {
+  background: var(--mode-incremental-bg);
+  border-color: var(--mode-incremental-border);
+  box-shadow: inset 0 0 0 1px var(--mode-incremental-border);
 }
+.restore-mode[data-mode-type="full"]:has(input:checked) {
+  background: var(--mode-full-bg);
+  border-color: var(--mode-full-border);
+  box-shadow: inset 0 0 0 1px var(--mode-full-border);
+}
+.restore-mode[data-mode-type="debug"]:has(input:checked) {
+  background: var(--mode-debug-bg);
+  border-color: var(--mode-debug-border);
+  box-shadow: inset 0 0 0 1px var(--mode-debug-border);
+}
+
 .restore-mode input { margin-right: 6px; }
 .restore-mode .mode-name { font-size: 13px; font-weight: 500; color: var(--text); }
+/* 选中时名称颜色跟随类型色，让区分更直观 */
+.restore-mode[data-mode-type="incremental"]:has(input:checked) .mode-name { color: var(--mode-incremental-fg); }
+.restore-mode[data-mode-type="full"]:has(input:checked) .mode-name         { color: var(--mode-full-fg); }
+.restore-mode[data-mode-type="debug"]:has(input:checked) .mode-name        { color: var(--mode-debug-fg); }
+
 .restore-mode .mode-tag {
   margin-left: 6px;
   padding: 1px 6px;
@@ -1706,10 +1777,97 @@ button.stock-constituent-row:hover { background: var(--inset); }
 .stock-analysis-chart-short { height: 260px; }
 .stock-financial-head { justify-content: flex-start; }
 .stock-financial-head select { width: min(220px, 55vw); }
+
+/* 风格指数：分组标题在滚动列表内吸顶；指标卡与行业列表共用主题变量 */
+.stock-style-group-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 4px 6px;
+  color: var(--muted);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.stock-style-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  margin-bottom: 12px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.stock-style-facts[hidden] { display: none; }
+.stock-style-fact { padding: 10px 12px; background: var(--surface); }
+.stock-style-fact span { display: block; color: var(--muted); font-size: 11px; }
+.stock-style-fact strong {
+  display: block;
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.stock-style-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.stock-style-note:empty { display: none; }
+
+/* ETF 行情：工具条（搜索/市场/排序）+ 增量渲染的四列列表 */
+.stock-etf-layout { grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr); }
+.stock-etf-side { min-width: 0; }
+.stock-etf-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.stock-etf-search { position: relative; display: inline-flex; align-items: center; flex: 1 1 180px; min-width: 0; }
+.stock-etf-search i { position: absolute; left: 10px; color: var(--muted); font-size: 15px; pointer-events: none; }
+.stock-etf-search .input { width: 100%; padding-left: 30px; }
+.stock-etf-chips { display: inline-flex; gap: 4px; }
+.stock-etf-chip {
+  padding: 6px 12px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.stock-etf-chip:hover { color: var(--text); background: var(--inset); }
+.stock-etf-chip.is-active { color: var(--text); background: var(--inset); border-color: var(--text); }
+.stock-etf-toolbar select { width: auto; min-width: 132px; }
+.stock-etf-list-head,
+.stock-etf-row { display: grid; grid-template-columns: minmax(0, 1fr) 68px 68px 84px; gap: 8px; align-items: center; }
+.stock-etf-list-head { padding: 6px 4px; color: var(--muted); border-bottom: 1px solid var(--border); font-size: 11px; text-align: right; }
+.stock-etf-list-head span:first-child { text-align: left; }
+.stock-etf-row {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 4px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+  transition: background .15s;
+}
+.stock-etf-row:hover,
+.stock-etf-row[aria-pressed="true"] { background: var(--inset); }
+.stock-etf-main { display: flex; min-width: 0; flex-direction: column; gap: 2px; text-align: left; }
+.stock-etf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stock-etf-code { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stock-etf-num { font-size: 13px; font-variant-numeric: tabular-nums; }
+.stock-etf-muted { color: var(--muted); }
+.stock-etf-more { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; }
+.stock-etf-more .muted { font-size: 12px; }
+.stock-etf-more button[hidden] { display: none; }
 @media (max-width: 760px) {
   .stock-analysis-nav { margin: -16px -15px 16px -16px; padding-inline: 12px; }
   .stock-analysis-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stock-industry-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .stock-etf-layout { grid-template-columns: minmax(0, 1fr); }
   .stock-analysis-heading { align-items: flex-start; }
   .stock-detail-form { justify-content: flex-start; }
   .stock-analysis-chart { height: 300px; }
@@ -1745,6 +1903,30 @@ button.stock-constituent-row:hover { background: var(--inset); }
 .task-table td .clamp:not(.expanded) { cursor: zoom-in; }
 .task-table td .clamp.expanded { -webkit-line-clamp: unset; cursor: zoom-out; }
 
+/* 失败任务整行淡红底：34 个失败混在 144 条里时，光靠状态胶囊扫不出来 */
+.task-table tr.task-row-failed td { background: var(--tint-red); }
+:root[data-theme="dark"] .task-table tr.task-row-failed td { background: rgba(239, 68, 68, 0.08); }
+
+/* 统计卡变成过滤按钮：可点、hover 提亮、选中态描边。
+   底色+描边一起变（只描边在浅色下不够显眼）。stat-card 原为 div，按钮态需重置
+   浏览器默认样式；text-align 沿用 .stat-card 的 center，不用 inherit（会拿到按钮默认值）*/
+.stat-card.stat-filter {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  border-color: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  transition: background .15s ease, border-color .15s ease;
+}
+.stat-card.stat-filter:hover { border-color: var(--border); }
+.stat-card.stat-filter.active {
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+
 /* 任务 / 调度状态胶囊 */
 .task-status { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .task-status.ok { background: var(--tint-green); color: #15803d; }
@@ -1766,3 +1948,289 @@ button.stock-constituent-row:hover { background: var(--inset); }
 .sched-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .sched-dot.ok { background: #22c55e; }
 .sched-dot.err { background: #ef4444; }
+
+/* 「已错过」徽标：错过整轮的计划在状态列额外标出，红点 + 文字双重提示 */
+.sched-overdue {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+/* 表格整行占位（加载失败/空态），跟随主题变量，暗色下也可读 */
+.empty-cell {
+  text-align: center;
+  padding: 16px;
+  color: var(--muted);
+}
+
+/* 调度器健康横幅：正常时隐藏，降级/停摆时在任务统计卡顶部出现 */
+.health-banner {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.health-banner.warn {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-color: var(--warn-fg);
+}
+.health-banner.error {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border-color: var(--danger-fg);
+}
+
+/* 装载状态：队列跑空后 CSV 才真正进库，这一行要能一眼看出「完成 / 进行中 / 失败」。
+   颜色走主题变量，暗色模式下自动切换，避免硬编码浅色导致不可读。 */
+.load-status.ok { color: var(--success-fg); }
+.load-status.error { color: var(--danger-fg); }
+.load-status.busy { color: var(--primary-600); }
+
+/* 分组小标题右侧的说明：让「增量 / 一次性」的分界一眼可读 */
+.section-subhead .subhint {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 12px;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+/* 卡片上的「数据最新到哪天」：比任务状态更贴近用户真正关心的问题。
+   颜色随延迟档位变化，走主题变量，暗色模式自动适配。 */
+.freshness {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.freshness.ok { color: var(--success-fg); }
+.freshness.late { color: var(--warn-fg); }
+.freshness.stale { color: var(--danger-fg); font-weight: 600; }
+.freshness.empty,
+.freshness.error { color: var(--muted); }
+
+/* 卡片标题旁的说明图标：细节收进 tooltip，卡片只留状态与动作 */
+.card-info {
+  margin-left: 6px;
+  font-size: 14px;
+  color: var(--muted);
+  opacity: 0.55;
+  vertical-align: -1px;
+  cursor: help;
+}
+.card-info:hover { opacity: 1; color: var(--fg, inherit); }
+
+/* 卡片上的迷你装载状态：装载进行中/失败时才显示，正常时隐藏不占地方 */
+.mini-load {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mini-load:empty { display: none; }
+.mini-load.is-loading { color: var(--warn-fg); }
+.mini-load.is-failed { color: var(--danger-fg); font-weight: 600; }
+.mini-load .mini-load-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 队列卡片内的「数据装载」分组标题 */
+.queue-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.queue-group-head .subhint { font-weight: 400; }
+/* 待装载总数：有文件时才显眼 */
+.pending-total { margin-top: 6px; font-size: 12px; color: var(--muted); min-height: 0; }
+.pending-total:empty { display: none; }
+.pending-total.has-pending { color: var(--warn-fg); }
+
+/* 数据更新页：卡片按内容高度排列。ETF 卡片有三段操作，比同排卡片高很多，
+   默认 stretch 会把另外两张撑出大片空白，看起来像内容没加载出来。 */
+#update .grid.grid-3 { align-items: start; }
+
+/* 任务列表：自动重试产生的任务标一下，避免与首次执行的两条记录混淆 */
+.task-attempt {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--surface-muted, rgba(127, 127, 127, 0.12));
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* 卡片级待装载提示：一眼看出哪张卡还有 CSV 没进库 */
+.pending-load { margin-top: 2px; font-size: 12px; color: var(--muted); min-height: 0; }
+.pending-load:empty { display: none; }
+.pending-load.has-pending { color: var(--warn-fg); }
+
+/* 行情 CSV 备份与归档：独立于 SQLite/DDL zip 备份的任务工作区 */
+.archive-builder {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, .85fr);
+  gap: 18px;
+  margin-top: 16px;
+}
+.archive-fieldset {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--inset);
+}
+.archive-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.archive-field-label .link-btn { padding: 2px 4px; font-size: 12px; }
+.archive-dataset-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.archive-dataset-option,
+.archive-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.archive-dataset-option:hover,
+.archive-mode-option:hover { border-color: var(--primary); }
+.archive-dataset-option input,
+.archive-mode-option input { flex: none; margin-top: 3px; accent-color: var(--primary); }
+.archive-dataset-option span,
+.archive-mode-option span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.archive-dataset-option strong,
+.archive-mode-option strong { overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
+.archive-dataset-option small,
+.archive-mode-option small { overflow-wrap: anywhere; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.archive-mode-options { display: grid; gap: 8px; }
+.archive-mode-option:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-light);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.archive-actions .btn,
+.archive-manifest-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.archive-form-status { color: var(--muted); font-size: 12px; }
+.archive-inline-message { min-height: 20px; margin-top: 10px; color: var(--danger-fg); font-size: 12px; }
+.archive-active-job {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--primary);
+  border-radius: 8px;
+  background: var(--primary-light);
+}
+.archive-active-head,
+.archive-progress-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.archive-active-head { margin-bottom: 10px; }
+.archive-active-head > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.archive-active-head .muted { overflow-wrap: anywhere; font-size: 11px; }
+.archive-progress-line { align-items: center; }
+.archive-progress-track {
+  flex: 1;
+  min-width: 0;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.archive-progress-bar { height: 100%; min-width: 0; background: var(--primary); transition: width .25s ease; }
+.archive-progress-line > span { width: 48px; color: var(--text); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.archive-active-phase { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.archive-active-detail { margin-top: 4px; color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.archive-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.archive-metrics span { min-width: 0; padding: 7px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.archive-metrics small,
+.archive-metrics strong { display: block; overflow-wrap: anywhere; }
+.archive-metrics small { color: var(--muted); font-size: 11px; }
+.archive-metrics strong { margin-top: 2px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.archive-active-runtime { margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.archive-active-runtime.stale { color: var(--danger-fg); }
+.archive-error { margin-top: 10px; padding: 8px 10px; color: var(--danger-fg); border: 1px solid var(--danger-fg); background: var(--danger-bg); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.archive-table-wrap { max-height: 520px; margin-top: 4px; }
+.archive-job-table { min-width: 900px; table-layout: fixed; }
+.archive-job-table th,
+.archive-job-table td { vertical-align: top; }
+.archive-job-table th:nth-child(1) { width: 112px; }
+.archive-job-table th:nth-child(2) { width: 150px; }
+.archive-job-table th:nth-child(3) { width: 112px; }
+.archive-job-table th:nth-child(4) { width: 150px; }
+.archive-job-table th:nth-child(5) { width: 170px; }
+.archive-job-table th:nth-child(6) { width: 138px; }
+.archive-job-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.archive-status-badge { display: inline-block; padding: 2px 8px; border: 1px solid transparent; border-radius: 999px; font-size: 11px; line-height: 1.5; white-space: nowrap; }
+.archive-status-badge.success { color: var(--success-fg); background: var(--success-bg); border-color: var(--success-fg); }
+.archive-status-badge.error { color: var(--danger-fg); background: var(--danger-bg); border-color: var(--danger-fg); }
+.archive-status-badge.warning { color: var(--warn-fg); background: var(--warn-bg); border-color: var(--warn-fg); }
+.archive-status-badge.running { color: var(--primary); background: var(--primary-light); border-color: var(--primary); }
+.archive-status-badge.neutral { color: var(--muted); background: var(--inset); border-color: var(--border); }
+.archive-mini-progress { width: 100%; height: 6px; margin-bottom: 4px; overflow: hidden; border-radius: 999px; background: var(--panel-2); }
+.archive-mini-progress div { height: 100%; background: var(--primary); transition: width .25s ease; }
+.archive-job-table td:nth-child(4) { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.archive-conflict-count { display: block; color: var(--warn-fg); font-size: 12px; }
+.archive-job-error { display: block; overflow: hidden; color: var(--danger-fg); font-size: 11px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.archive-row-actions { white-space: nowrap; }
+.archive-row-actions .link-btn { padding: 2px 5px; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; color: var(--muted); background: transparent; cursor: pointer; font-size: 18px; }
+.icon-btn:hover { color: var(--text); background: var(--inset); }
+.archive-manifest-dialog { position: fixed; inset: 0; z-index: 2100; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .5); }
+.archive-manifest-dialog[hidden], .archive-active-job[hidden] { display: none; }
+.archive-manifest-panel { display: flex; width: min(900px, 100%); max-height: min(760px, 90vh); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 12px 36px rgba(0, 0, 0, .2); }
+.archive-manifest-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.archive-manifest-head h3 { margin: 0; font-size: 16px; }
+.archive-manifest-content { flex: 1; min-height: 180px; margin: 0; padding: 16px; overflow: auto; color: var(--text); background: var(--inset); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.archive-manifest-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+
+@media (max-width: 900px) {
+  .archive-builder { grid-template-columns: 1fr; }
+  .archive-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .archive-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .archive-active-head { align-items: flex-start; flex-direction: column; }
+  .archive-manifest-dialog { padding: 8px; }
+  .archive-manifest-actions { justify-content: stretch; }
+  .archive-manifest-actions .btn { flex: 1; justify-content: center; }
+}

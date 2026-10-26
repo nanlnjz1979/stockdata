@@ -1,0 +1,611 @@
+"""装载链路：排队、收尾清空、按主键合并、新表可装载。
+
+对应方案文档 6.1 的四个阻断项里能单测的部分：
+- 装载任务不再因「已有任务在跑」而丢失，改为排队；
+- 导入成功后清空待装载目录（不变量：装载完成即归零）；
+- 合并按 (date) 主键去重，不按整行文本，避免浮点格式差异产生重复行；
+- ETF 日线 / 指数日线 / ETF 复权因子进入可装载白名单。
+"""
+
+import json
+import os
+import tempfile
+from unittest.mock import patch
+
+from django.conf import settings
+from django.test import SimpleTestCase
+from rest_framework.test import APIClient, APIRequestFactory
+
+from views import restore_backup
+from views.restore_rows import _get_restore_columns, _get_restore_schema
+
+
+class LoadQueueTests(SimpleTestCase):
+    """装载单并发，但不能丢任务。"""
+
+    def setUp(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def tearDown(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def test_second_job_is_queued_not_rejected(self):
+        with patch.object(restore_backup, '_launch_load_job') as launch:
+            first = restore_backup.start_load_pipeline('data/daily', 'data/daily_append', 'stock_daily')
+            second = restore_backup.start_load_pipeline('data/adjust_factors', 'data/adjust_factors', 'fq_factor')
+
+        self.assertEqual(first['status'], 'running')
+        self.assertEqual(second['status'], 'queued')
+        self.assertEqual(second['queue_position'], 1)
+        # 只启动第一个；第二个等前一个结束
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(restore_backup._load_queue, [second['job_id']])
+
+    def test_sync_caller_still_gets_busy_error(self):
+        # 申万采集要同步拿结果，忙时必须立刻报错而不是排队
+        with patch.object(restore_backup, '_launch_load_job'):
+            restore_backup.start_load_pipeline('data/daily', 'data/daily_append', 'stock_daily')
+            with self.assertRaises(restore_backup.PipelineBusy):
+                restore_backup.run_load_pipeline_sync('data/sw_index_download', 'data/sw_index_append', 'sw_index')
+
+    def test_next_job_is_promoted_after_finish(self):
+        with patch.object(restore_backup, '_launch_load_job') as launch:
+            restore_backup.start_load_pipeline('data/daily', 'data/daily_append', 'stock_daily')
+            second = restore_backup.start_load_pipeline('data/adjust_factors', 'data/adjust_factors', 'fq_factor')
+            launch.reset_mock()
+
+            restore_backup._start_next_load_job()
+
+        promoted = restore_backup._merge_jobs[second['job_id']]
+        self.assertEqual(promoted['status'], 'running')
+        self.assertEqual(promoted['queue_position'], 0)
+        self.assertEqual(restore_backup._active_merge_job_id, second['job_id'])
+        launch.assert_called_once()
+
+    def test_queue_releases_slot_when_empty(self):
+        with patch.object(restore_backup, '_launch_load_job'):
+            restore_backup.start_load_pipeline('data/daily', 'data/daily_append', 'stock_daily')
+        restore_backup._start_next_load_job()
+        self.assertIsNone(restore_backup._active_merge_job_id)
+
+
+class ClearAppendDirTests(SimpleTestCase):
+    """导入成功后待装载目录必须为空；快照型（同一目录）不能动。"""
+
+    def _make(self, root):
+        main = os.path.join(root, 'data', 'daily')
+        append = os.path.join(root, 'data', 'daily_append')
+        os.makedirs(main, exist_ok=True)
+        os.makedirs(append, exist_ok=True)
+        for name in ('000001.csv', '600000.csv'):
+            open(os.path.join(append, name), 'w').close()
+        open(os.path.join(main, '000001.csv'), 'w').close()
+        return main, append
+
+    def test_append_files_removed_after_success(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            main, append = self._make(root)
+            removed = restore_backup._clear_append_dir_after_load('data/daily', 'data/daily_append')
+
+            self.assertEqual(removed, 2)
+            self.assertEqual(os.listdir(append), [])
+            # 完整目录一份都不能少
+            self.assertTrue(os.path.exists(os.path.join(main, '000001.csv')))
+
+    def test_same_directory_is_untouched(self):
+        # 复权因子/财务/成份是快照型，main 与 append 指向同一目录
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            main, _ = self._make(root)
+            removed = restore_backup._clear_append_dir_after_load('data/daily', 'data/daily')
+
+            self.assertEqual(removed, 0)
+            self.assertTrue(os.path.exists(os.path.join(main, '000001.csv')))
+
+
+class LoadPipelineEndToEndTests(SimpleTestCase):
+    """整条装载链路：合并 → 打包 → 导入 → 清空待装载。
+
+    这是最容易坏、坏了又不立刻报错的一段：合并没写进去、导入失败却清了目录、
+    清空失败导致下次重扫，都只有到「库里没数据」时才被发现。
+    """
+
+    def setUp(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def tearDown(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def test_pipeline_writes_all_csv_imports_and_clears_append(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, 'import_csv_to_database',
+                          return_value=(True, '导入成功', {})) as importer, \
+             patch.object(restore_backup, '_table_latest_date', return_value='2026-10-21'):
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job('data/daily', 'data/daily_append', 'stock_daily')
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily'
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed')
+            self.assertEqual(finished['table_latest_date'], '2026-10-21')
+            self.assertEqual(finished['append_cleared'], 1)
+            self.assertEqual(os.listdir(os.path.join(root, 'data/daily_append')), [])
+            # 合并后的完整文件要同时含两天
+            with open(os.path.join(root, 'data/daily/000001.csv'), encoding='utf-8') as f:
+                self.assertEqual(len(f.read().splitlines()), 3)
+            self.assertTrue(importer.called)
+            # 打包产物是临时文件，导入后应删掉
+            self.assertFalse(os.path.exists(os.path.join(root, 'data/daily/all.csv')))
+
+    def test_etf_daily_pipeline_keeps_all_columns(self):
+        # ETF 日线 10 列（2026-10-24 起无 change/turnover），比股票日线多振幅/涨跌幅。
+        # 合并与投影必须按 etf_daily 的 schema 走，否则这几列会被悄悄丢掉。
+        header = ('code,date,open,close,high,low,volume,amount,'
+                  'amplitude,pct_change\n')
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, 'import_csv_to_database',
+                          return_value=(True, '导入成功', {})) as importer, \
+             patch.object(restore_backup, '_table_latest_date', return_value='2026-10-21'):
+            for sub in ('data/etf_daily', 'data/etf_daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            with open(os.path.join(root, 'data/etf_daily/510300.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '510300,2026-10-20,1,1,1,1,100,100,1,1\n')
+            with open(os.path.join(root, 'data/etf_daily_append/510300.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '510300,2026-10-21,2,2,2,2,200,200,2,2\n')
+
+            job = restore_backup._register_load_job(
+                'data/etf_daily', 'data/etf_daily_append', 'etf_daily'
+            )
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/etf_daily', 'data/etf_daily_append', 'etf_daily'
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed')
+            self.assertEqual(finished['append_cleared'], 1)
+
+            with open(os.path.join(root, 'data/etf_daily/510300.csv'), encoding='utf-8') as f:
+                lines = f.read().splitlines()
+            self.assertEqual(lines[0], header.strip())
+            self.assertEqual(len(lines), 3)
+            schema = importer.call_args.kwargs['schema']
+            self.assertIn('amplitude', schema)
+            self.assertIn('pct_change', schema)
+            self.assertNotIn('turnover', schema)
+
+    def test_index_daily_pipeline_keeps_name_column(self):
+        # 指数日线 8 列，比股票日线多 name，且 date 在第 3 列。
+        # 合并与投影必须按 index_daily 的 schema 走，否则 name 会被悄悄丢掉。
+        header = 'code,name,date,open,close,high,low,volume\n'
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, 'import_csv_to_database',
+                          return_value=(True, '导入成功', {})) as importer, \
+             patch.object(restore_backup, '_table_latest_date', return_value='2026-10-21'):
+            for sub in ('data/index_daily', 'data/index_daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            with open(os.path.join(root, 'data/index_daily/000300.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000300,沪深300,2026-10-20,1,1,1,1,100\n')
+            with open(os.path.join(root, 'data/index_daily_append/000300.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000300,沪深300,2026-10-21,2,2,2,2,200\n')
+
+            job = restore_backup._register_load_job(
+                'data/index_daily', 'data/index_daily_append', 'index_daily'
+            )
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/index_daily', 'data/index_daily_append', 'index_daily'
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed')
+            self.assertEqual(finished['append_cleared'], 1)
+
+            with open(os.path.join(root, 'data/index_daily/000300.csv'), encoding='utf-8') as f:
+                lines = f.read().splitlines()
+            self.assertEqual(lines[0], header.strip())
+            self.assertEqual(len(lines), 3)
+            schema = importer.call_args.kwargs['schema']
+            self.assertIn('name', schema)
+            self.assertIn('volume', schema)
+
+    def test_failed_import_keeps_append_dir(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, 'import_csv_to_database',
+                          return_value=(False, '导入失败: 连接被拒绝', None)):
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job('data/daily', 'data/daily_append', 'stock_daily')
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily'
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'failed')
+            self.assertIn('导入失败', finished['error'])
+            # 失败绝不能清空待装载目录，否则这批数据既没进库也没了源文件
+            self.assertEqual(os.listdir(os.path.join(root, 'data/daily_append')), ['000001.csv'])
+
+    def test_explicit_delta_mode_uses_delta_loader(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_load_merged_archive',
+                          return_value={'rows': 1, 'message': '增量导入成功'}) as loader:
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job('data/daily', 'data/daily_append', 'stock_daily')
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily',
+                mode='merge_load_delta',
+            )
+
+            loader.assert_called_once()
+            self.assertEqual(loader.call_args.kwargs['mode'], 'merge_load_delta')
+            self.assertEqual(restore_backup._merge_jobs[job['job_id']]['status'], 'completed')
+
+    def test_explicit_full_mode_uses_shadow_loader(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_load_merged_archive',
+                          return_value={'rows': 1, 'message': '全量导入成功'}) as loader:
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job('data/daily', 'data/daily_append', 'stock_daily')
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily',
+                mode='merge_load_full',
+            )
+
+            loader.assert_called_once()
+            self.assertEqual(loader.call_args.kwargs['mode'], 'merge_load_full')
+            self.assertEqual(restore_backup._merge_jobs[job['job_id']]['status'], 'completed')
+
+
+class PendingLoadTests(SimpleTestCase):
+    """待装载扫描与一键装载：只统计真正有待装载目录的数据集。"""
+
+    def setUp(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def tearDown(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def _make_dirs(self, root):
+        for sub in ('data/daily', 'data/daily_append', 'data/sw_index_download',
+                    'data/sw_index_append', 'data/adjust_factors'):
+            os.makedirs(os.path.join(root, sub), exist_ok=True)
+        for name in ('000001.csv', '600000.csv'):
+            open(os.path.join(root, 'data', 'daily_append', name), 'w').close()
+        open(os.path.join(root, 'data', 'sw_index_append', '801010.csv'), 'w').close()
+        # 快照型：目录里是全部数据，不是待装载
+        open(os.path.join(root, 'data', 'adjust_factors', '000001.csv'), 'w').close()
+
+    def test_summary_counts_only_append_dirs(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            self._make_dirs(root)
+            summary = restore_backup.pending_load_summary()
+
+        by_table = {item['table_name']: item for item in summary['items']}
+        self.assertEqual(by_table['stock_daily']['pending_files'], 2)
+        self.assertEqual(by_table['sw_index']['pending_files'], 1)
+        # 快照型数据集没有「待装载」概念，不能计入
+        self.assertNotIn('fq_factor', by_table)
+        self.assertEqual(summary['total'], 3)
+
+    def test_missing_directory_is_zero(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            summary = restore_backup.pending_load_summary()
+        self.assertEqual(summary['total'], 0)
+
+    def test_queue_pending_skips_empty_sources(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_launch_load_job'):
+            self._make_dirs(root)
+            queued = restore_backup.queue_pending_loads()
+
+        self.assertEqual({item['table_name'] for item in queued}, {'stock_daily', 'sw_index'})
+        self.assertEqual(len(restore_backup._merge_jobs), 2)
+        # 第一个直接跑，第二个排队
+        statuses = sorted(job['status'] for job in restore_backup._merge_jobs.values())
+        self.assertEqual(statuses, ['queued', 'running'])
+
+    def test_queue_skips_sources_already_loading(self):
+        # 待装载目录要等装载成功才清空，重复点「立即装载」不能把同一批文件排两遍
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_launch_load_job'):
+            self._make_dirs(root)
+            restore_backup.queue_pending_loads()
+            again = restore_backup.queue_pending_loads()
+
+        self.assertEqual(again, [])
+        self.assertEqual(len(restore_backup._merge_jobs), 2)
+
+    def test_endpoint_reports_nothing_to_load(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            response = APIClient().post('/api/restore/load_pending/')
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body['success'])
+        self.assertEqual(body['queued'], [])
+
+    def test_endpoint_queues_pending_sources(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_launch_load_job'):
+            self._make_dirs(root)
+            response = APIClient().post('/api/restore/load_pending/')
+
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(body['success'])
+        self.assertEqual(len(body['queued']), 2)
+        self.assertIn('3 个文件', body['message'])
+
+
+class MergeByDateTests(SimpleTestCase):
+    """合并按 date 去重：同一交易日以追加目录为准，不产生重复行。"""
+
+    def _merge(self, main_lines, append_lines):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root):
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            main = os.path.join(root, 'data', 'daily', '000001.csv')
+            append = os.path.join(root, 'data', 'daily_append', '000001.csv')
+            with open(main, 'w', encoding='utf-8') as f:
+                f.write('code,date,open,close,high,low,volume,amount,turnover\n')
+                f.writelines(main_lines)
+            with open(append, 'w', encoding='utf-8') as f:
+                f.write('code,date,open,close,high,low,volume,amount,turnover\n')
+                f.writelines(append_lines)
+
+            request = APIRequestFactory().post(
+                '/api/restore/mergeItem/',
+                data=json.dumps({
+                    'main_path': 'data/daily',
+                    'append_path': 'data/daily_append',
+                    'stock_code': '000001',
+                }),
+                content_type='application/json',
+            )
+            response = restore_backup.MergeStockItem.as_view()(request)
+
+            with open(main, encoding='utf-8') as f:
+                lines = f.read().splitlines()
+        return response, lines
+
+    def test_same_date_is_overwritten_not_duplicated(self):
+        # 同一交易日、浮点格式不同：按整行文本比对会被判成「新增」
+        response, lines = self._merge(
+            main_lines=['000001,2026-10-20,1.0,1.0,1.0,1.0,100,100.0,0.1\n'],
+            append_lines=['000001,2026-10-20,1.000,1.000,1.000,1.000,120,120.0,0.2\n'],
+        )
+        self.assertEqual(response.status_code, 200)
+        body = json.loads(response.content)
+        self.assertTrue(body['success'])
+        self.assertEqual(body['new_lines_added'], 0)
+        # 表头 + 一行，且取追加目录的值
+        self.assertEqual(len(lines), 2)
+        self.assertIn('120', lines[1])
+
+    def test_new_date_is_appended_in_order(self):
+        response, lines = self._merge(
+            main_lines=['000001,2026-10-20,1,1,1,1,100,100.0,0.1\n'],
+            append_lines=[
+                '000001,2026-10-21,2,2,2,2,200,200.0,0.2\n',
+                '000001,2026-10-19,3,3,3,3,300,300.0,0.3\n',
+            ],
+        )
+        body = json.loads(response.content)
+        self.assertEqual(body['new_lines_added'], 2)
+        dates = [line.split(',')[1] for line in lines[1:]]
+        self.assertEqual(dates, ['2026-10-19', '2026-10-20', '2026-10-21'])
+
+
+class LoadableTablesTests(SimpleTestCase):
+    """三张原先直插的表要能被恢复页识别，列定义与 DDL 对齐。"""
+
+    def test_new_tables_are_loadable(self):
+        for table in ('etf_daily', 'index_daily', 'etf_fq_factor'):
+            self.assertIn(table, restore_backup.LOADABLE_TABLES)
+
+    def test_etf_daily_is_a_load_source(self):
+        # ETF 日线改走 CSV 后要能被「立即装载」扫描到
+        tables = [item[0] for item in restore_backup.LOAD_SOURCES]
+        self.assertIn('etf_daily', tables)
+
+    def test_etf_fq_factor_is_a_snapshot_load_source(self):
+        # ETF 复权因子是快照型：单目录，main 与 append 指向同一处，
+        # 装载链路会自动跳过合并阶段
+        sources = {item[0]: item for item in restore_backup.LOAD_SOURCES}
+        self.assertIn('etf_fq_factor', sources)
+        self.assertEqual(sources['etf_fq_factor'][2], 'data/etf_factors')
+        self.assertEqual(sources['etf_fq_factor'][3], 'data/etf_factors')
+
+    def test_index_daily_is_a_load_source(self):
+        # 指数日线改走 CSV 后要能被「立即装载」扫描到，目录成对出现
+        sources = {item[0]: item for item in restore_backup.LOAD_SOURCES}
+        self.assertIn('index_daily', sources)
+        self.assertEqual(sources['index_daily'][2], 'data/index_daily')
+        self.assertEqual(sources['index_daily'][3], 'data/index_daily_append')
+
+    def test_schema_columns(self):
+        self.assertEqual(
+            _get_restore_columns('etf_daily'),
+            ['code', 'date', 'open', 'close', 'high', 'low', 'volume', 'amount',
+             'amplitude', 'pct_change'],
+        )
+        self.assertEqual(
+            _get_restore_columns('index_daily'),
+            ['code', 'name', 'date', 'open', 'close', 'high', 'low', 'volume'],
+        )
+        self.assertEqual(_get_restore_columns('etf_fq_factor'), ['code', 'date', 'qfq', 'hfq'])
+
+    def test_timestamp_column_is_date(self):
+        for table in ('etf_daily', 'index_daily', 'etf_fq_factor'):
+            _, timestamp_col = _get_restore_schema(table)
+            self.assertEqual(timestamp_col, 'date')
+
+
+class FreshnessTests(SimpleTestCase):
+    """数据新鲜度：按各表 SLA 分档，取不到数据不抛异常。"""
+
+    def setUp(self):
+        # 结果带 60 秒缓存，测试之间要清掉，否则第二个用例读到上一个的快照
+        from views import freshness_view
+        freshness_view._reset_cache()
+
+    def _collect(self, latest):
+        class Conn:
+            def execute(self, sql, params=None):
+                return [(latest,)]
+
+        with patch('db.db_pool.get_conn', return_value=Conn()), \
+             patch('db.db_pool.put_conn'):
+            from views.freshness_view import collect_freshness
+            return collect_freshness()
+
+    def test_recent_date_is_ok(self):
+        from datetime import date, timedelta
+        items = self._collect(date.today() - timedelta(days=1))
+        self.assertEqual(items['stock_daily']['state'], 'ok')
+        self.assertEqual(items['stock_daily']['lag_days'], 1)
+
+    def test_lag_beyond_double_sla_is_stale(self):
+        from datetime import date, timedelta
+        items = self._collect(date.today() - timedelta(days=5))
+        # 日线 SLA 1 天，超两倍即 stale；复权因子 SLA 7 天仍算 ok
+        self.assertEqual(items['stock_daily']['state'], 'stale')
+        self.assertEqual(items['fq_factor']['state'], 'ok')
+
+    def test_empty_table_reports_empty(self):
+        items = self._collect(None)
+        self.assertEqual(items['stock_daily']['state'], 'empty')
+
+    def test_result_is_cached_for_a_minute(self):
+        from datetime import date, timedelta
+        first = self._collect(date.today() - timedelta(days=1))
+        # 数据变了但缓存未过期：仍然返回上一份快照，避免每 3 秒查 7 张表
+        second = self._collect(date.today() - timedelta(days=5))
+        self.assertEqual(first['stock_daily']['latest'], second['stock_daily']['latest'])
+
+    def test_endpoint_returns_items(self):
+        from datetime import date
+        class Conn:
+            def execute(self, sql, params=None):
+                return [(date.today(),)]
+
+        with patch('db.db_pool.get_conn', return_value=Conn()), \
+             patch('db.db_pool.put_conn'):
+            response = APIClient().get('/api/stocks/data/freshness')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertIn('stock_daily', response.data['items'])
+
+
+class EtfCoverageTests(SimpleTestCase):
+    """ETF 历史覆盖率：新鲜度看 max(date) 发现不了「只有最近几天」，这个能。"""
+
+    def setUp(self):
+        from views import freshness_view
+        freshness_view._reset_cache()
+        # 覆盖率是独立缓存，也要清
+        freshness_view._coverage_cache['at'] = 0.0
+        freshness_view._coverage_cache['data'] = None
+
+    def tearDown(self):
+        from views import freshness_view
+        freshness_view._reset_cache()
+        freshness_view._coverage_cache['at'] = 0.0
+        freshness_view._coverage_cache['data'] = None
+
+    def _collect(self, rows):
+        class Conn:
+            def execute(self, sql, params=None):
+                return rows
+
+        with patch('db.db_pool.get_conn', return_value=Conn()), \
+             patch('db.db_pool.put_conn'):
+            from views.freshness_view import collect_etf_coverage
+            return collect_etf_coverage()
+
+    def test_mostly_missing_history_is_stale(self):
+        # 1581 只里只有 11 只有历史（2026-10-24 实测数据）
+        rows = [(1581, 11, None)]
+        coverage = self._collect(rows)
+        self.assertEqual(coverage['total'], 1581)
+        self.assertEqual(coverage['covered'], 11)
+        self.assertEqual(coverage['partial'], 1570)
+        self.assertEqual(coverage['state'], 'stale')
+
+    def test_good_coverage_is_ok(self):
+        coverage = self._collect([(1600, 1200, None)])
+        self.assertEqual(coverage['state'], 'ok')
+
+    def test_empty_table_is_empty(self):
+        coverage = self._collect([(0, 0, None)])
+        self.assertEqual(coverage['state'], 'empty')
+
+    def test_query_error_is_error_not_crash(self):
+        class Conn:
+            def execute(self, sql, params=None):
+                raise RuntimeError('clickhouse down')
+
+        with patch('db.db_pool.get_conn', return_value=Conn()), \
+             patch('db.db_pool.put_conn'):
+            from views.freshness_view import collect_etf_coverage
+            coverage = collect_etf_coverage()
+        self.assertEqual(coverage['state'], 'error')
+
+    def test_result_is_cached(self):
+        self._collect([(100, 90, None)])
+        # 第二次查询换数据，缓存期内仍返回第一份
+        coverage = self._collect([(100, 1, None)])
+        self.assertEqual(coverage['covered'], 90)

@@ -1,6 +1,6 @@
 """把 `sw_index` 表从旧 44 列迁移到新 14 列（akshare 源），并重建 `sw_index_v` 视图。
 
-背景：`db_script/sw_index.sql` 用的是 `CREATE TABLE IF NOT EXISTS`——旧表已存在时
+背景：`db/sql/sw_index.sql` 用的是 `CREATE TABLE IF NOT EXISTS`——旧表已存在时
 不会重建，导致表其实一直是旧的 44 列，而 `sw_akshare_update` 写 14 列会报
 ``No such column volume``。本命令负责真正完成这次迁移。
 
@@ -8,8 +8,8 @@
 
 1. 校验当前 `sw_index` 是旧 44 列结构，且 `sw_index_legacy` 尚不存在（存在则中止，避免覆盖）。
 2. `RENAME TABLE default.sw_index TO default.sw_index_legacy`（旧数据归档，不删）。
-3. 执行 `db_script/sw_index.sql` 建新 14 列表。
-4. 执行 `db_script/sw_index_v.sql` 重建视图。
+3. 执行 `db/sql/sw_index.sql` 建新 14 列表。
+4. 执行 `db/sql/sw_index_v.sql` 重建视图。
 
 用法::
 
@@ -49,7 +49,7 @@ def _statements(sql_text):
 
 
 def _run_sql_file(conn, filename):
-    path = os.path.join(str(settings.BASE_DIR), "db_script", filename)
+    path = os.path.join(str(settings.BASE_DIR), "db", "sql", filename)
     with open(path, encoding="utf-8") as handle:
         sql_text = handle.read()
     count = 0

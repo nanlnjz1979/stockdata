@@ -19,23 +19,107 @@
   const backupBtn = qs('#backupBtn');
   const backupStatus = qs('#backupStatus');
   const backupTable = qs('#backupTable');
-  
+
+  function formatBackupSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+
+  function formatBackupTime(value) {
+    if (!value) return '-';
+    return String(value).replace('T', ' ').slice(0, 19);
+  }
+
+  function renderBackups(items) {
+    if (!backupTable) return;
+    if (!items || items.length === 0) {
+      backupTable.innerHTML = '<tr><td colspan="5" class="empty-cell">暂无备份</td></tr>';
+      return;
+    }
+    backupTable.innerHTML = items.map(it => {
+      const statusText = it.status === 'ok' ? '成功'
+        : it.status === 'partial' ? '部分成功（ClickHouse 不可用）' : '未知';
+      const error = it.error
+        ? `<div class="muted" style="font-size:12px;">${escapeHtml(it.error)}</div>` : '';
+      return `<tr>
+        <td>${escapeHtml(it.name)}</td>
+        <td>${escapeHtml(formatBackupTime(it.created_at))}</td>
+        <td>${escapeHtml(formatBackupSize(it.size))}</td>
+        <td>${escapeHtml(statusText)}${error}</td>
+        <td class="nowrap">
+          <a class="btn outline" style="text-decoration:none;" href="${API_BASE}/api/backup/download?name=${encodeURIComponent(it.name)}">下载</a>
+          <button class="btn outline danger backup-del" data-name="${escapeHtml(it.name)}">删除</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadBackups() {
+    if (!backupTable) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/backup/list`);
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || '读取失败');
+      renderBackups(data.items || []);
+    } catch (error) {
+      console.error('读取备份列表失败:', error);
+      backupTable.innerHTML = '<tr><td colspan="5" class="empty-cell">读取备份列表失败</td></tr>';
+    }
+  }
+
   if (backupBtn) {
     backupBtn.addEventListener('click', async () => {
       try {
         backupBtn.disabled = true;
-        backupStatus.textContent = '备份功能尚未实现';
-        toast('备份功能尚未实现，后端API待开发');
+        backupStatus.textContent = '备份中…';
+        const res = await fetch(`${API_BASE}/api/backup/run`, { method: 'POST' });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || '备份失败');
+        backupStatus.textContent = data.item && data.item.status === 'partial'
+          ? '备份完成（ClickHouse 不可用，仅含 SQLite）' : '备份完成';
+        toast('备份完成');
+        await loadBackups();
       } catch (error) {
         console.error('备份失败:', error);
-        backupStatus.textContent = '备份失败！';
+        backupStatus.textContent = '备份失败：' + (error.message || error);
       } finally {
-        setTimeout(() => {
-          backupBtn.disabled = false;
-          backupStatus.textContent = '就绪';
-        }, 2000);
+        backupBtn.disabled = false;
+        setTimeout(() => { backupStatus.textContent = '就绪'; }, 4000);
       }
     });
+  }
+
+  if (backupTable) {
+    backupTable.addEventListener('click', (e) => {
+      const btn = e.target.closest('.backup-del');
+      if (!btn) return;
+      const name = btn.getAttribute('data-name');
+      const doDelete = async () => {
+        try {
+          const res = await fetch(`${API_BASE}/api/backup/delete?name=${encodeURIComponent(name)}`, { method: 'DELETE' });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || '删除失败');
+          toast('已删除备份');
+          await loadBackups();
+        } catch (error) {
+          toast('删除失败：' + (error.message || error));
+        }
+      };
+      if (window.showConfirmDialog) {
+        window.showConfirmDialog({
+          title: '删除备份',
+          bodyHtml: `确定删除 <strong>${escapeHtml(name)}</strong>？该操作不可恢复。`,
+          confirmText: '删除',
+          onConfirm: doDelete,
+        });
+      } else if (confirm(`确定删除 ${name}？`)) {
+        doDelete();
+      }
+    });
+    loadBackups();
   }
   
   // 执行恢复功能
@@ -128,11 +212,11 @@
     
     // 设置日志内容 - 在一行中显示开始信息和结果信息
     logItem.innerHTML = `
-      <div class="listview-column time">${timeStr}</div>
-      <div class="listview-column stock-code">${code || '-'}</div>
-      <div class="listview-column type">${dataType}</div>
+      <div class="listview-column time">${escapeHtml(timeStr)}</div>
+      <div class="listview-column stock-code">${escapeHtml(code || '-')}</div>
+      <div class="listview-column type">${escapeHtml(dataType)}</div>
       <div class="listview-column message">
-        ${message}${resultMessage ? `<span class="result-message"> → ${resultMessage}</span>` : ''}
+        ${escapeHtml(message)}${resultMessage ? `<span class="result-message"> → ${escapeHtml(resultMessage)}</span>` : ''}
       </div>
       <div class="listview-column status">
         ${resultStatus ? `<span class="status-badge ${resultStatusClass}">${resultStatusHtml}</span>` : 
@@ -274,20 +358,36 @@
     return useCluster ? 'stock_daily_all' : 'stock_daily';
   }
 
-  function formatRestoreImportSummary(importResult) {
-    if (!importResult || typeof importResult !== 'object') {
-      return '';
-    }
-
-    const summaryParts = [];
-    if (importResult.batch_count) {
-      summaryParts.push(`分 ${importResult.batch_count} 批导入`);
-    }
-    if (importResult.row_count) {
-      summaryParts.push(`导入 ${importResult.row_count} 行`);
-    }
-
-    return summaryParts.join('，');
+  // 全量装载（合并 → 导入）是后台任务：提交后按 task_id 轮询，
+  // 由 progress.stage 决定进度条位置，结束时拿到 TaskRun 的终态。
+  function waitForRestoreTask(taskId, onProgress, { intervalMs = 3000, timeoutMs = 6 * 3600 * 1000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve, reject) => {
+      const tick = async () => {
+        if (Date.now() > deadline) {
+          reject(new Error('等待导入超时（任务可能仍在后台执行，可稍后查看任务状态页）'));
+          return;
+        }
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/restore/process_all/?task_id=${encodeURIComponent(taskId)}`,
+            { headers: { Accept: 'application/json' } }
+          );
+          const data = await res.json();
+          if (!res.ok || !data.success) throw new Error(data.message || `HTTP ${res.status}`);
+          const task = data.task || {};
+          if (onProgress) onProgress(data.progress || {}, task);
+          if (task.status === 'queued' || task.status === 'running') {
+            setTimeout(tick, intervalMs);
+          } else {
+            resolve(task);
+          }
+        } catch (err) {
+          reject(err);
+        }
+      };
+      tick();
+    });
   }
 
   async function runRestoreAllTask({
@@ -326,37 +426,38 @@
         body: JSON.stringify({ path, table_name: tableName })
       });
 
-      progressBar.style.width = '80%';
-      progressText.textContent = '80% (导入中)';
+      const submitted = await response.json();
+      if (!response.ok || !submitted.success) {
+        throw new Error(submitted.message || `API请求失败: ${response.status}`);
+      }
 
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || `API请求失败: ${response.status}`);
+      // 合并 + 导入是后台任务：按 task_id 轮询，stage 决定进度条位置
+      progressBar.style.width = '30%';
+      progressText.textContent = '30% (合并中)';
+      const task = await waitForRestoreTask(submitted.task_id, (progress) => {
+        if (progress.stage === 'importing') {
+          progressBar.style.width = '70%';
+          progressText.textContent = '70% (导入中)';
+        } else if (progress.stage === 'merging') {
+          progressBar.style.width = '30%';
+          progressText.textContent = '30% (合并中)';
+        }
+      });
+
+      if (task.status === 'failed') {
+        throw new Error(task.result || '导入失败');
       }
 
       if (showMergedFile) {
         displayStockList(['all.csv']);
       }
 
-      const importSummary = formatRestoreImportSummary(result.import_result);
-
-      addLogEntry(
-        'all',
-        `已生成 ${result.merged_file || 'all.csv'}`,
-        'info',
-        `合并 ${result.merged_file_count || 0} 个文件，共 ${result.merged_row_count || 0} 行${result.normalized_file_count ? `，标准化 ${result.normalized_file_count} 个异构文件` : ''}${importSummary ? `，${importSummary}` : ''}`,
-        'success',
-        dataType
-      );
-
       progressBar.style.width = '100%';
       progressText.textContent = '100% (已完成)';
-      statusElement.textContent = importSummary ? `全量恢复完成（${importSummary}）！` : '全量恢复完成！';
-
-      const summaryMessage = result.message || '全量恢复成功';
-      const resultDetail = importSummary ? `导入表: ${tableName}，${importSummary}` : `导入表: ${tableName}`;
-      addLogEntry('', summaryMessage, 'success', resultDetail, 'success', dataType);
-      toast(importSummary ? `${summaryMessage}（${importSummary}）` : summaryMessage);
+      const summaryMessage = task.result || '全量恢复成功';
+      statusElement.textContent = '全量恢复完成！';
+      addLogEntry('', summaryMessage, 'success', `导入表: ${tableName}`, 'success', dataType);
+      toast(summaryMessage);
 
       setTimeout(() => {
         progressContainer.style.display = 'none';
@@ -718,7 +819,7 @@
     };
     const addPipelineLog = (message, color) => {
       if (!logEl) return;
-      logEl.innerHTML += `<div style="color:${color || '#555'}">${message}</div>`;
+      logEl.innerHTML += `<div style="color:${color || 'var(--muted)'}">${escapeHtml(message)}</div>`;
       logEl.scrollTop = logEl.scrollHeight;
     };
 
@@ -1285,10 +1386,422 @@
   });
 })();
 
+(function initDataArchivePage() {
+  const section = qs('#data-archive');
+  if (!section) return;
+
+  const API_PATH = `${API_BASE}/api/data-archives`;
+  const ACTIVE_STATUSES = new Set([
+    'queued', 'exporting', 'merging', 'validating', 'loading_delta',
+    'loading_shadow', 'committing_files', 'committing_clickhouse',
+  ]);
+  const RETRYABLE_STATUSES = new Set(['failed', 'export_failed', 'load_failed', 'validation_failed', 'needs_recovery']);
+  const STATUS_LABELS = {
+    queued: '排队中', exporting: '导出中', merging: '合并中', validating: '校验中',
+    loading_delta: '增量装载中', loading_shadow: '影子表装载中',
+    committing_files: '提交文件中', committing_clickhouse: '提交数据库中',
+    completed: '已完成', partial: '部分完成', failed: '失败', source_changed: '源文件已变化',
+    validation_failed: '校验失败', export_failed: '导出失败', load_failed: '装载失败',
+    needs_recovery: '待恢复', cancelled: '已取消',
+  };
+  const PHASE_LABELS = {
+    queued: '等待后台 worker 开始', exporting: '导出 ClickHouse 数据', merging: '合并正式目录与待处理目录',
+    validating: '校验合并结果', loading: '装载合并结果到 ClickHouse', committing: '提交归档文件', completed: '归档已完成',
+  };
+  const MODE_LABELS = {
+    merge_load_delta: '增量合并装载',
+    merge_load_full: '全量合并装载',
+  };
+
+  const datasetOptions = qs('#archiveDatasetOptions');
+  const datasetToggle = qs('#archiveDatasetToggle');
+  const createBtn = qs('#archiveCreateBtn');
+  const refreshBtn = qs('#archiveRefreshBtn');
+  const formStatus = qs('#archiveFormStatus');
+  const datasetMessage = qs('#archiveDatasetMessage');
+  const jobsStatus = qs('#archiveJobsStatus');
+  const jobsTable = qs('#archiveJobsTable');
+  const activeJob = qs('#archiveActiveJob');
+  const activeJobId = qs('#archiveActiveJobId');
+  const activeStatus = qs('#archiveActiveStatus');
+  const activeProgressBar = qs('#archiveActiveProgressBar');
+  const activeProgressText = qs('#archiveActiveProgressText');
+  const activePhase = qs('#archiveActivePhase');
+  const activeDetail = qs('#archiveActiveDetail');
+  const activeMetrics = qs('#archiveActiveMetrics');
+  const activeRuntime = qs('#archiveActiveRuntime');
+  const activeError = qs('#archiveActiveError');
+  const manifestDialog = qs('#archiveManifestDialog');
+  const manifestContent = qs('#archiveManifestContent');
+  const manifestDownload = qs('#archiveManifestDownload');
+
+  const state = { datasets: [], jobs: new Map(), pollTimer: null, manifest: null, manifestJobId: null, eta: new Map() };
+
+  function count(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toLocaleString('zh-CN') : '-';
+  }
+
+  function time(value) {
+    return value ? String(value).replace('T', ' ').slice(0, 19) : '-';
+  }
+
+  function duration(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0) return '统计中';
+    const total = Math.round(value);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours) return `${hours}小时${minutes}分`;
+    if (minutes) return `${minutes}分${secs}秒`;
+    return `${secs}秒`;
+  }
+
+  function rememberEta(job) {
+    if (!job || job.status === 'completed' || job.status === 'failed') {
+      if (job?.job_id) state.eta.delete(job.job_id);
+      return;
+    }
+    const value = Number(job.eta_seconds);
+    if (Number.isFinite(value) && value >= 0) {
+      state.eta.set(job.job_id, { seconds: value, receivedAt: Date.now() });
+    }
+  }
+
+  function statusLabel(status) {
+    return STATUS_LABELS[status] || status || '未知';
+  }
+
+  function statusClass(status) {
+    if (status === 'completed') return 'success';
+    if (RETRYABLE_STATUSES.has(status) || status === 'failed') return 'error';
+    if (status === 'partial' || status === 'source_changed' || status === 'needs_recovery') return 'warning';
+    if (ACTIVE_STATUSES.has(status)) return 'running';
+    return 'neutral';
+  }
+
+  function progress(job) {
+    if (job.status === 'completed') return 100;
+    const total = Number(job.estimated_total_files) || Number(job.total_files) || 0;
+    const completed = Number.isFinite(Number(job.processed_files))
+      ? Number(job.processed_files)
+      : Number(job.completed_files) || 0;
+    return total > 0 ? Math.max(0, Math.min(99, Math.round(completed / total * 100))) : 0;
+  }
+
+  async function requestJson(url, options) {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.success === false) {
+      const error = new Error(data.message || data.error || `HTTP ${response.status}`);
+      error.status = response.status;
+      error.payload = data;
+      throw error;
+    }
+    return data;
+  }
+
+  function renderDatasets() {
+    if (!state.datasets.length) {
+      datasetOptions.innerHTML = '<div class="empty-cell">暂无可归档数据集</div>';
+      createBtn.disabled = true;
+      datasetToggle.disabled = true;
+      return;
+    }
+    datasetOptions.innerHTML = state.datasets.map((item) => `
+      <label class="archive-dataset-option">
+        <input class="archive-dataset-checkbox" type="checkbox" value="${escapeHtml(item.dataset_id)}" checked />
+        <span><strong>${escapeHtml(item.label || item.dataset_id)}</strong><small>${escapeHtml(item.table_name || item.dataset_id)}</small></span>
+      </label>`).join('');
+    createBtn.disabled = false;
+    datasetToggle.disabled = false;
+    updateDatasetToggle();
+  }
+
+  function selectedDatasetIds() {
+    return Array.from(section.querySelectorAll('.archive-dataset-checkbox:checked')).map((input) => input.value);
+  }
+
+  function updateDatasetToggle() {
+    const inputs = Array.from(section.querySelectorAll('.archive-dataset-checkbox'));
+    const allSelected = inputs.length > 0 && inputs.every((input) => input.checked);
+    datasetToggle.textContent = allSelected ? '取消全选' : '全选';
+    datasetToggle.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
+  }
+
+  function renderActive(job) {
+    if (!job) {
+      activeJob.hidden = true;
+      return;
+    }
+    const percent = progress(job);
+    activeJob.hidden = false;
+    activeJobId.textContent = job.job_id ? `#${job.job_id}` : '';
+    activeStatus.className = `archive-status-badge ${statusClass(job.status)}`;
+    activeStatus.textContent = statusLabel(job.status);
+    activeProgressBar.style.width = `${percent}%`;
+    activeProgressBar.setAttribute('aria-valuenow', String(percent));
+    activeProgressText.textContent = `${percent}%`;
+    activePhase.textContent = `${PHASE_LABELS[job.phase] || statusLabel(job.phase)} · ${MODE_LABELS[job.mode] || job.mode || '-'}`;
+    const dataset = datasetNames([job.current_dataset_id]);
+    const currentFile = job.current_file || '-';
+    const itemIndex = Number(job.current_item_index) || 0;
+    const itemTotal = Number(job.current_item_total) || 0;
+    const itemText = itemTotal ? `${count(itemIndex)} / ${count(itemTotal)}` : count(itemIndex);
+    activeDetail.textContent = `当前：${dataset} · ${currentFile} · ${itemText}${job.phase_rate_unit === 'rows' ? ' 行' : ''}`;
+    activeMetrics.innerHTML = [
+      ['文件', `${count(job.completed_files)} / ${count(job.total_files)}`],
+      ['输入行', count(job.input_rows)],
+      ['合并行', count(job.merged_rows)],
+      ['已装载', count(job.loaded_rows)],
+      ['重复', count(job.duplicate_rows)],
+      ['冲突', count(job.conflict_rows)],
+    ].map(([label, value]) => `<span><small>${label}</small><strong>${value}</strong></span>`).join('');
+    const started = job.started_at ? Date.parse(job.started_at) : Date.parse(job.created_at);
+    const elapsed = Number.isFinite(started) ? Math.max(0, (Date.now() - started) / 1000) : null;
+    const etaState = state.eta.get(job.job_id);
+    const liveEta = etaState ? Math.max(0, etaState.seconds - (Date.now() - etaState.receivedAt) / 1000) : job.eta_seconds;
+    const heartbeat = job.last_heartbeat_at ? Date.parse(job.last_heartbeat_at) : NaN;
+    const heartbeatAge = Number.isFinite(heartbeat) ? Math.max(0, (Date.now() - heartbeat) / 1000) : null;
+    const heartbeatText = heartbeatAge === null ? '未收到' : `${Math.round(heartbeatAge)}秒前`;
+    const stale = heartbeatAge !== null && heartbeatAge > 120;
+    activeRuntime.className = `archive-active-runtime${stale ? ' stale' : ''}`;
+    activeRuntime.textContent = `已运行 ${duration(elapsed)} · 速度 ${Number.isFinite(Number(job.progress_rate)) ? `${Number(job.progress_rate).toFixed(1)} 文件/分` : '统计中'} · 预计剩余 ${job.status === 'completed' ? '-' : duration(liveEta)} · 最后心跳 ${heartbeatText}${stale ? ' · 超过 2 分钟未收到后端心跳，请检查日志' : ''}`;
+    const message = job.error_message || (Number(job.conflict_rows) ? `发现 ${count(job.conflict_rows)} 条冲突，请查看 manifest。` : '');
+    activeError.hidden = !message;
+    activeError.textContent = message;
+  }
+
+  function datasetNames(ids) {
+    const labels = new Map(state.datasets.map((item) => [item.dataset_id, item.label || item.dataset_id]));
+    return (ids || []).map((id) => labels.get(id) || id).join('、') || '-';
+  }
+
+  function renderJobs() {
+    const items = Array.from(state.jobs.values()).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    if (!items.length) {
+      jobsTable.innerHTML = '<tr><td colspan="7" class="empty-cell">暂无归档任务</td></tr>';
+      renderActive(null);
+      return;
+    }
+    const current = items.find((job) => ACTIVE_STATUSES.has(job.status)) || items[0];
+    renderActive(current);
+    jobsTable.innerHTML = items.map((job) => {
+      const percent = progress(job);
+      const hasManifest = !!job.manifest_path || job.status === 'completed' || job.status === 'partial';
+      const issue = Number(job.conflict_rows)
+        ? `<span class="archive-conflict-count">冲突 ${count(job.conflict_rows)}</span>` : '';
+      const error = job.error_message ? `<span class="archive-job-error" title="${escapeHtml(job.error_message)}">${escapeHtml(job.error_message)}</span>` : '';
+      const manifestButtons = hasManifest
+        ? `<button class="link-btn archive-manifest" type="button" data-job-id="${escapeHtml(job.job_id)}">查看</button><button class="link-btn archive-download" type="button" data-job-id="${escapeHtml(job.job_id)}">下载</button>`
+        : '';
+      const retryButton = RETRYABLE_STATUSES.has(job.status)
+        ? `<button class="link-btn archive-retry" type="button" data-job-id="${escapeHtml(job.job_id)}">重试</button>` : '';
+      return `<tr>
+        <td class="archive-job-id" title="${escapeHtml(job.job_id)}">${escapeHtml(String(job.job_id || '').slice(0, 12))}</td>
+        <td>${escapeHtml(datasetNames(job.dataset_ids))}</td>
+        <td><span class="archive-status-badge ${statusClass(job.status)}">${escapeHtml(statusLabel(job.status))}</span></td>
+        <td><div class="archive-mini-progress"><div style="width:${percent}%"></div></div><span>${percent}% · ${count(job.completed_files)}/${count(job.total_files)} 文件</span></td>
+        <td>${issue}${error || (!issue ? '<span class="muted">-</span>' : '')}</td>
+        <td class="nowrap muted">${escapeHtml(time(job.created_at))}</td>
+        <td class="archive-row-actions">${manifestButtons}${retryButton || ''}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadDatasets() {
+    try {
+      const data = await requestJson(`${API_PATH}/datasets`);
+      state.datasets = Array.isArray(data.items) ? data.items : [];
+      renderDatasets();
+      datasetMessage.textContent = '';
+    } catch (error) {
+      state.datasets = [];
+      renderDatasets();
+      datasetMessage.textContent = `读取数据集失败：${error.message || error}`;
+      formStatus.textContent = '数据集读取失败';
+    }
+  }
+
+  async function loadJobs() {
+    try {
+      const data = await requestJson(`${API_PATH}/jobs?limit=50`);
+      state.jobs = new Map((Array.isArray(data.items) ? data.items : []).map((job) => {
+        rememberEta(job);
+        return [job.job_id, job];
+      }));
+      jobsStatus.textContent = `已加载 ${state.jobs.size} 条任务记录`;
+      renderJobs();
+      syncPolling();
+    } catch (error) {
+      jobsStatus.textContent = `读取任务失败：${error.message || error}`;
+      jobsTable.innerHTML = '<tr><td colspan="7" class="empty-cell">读取任务失败，请稍后刷新</td></tr>';
+    }
+  }
+
+  async function pollActiveJobs() {
+    const active = Array.from(state.jobs.values()).filter((job) => ACTIVE_STATUSES.has(job.status));
+    if (!active.length) {
+      syncPolling();
+      return;
+    }
+    await Promise.all(active.map(async (job) => {
+      try {
+        const data = await requestJson(`${API_PATH}/jobs/${encodeURIComponent(job.job_id)}`);
+        if (data.job) {
+          rememberEta(data.job);
+          state.jobs.set(data.job.job_id, data.job);
+        }
+      } catch (error) {
+        console.warn('读取归档任务状态失败:', error);
+      }
+    }));
+    renderJobs();
+    syncPolling();
+  }
+
+  function syncPolling() {
+    const hasActive = Array.from(state.jobs.values()).some((job) => ACTIVE_STATUSES.has(job.status));
+    if (hasActive && !state.pollTimer) state.pollTimer = window.setInterval(pollActiveJobs, 3000);
+    if (!hasActive && state.pollTimer) {
+      window.clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  async function createJob() {
+    const datasetIds = selectedDatasetIds();
+    if (!datasetIds.length) {
+      datasetMessage.textContent = '至少选择一个数据集';
+      return;
+    }
+    createBtn.disabled = true;
+    formStatus.textContent = '正在创建任务...';
+    try {
+      const modeInput = section.querySelector('input[name="archiveMode"]:checked');
+      const data = await requestJson(`${API_PATH}/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset_ids: datasetIds, mode: modeInput ? modeInput.value : 'merge_load_delta' }),
+      });
+      if (data.job) {
+        rememberEta(data.job);
+        state.jobs.set(data.job.job_id, data.job);
+      }
+      formStatus.textContent = '任务已创建';
+      datasetMessage.textContent = '';
+      renderJobs();
+      syncPolling();
+      await pollActiveJobs();
+      toast('行情 CSV 归档任务已创建');
+    } catch (error) {
+      formStatus.textContent = '创建失败';
+      datasetMessage.textContent = `创建任务失败：${error.message || error}`;
+      toast(datasetMessage.textContent);
+    } finally {
+      createBtn.disabled = false;
+    }
+  }
+
+  async function fetchManifest(jobId) {
+    const data = await requestJson(`${API_PATH}/jobs/${encodeURIComponent(jobId)}/manifest`);
+    state.manifest = data;
+    state.manifestJobId = jobId;
+    return data;
+  }
+
+  async function openManifest(jobId) {
+    manifestDialog.hidden = false;
+    manifestContent.textContent = '正在读取 manifest...';
+    try {
+      const data = await fetchManifest(jobId);
+      manifestContent.textContent = JSON.stringify(data, null, 2);
+    } catch (error) {
+      manifestContent.textContent = `读取 manifest 失败：${error.message || error}`;
+    }
+  }
+
+  async function downloadManifest(jobId) {
+    try {
+      const data = state.manifestJobId === jobId && state.manifest ? state.manifest : await fetchManifest(jobId);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `data-archive-${jobId}-manifest.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      toast(`下载 manifest 失败：${error.message || error}`);
+    }
+  }
+
+  async function retryJob(jobId) {
+    try {
+      const data = await requestJson(`${API_PATH}/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST' });
+      if (data.job) {
+        rememberEta(data.job);
+        state.jobs.set(data.job.job_id, data.job);
+      }
+      renderJobs();
+      syncPolling();
+      await pollActiveJobs();
+      toast('归档任务已重新排队');
+    } catch (error) {
+      toast(`重试失败：${error.message || error}`);
+    }
+  }
+
+  datasetToggle.addEventListener('click', () => {
+    const inputs = Array.from(section.querySelectorAll('.archive-dataset-checkbox'));
+    const shouldSelect = !inputs.length || !inputs.every((input) => input.checked);
+    inputs.forEach((input) => { input.checked = shouldSelect; });
+    updateDatasetToggle();
+  });
+  datasetOptions.addEventListener('change', updateDatasetToggle);
+  createBtn.addEventListener('click', createJob);
+  refreshBtn.addEventListener('click', async () => {
+    refreshBtn.disabled = true;
+    await Promise.all([loadDatasets(), loadJobs()]);
+    refreshBtn.disabled = false;
+  });
+  jobsTable.addEventListener('click', (event) => {
+    const action = event.target.closest('button[data-job-id]');
+    if (!action) return;
+    const jobId = action.dataset.jobId;
+    if (action.classList.contains('archive-manifest')) openManifest(jobId);
+    if (action.classList.contains('archive-download')) downloadManifest(jobId);
+    if (action.classList.contains('archive-retry')) retryJob(jobId);
+  });
+  [qs('#archiveManifestClose'), qs('#archiveManifestCloseBottom')].forEach((button) => {
+    button?.addEventListener('click', () => { manifestDialog.hidden = true; });
+  });
+  manifestDownload.addEventListener('click', () => {
+    if (state.manifestJobId) downloadManifest(state.manifestJobId);
+  });
+  manifestDialog.addEventListener('click', (event) => {
+    if (event.target === manifestDialog) manifestDialog.hidden = true;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !manifestDialog.hidden) manifestDialog.hidden = true;
+  });
+
+  const archiveTab = document.querySelector('.sidebar .tab[data-target="data-archive"]');
+  archiveTab?.addEventListener('click', () => {
+    const title = qs('#pageTitle');
+    if (title) title.textContent = '行情 CSV 备份与归档';
+  });
+
+  renderDatasets();
+  loadDatasets();
+  loadJobs();
+})();
+
 (function initIndexDailyPage() {
   const refreshBtn = qs('#indexDailyRefresh');
-  const fullBtn = qs('#indexDailyFull');
-  const incrementalBtn = qs('#indexDailyIncremental');
   const queryBtn = qs('#indexDailyQuery');
   if (!refreshBtn || !queryBtn) return;
 
@@ -1448,74 +1961,6 @@
     }
   }
 
-  // 指数全量/增量生成：先 dry-run 预览，确认后再执行
-  async function postIndexTask(url, button, pendingText, title) {
-    const oldText = button.textContent;
-    button.disabled = true;
-    actionStatusEl.textContent = '预览中...';
-    let preview;
-    try {
-      preview = await fetchDryRun(url);
-    } catch (error) {
-      actionStatusEl.textContent = `预览失败：${error.message || error}`;
-      toast(actionStatusEl.textContent);
-      button.disabled = false;
-      return;
-    }
-    button.disabled = false;
-
-    if (preview.already_exists || preview.already_running) {
-      actionStatusEl.textContent = preview.message || '已有任务在进行';
-      toast(actionStatusEl.textContent);
-      return;
-    }
-
-    const willGenerate = preview.generated ?? 0;
-    if (willGenerate <= 0) {
-      actionStatusEl.textContent = preview.message || '没有需要生成的任务';
-      toast(actionStatusEl.textContent);
-      return;
-    }
-
-    const skipLines = [];
-    if (preview.skipped_no_range) skipLines.push(`跳过·无新增区间：${preview.skipped_no_range}`);
-    if (preview.skipped_non_trading) skipLines.push(`跳过·均为非交易日：${preview.skipped_non_trading}`);
-    if (preview.skipped_duplicate) skipLines.push(`跳过·已存在相同任务：${preview.skipped_duplicate}`);
-    const totalLine = preview.total ? `<li>覆盖指数总数：${preview.total}</li>` : '';
-    const skipHtml = skipLines.map(l => `<li>${l}</li>`).join('');
-
-    window.showConfirmDialog({
-      title: title || '确认生成任务',
-      confirmText: `生成 ${willGenerate} 个任务`,
-      bodyHtml: `
-        <p style="margin-top:0;">将生成 <strong>${willGenerate}</strong> 个任务并入队。</p>
-        <ul style="margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9;">
-          ${totalLine}${skipHtml}
-        </ul>
-        <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只会入队，由更新队列实际执行。</p>
-      `,
-      onConfirm: () => runIndexTask(url, button, pendingText, oldText)
-    });
-  }
-
-  async function runIndexTask(url, button, pendingText, oldText) {
-    actionStatusEl.textContent = pendingText;
-    button.disabled = true;
-    try {
-      const response = await fetch(url, { method: 'POST' });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.success === false) throw new Error(data.message || data.error || `HTTP ${response.status}`);
-      actionStatusEl.textContent = data.message || '任务已生成';
-      toast(actionStatusEl.textContent);
-    } catch (error) {
-      actionStatusEl.textContent = `失败：${error.message || error}`;
-      toast(actionStatusEl.textContent);
-    } finally {
-      button.disabled = false;
-      button.textContent = oldText;
-    }
-  }
-
   function renderBarsPage() {
     const rows = queryState.rows;
     tableBody.innerHTML = '';
@@ -1640,8 +2085,6 @@
 
   refreshBtn.addEventListener('click', refreshSummary);
   queryBtn.addEventListener('click', queryIndexDaily);
-  fullBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/full`, fullBtn, '正在生成全量任务...'));
-  incrementalBtn?.addEventListener('click', () => postIndexTask(`${API_BASE}/api/stocks/update/index/incremental`, incrementalBtn, '正在生成增量任务...'));
   filterEl?.addEventListener('input', applyCatalogFilter);
   window.addEventListener('resize', () => queryChart?.resize());
   // 主题切换（data-theme）时按新配色重绘走势图，避免暗色下仍是浅色坐标轴

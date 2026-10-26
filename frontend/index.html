@@ -895,7 +895,6 @@
       <div class="user" id="userStatus">欢迎，管理员</div>
       <nav>
         <!-- 行情按钮已移除 -->
-        <button class="tab" data-target="query"><i class="ri-bar-chart-grouped-line"></i><span>龙虎榜</span></button>
         <button class="tab" data-target="analysis"><i class="ri-pulse-line"></i><span>分析</span></button>
         <button class="tab" data-target="status"><i class="ri-database-2-line"></i><span>数据状态</span></button>
         <button class="tab" data-target="update"><i class="ri-refresh-line"></i><span>数据更新</span></button>
@@ -906,6 +905,7 @@
         <div class="nav-group-title"><i class="ri-save-3-line"></i><span>备份恢复</span></div>
         <div class="nav-group">
           <button class="tab sub" data-target="backup"><i class="ri-archive-line"></i><span>数据库备份</span></button>
+          <button class="tab sub" data-target="data-archive"><i class="ri-file-copy-2-line"></i><span>行情 CSV 归档</span></button>
           <button class="tab sub" data-target="restore"><i class="ri-arrow-go-back-line"></i><span>数据库恢复</span></button>
           <button class="tab sub" data-target="trading-calendar"><i class="ri-calendar-check-line"></i><span>交易日历</span></button>
         </div>
@@ -918,45 +918,11 @@
       <div class="topbar">
         <div class="title" id="pageTitle">行情</div>
         <div class="spacer"></div>
-        <button class="btn outline" id="memoryCleanBtn"><i class="ri-delete-bin-line"></i> 清理内存</button>
         <button class="btn outline" id="themeToggle"><i class="ri-moon-line"></i> 夜间</button>
         <button class="btn outline" id="exportBtn">导出</button>
       </div>
       <div class="container">
         <!-- 行情section已移除 -->
-
-        <!-- 龙虎榜机构追踪（历史行情查询已并入「分析 → 个股详情」） -->
-        <section id="query" class="section">
-          <div class="card">
-            <h3>龙虎榜机构追踪</h3>
-            <div id="lhb">
-              <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; align-items:center;">
-                <div style="display:flex; align-items:center; gap:4px;">
-                  <span>日期：</span>
-                  <input id="lhbDate" type="date" class="input" />
-                </div>
-                <div style="display:flex; align-items:center; gap:4px;">
-                  <span>查询类型：</span>
-                  <select id="lhbQueryType" class="input">
-                    <option value="5">5</option>
-                    <option value="10">10</option>
-                    <option value="30">30</option>
-                  </select>
-                </div>
-                <button id="lhbBtn" class="btn">查询</button>
-              </div>
-              <div id="lhbLoading" class="loader" style="display:none; text-align:center; padding:20px;">加载中...</div>
-              <table class="table">
-                <thead>
-                  <tr><th>股票代码</th><th>股票名称</th><th>买入金额</th><th>买入次数</th><th>卖出金额</th><th>卖出次数</th><th>净额</th><th>查询类型</th></tr>
-                </thead>
-                <tbody id="lhbTable"></tbody>
-              </table>
-              <div id="lhbNoData" class="status" style="display:none; text-align:center; padding:20px;">暂无数据</div>
-            </div>
-          </div>
-
-        </section>
 
         <!-- 数据状态 -->
         <section id="status" class="section">
@@ -1025,6 +991,9 @@
                   <tbody id="scanFindingsTable"></tbody>
                 </table>
               </div>
+              <div id="scanFindingsMore" style="display: none; margin-top: 10px; text-align: center;">
+                <button class="btn outline" id="scanMoreBtn" type="button">加载更多</button>
+              </div>
             </div>
           </div>
 
@@ -1040,15 +1009,15 @@
               <div id="formatStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
                 <div class="stat-card">
                   <div class="stat-number" id="formatTotal">0</div>
-                  <div class="stat-label">总字段数</div>
+                  <div class="stat-label">已处理股票</div>
                 </div>
                 <div class="stat-card">
                   <div class="stat-number" id="formatStandardized">0</div>
-                  <div class="stat-label">已标准化</div>
+                  <div class="stat-label">格式正常</div>
                 </div>
                 <div class="stat-card">
                   <div class="stat-number" id="formatNonStandard">0</div>
-                  <div class="stat-label">非标准格式</div>
+                  <div class="stat-label">格式异常</div>
                 </div>
               </div>
               <div style="margin-top: 20px;">
@@ -1098,21 +1067,19 @@
               <div id="outlierStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
                 <div class="stat-card">
                   <div class="stat-number" id="outlierDetected">0</div>
-                  <div class="stat-label">检测到异常值</div>
+                  <div class="stat-label">待检测股票</div>
                 </div>
                 <div class="stat-card">
                   <div class="stat-number" id="outlierHandled">0</div>
-                  <div class="stat-label">已处理异常值</div>
+                  <div class="stat-label">已检测股票</div>
                 </div>
                 <div class="stat-card">
                   <div class="stat-number" id="outlierRemaining">0</div>
-                  <div class="stat-label">待处理异常值</div>
+                  <div class="stat-label">剩余股票</div>
                 </div>
               </div>
               <div style="margin-top: 20px;">
                 <button class="btn" id="detectOutliersBtn">检测异常值</button>
-                <!-- 处理异常值按钮暂无真实实现（自动修复待立项），先隐藏以免误导操作 -->
-                <button class="btn outline" id="handleOutliersBtn" style="margin-left: 8px; display: none;" aria-hidden="true">处理异常值</button>
                 <div id="outlierProgress" style="margin-top: 16px; display: none;">
                   <div class="progress-container">
                     <div class="progress-bar" id="outlierProgressBar" style="width: 0%"></div>
@@ -1216,12 +1183,8 @@
           <div class="card">
             <div class="card-head queue-head">
               <h3>任务队列更新</h3>
-              <div class="gen-block">
-                <button class="btn outline" id="updateFull">生成全量更新任务</button>
-                <div id="updateFullStatus" class="status">未触发</div>
-              </div>
             </div>
-            <div class="status">按队列执行已生成的任务；「生成全量更新任务」把全部股票日线加入队列</div>
+            <div class="status">只负责执行：按顺序跑完下面两个分组生成的队列任务</div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
               <button class="btn" id="queueUpdateStart">启动</button>
               <button class="btn outline" id="queueUpdateToggle" disabled>暂停</button>
@@ -1241,68 +1204,154 @@
               <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
               <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
             </div>
+
+            <hr class="manual-job-divider" />
+            <div class="queue-group-head"><i class="ri-database-2-line"></i>数据装载（CSV → ClickHouse）<span class="subhint">队列跑空后自动执行</span></div>
+            <!-- 队列跑空后会自动装载 CSV，这一行说明数据有没有真正进库 -->
+            <div id="queueLoadStatus" class="status load-status">装载：未启动</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+              <button class="btn outline" id="queueLoadNow" type="button" style="display:none;"
+                      title="把各数据集待装载目录里的 CSV 排进装载队列，不重新抓取">
+                立即装载
+              </button>
+              <button class="btn outline" id="queueLoadRetry" type="button"
+                      style="display:none;"
+                      title="装载失败时重跑一次，CSV 还在待装载目录，不会重新抓取">重新装载</button>
+            </div>
+            <div class="pending-total" id="queuePendingTotal"></div>
           </div>
 
-          <div class="section-subhead">独立更新任务</div>
+          <div class="section-subhead">增量更新<span class="subhint">按缺口生成任务 · 由上面启动的队列执行</span></div>
           <div class="grid grid-3">
             <div class="card">
-              <h3>复权因子更新</h3>
-              <div class="status">更新股票复权因子数据，每次重下全部股票</div>
+              <h3>股票日线更新<i class="ri-information-line card-info" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
+              <div class="freshness" data-freshness="stock_daily">数据最新：--</div>
+              <div class="pending-load" data-pending="stock_daily"></div>
+              <div class="mini-load" data-mini-load="stock_daily"></div>
               <div class="task-actions">
-                <button class="btn" id="updateAdjustFactor">更新复权因子</button>
-                <button class="btn outline" id="updateAdjustFactorToggle" disabled>暂停</button>
+                <button class="btn incremental" id="updateStockDaily" type="button" title="按每只股票已有最新日期补到今天，只生成有缺口的任务。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                  生成增量任务
+                </button>
               </div>
-              <div id="updateAdjustFactorStatus" class="status" style="margin-top:8px;">未触发</div>
-              <div id="adjustFactorSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
-              <div id="adjustFactorCurrentCodes" class="queue-current-codes"></div>
-              <div id="adjustFactorBlocks" class="queue-blocks" aria-label="复权因子更新进度小方块"></div>
-              <div class="queue-legend">
-                <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
-                <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
-                <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
-              </div>
+              <div id="updateStockDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card">
-              <h3>金融数据更新</h3>
-              <div class="status">更新股票财务数据，默认只补缺失股票</div>
+              <h3>指数日线更新<i class="ri-information-line card-info" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
+              <div class="freshness" data-freshness="index_daily">数据最新：--</div>
+              <div class="pending-load" data-pending="index_daily"></div>
+              <div class="mini-load" data-mini-load="index_daily"></div>
               <div class="task-actions">
-                <button class="btn" id="updateFinancialData">更新金融数据</button>
-                <button class="btn outline" id="updateFinancialDataToggle" disabled>暂停</button>
+                <button class="btn incremental" id="updateIndexDaily" type="button" title="新浪一次返回全部历史，按最新日期截断后写 CSV。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                  生成增量任务
+                </button>
+              </div>
+              <div id="updateIndexDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+            </div>
+            <div class="card">
+              <h3>ETF 日线更新<i class="ri-information-line card-info" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
+              <div class="freshness" data-freshness="etf_daily">数据最新：--</div>
+              <div class="freshness" id="etfCoverage">历史覆盖：--</div>
+              <div class="pending-load" data-pending="etf_daily"></div>
+              <div class="mini-load" data-mini-load="etf_daily"></div>
+              <div class="task-actions">
+                <button class="btn incremental" id="updateEtf" type="button" title="按每只 ETF 已有数据补到今天，写 CSV 后队列跑空时自动装载。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                  生成增量任务
+                </button>
+              </div>
+              <div id="updateEtfStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+
+              <hr class="manual-job-divider" />
+              <div class="task-actions backfill-actions">
+                <label class="manual-job-field">
+                  <span>回填起点</span>
+                  <input type="date" id="etfBackfillStart" class="input" value="2015-01-01" />
+                </label>
+                <button class="btn incremental outline" id="etfBackfill" type="button" title="全量回填：每只 ETF 一律从起点拉全量历史（同日覆盖、不会重复入库）。首次建库或历史缺失时用；1700 余只耗时较长">
+                  全量回填
+                </button>
+              </div>
+              <div id="etfBackfillStatus" class="status" style="margin-top:8px;">历史缺失时用；与增量互不影响</div>
+            </div>
+            <div class="card">
+              <h3>复权因子更新<i class="ri-information-line card-info" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
+              <div class="freshness" data-freshness="fq_factor">股票因子：--</div>
+              <div class="pending-load" data-pending="fq_factor"></div>
+              <div class="freshness" data-freshness="etf_fq_factor" data-freshness-label="ETF 复权因子">ETF 复权因子：--</div>
+              <div class="pending-load" data-pending="etf_fq_factor"></div>
+              <div class="task-actions">
+                <button class="btn incremental" id="updateAdjustFactor" type="button" title="股票复权因子：逐只抓取写 CSV，队列跑空后自动装载。只入队不执行">
+                  股票因子刷新
+                </button>
+                <button class="btn incremental outline" id="etfFactors" type="button" title="ETF 复权因子：抓前/后复权价换算成因子，写 CSV 快照后同步装载。每只要抓两份行情，1700 余只耗时较长">
+                  ETF 因子刷新
+                </button>
+              </div>
+              <div id="updateAdjustFactorStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+              <div id="etfFactorsStatus" class="status" style="margin-top:4px;"></div>
+              <div id="etfFactorsProgress" class="manual-job-progress"></div>
+            </div>
+            <div class="card">
+              <h3>金融数据更新<i class="ri-information-line card-info" title="逐只抓取财务数据写 CSV，队列跑空后自动装载进 stock_fin。默认只补本地缺失的股票；勾选强制刷新则重下全部"></i></h3>
+              <div class="freshness" data-freshness="stock_fin">数据最新：--</div>
+              <div class="pending-load" data-pending="stock_fin"></div>
+              <div class="mini-load" data-mini-load="stock_fin"></div>
+              <div class="task-actions">
+                <button class="btn incremental" id="updateFinancialData" type="button" title="逐只抓取财务数据写 CSV，队列跑空后自动装载。只入队不执行">
+                  生成补缺任务
+                </button>
                 <label class="refresh-option" title="默认只补缺失的股票；勾选后重新下载全部股票（耗时更长）">
                   <input type="checkbox" id="financialDataRefresh" />
                   <span>强制刷新</span>
                 </label>
               </div>
-              <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">未触发</div>
-              <div id="financialDataSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
-              <div id="financialDataCurrentCodes" class="queue-current-codes"></div>
-              <div id="financialDataBlocks" class="queue-blocks" aria-label="金融数据更新进度小方块"></div>
-              <div class="queue-legend">
-                <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
-                <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
-                <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
-              </div>
+              <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card">
-              <h3>指数成份更新</h3>
-              <div class="status">更新指数成份股数据，默认只补缺失指数</div>
+              <h3>指数成份更新<i class="ri-information-line card-info" title="逐指数抓取成份股写 CSV，队列跑空后自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
+              <div class="freshness" data-freshness="stock_index">数据最新：--</div>
+              <div class="pending-load" data-pending="stock_index"></div>
+              <div class="mini-load" data-mini-load="stock_index"></div>
               <div class="task-actions">
-                <button class="btn" id="updateIndexComponents">更新指数成份</button>
-                <button class="btn outline" id="updateIndexComponentsToggle" disabled>暂停</button>
+                <button class="btn incremental" id="updateIndexComponents" type="button" title="逐指数抓取成份股写 CSV，队列跑空后自动装载。只入队不执行">
+                  生成补缺任务
+                </button>
                 <label class="refresh-option" title="默认只补缺失的指数；勾选后重新抓取全部指数（耗时更长）">
                   <input type="checkbox" id="indexComponentsRefresh" />
                   <span>强制刷新</span>
                 </label>
               </div>
-              <div id="updateIndexComponentsStatus" class="status" style="margin-top:8px;">未触发</div>
-              <div id="indexComponentsSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
-              <div id="indexComponentsCurrentCodes" class="queue-current-codes"></div>
-              <div id="indexComponentsBlocks" class="queue-blocks" aria-label="指数成份更新进度小方块"></div>
-              <div class="queue-legend">
-                <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
-                <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
-                <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
+              <div id="updateIndexComponentsStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+            </div>
+          </div>
+
+          <div class="section-subhead">一次性更新<span class="subhint">首次建库、重建、发布 · 不判断缺口</span></div>
+          <div class="grid grid-3">
+            <div class="card">
+              <h3>股票日线 · 全量重建<i class="ri-information-line card-info" title="把全部股票日线重新抓一遍入队。耗时很长，只在首次建库或数据损坏后使用"></i></h3>
+              <div class="task-actions">
+                <button class="btn once outline" id="updateFull" type="button" title="把全部股票日线重新抓一遍入队。4800 余只全量重抓耗时很长。只入队不执行">
+                  生成全量任务
+                </button>
               </div>
+              <div id="updateFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+            </div>
+            <div class="card">
+              <h3>指数日线 · 全量重建<i class="ri-information-line card-info" title="把全部指数日线重新抓一遍入队，写 CSV 后由队列跑空时自动装载。新浪接口一次返回全部历史，指数数量不多，通常几分钟内完成"></i></h3>
+              <div class="task-actions">
+                <button class="btn once outline" id="updateIndexFull" type="button" title="把全部指数日线重新抓一遍入队，写 CSV 后队列跑空时自动装载。只入队不执行">
+                  生成全量任务
+                </button>
+              </div>
+              <div id="updateIndexFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+            </div>
+            <div class="card">
+              <h3>数据集发布<i class="ri-information-line card-info" title="把最新完整交易日发布为 Manifest 版本（cn-stock-daily、cn-etf-daily），质量不达标会拒绝发布。与每日 07:00 的自动发布同一条链路"></i></h3>
+              <div class="task-actions">
+                <button class="btn once" id="publishDataset" type="button" title="把最新完整交易日发布为 Manifest 版本，质量不达标会拒绝发布。与每日 07:00 的自动发布同一条链路">
+                  发布数据集
+                </button>
+              </div>
+              <div id="publishDatasetStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
           </div>
         </section>
@@ -1328,10 +1377,8 @@
             <div id="indexDailySummaryStatus" class="status" style="margin-top:12px;">尚未刷新</div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
               <button class="btn" id="indexDailyRefresh">刷新概况</button>
-              <button class="btn outline" id="indexDailyFull">生成全量任务</button>
-              <button class="btn outline" id="indexDailyIncremental">生成增量任务</button>
             </div>
-            <div id="indexDailyActionStatus" class="status" style="margin-top:8px;">任务会进入现有队列，到「数据更新」里启动。</div>
+            <div id="indexDailyActionStatus" class="status" style="margin-top:8px;">全量与增量任务已统一到「数据更新」页生成，这里只查看入库情况。</div>
           </div>
 
           <div class="card" style="margin-top:16px;">
@@ -1377,27 +1424,28 @@
         <section id="task-monitor" class="section">
           <div class="card">
             <h3>任务监控统计</h3>
+            <div id="schedulerHealth" class="health-banner" hidden></div>
             <div id="taskMonitorStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; margin-top: 16px;">
-              <div class="stat-card">
+              <button type="button" class="stat-card stat-filter" data-filter="" title="点击查看全部最近任务">
                 <div class="stat-number" id="statTotal">0</div>
                 <div class="stat-label">总任务数</div>
-              </div>
-              <div class="stat-card">
+              </button>
+              <button type="button" class="stat-card stat-filter" data-filter="queued" title="点击只看排队中的任务">
                 <div class="stat-number" id="statQueued">0</div>
                 <div class="stat-label">排队中</div>
-              </div>
-              <div class="stat-card">
+              </button>
+              <button type="button" class="stat-card stat-filter" data-filter="started" title="点击只看运行中的任务">
                 <div class="stat-number" id="statStarted">0</div>
                 <div class="stat-label">运行中</div>
-              </div>
-              <div class="stat-card">
+              </button>
+              <button type="button" class="stat-card stat-filter" data-filter="success" title="点击只看成功的任务">
                 <div class="stat-number" id="statSuccess">0</div>
                 <div class="stat-label">成功</div>
-              </div>
-              <div class="stat-card">
+              </button>
+              <button type="button" class="stat-card stat-filter" data-filter="failed" title="点击只看失败的任务">
                 <div class="stat-number" id="statFailed">0</div>
                 <div class="stat-label">失败</div>
-              </div>
+              </button>
               <div class="stat-card">
                 <div class="stat-number" id="statSchedules">0</div>
                 <div class="stat-label">调度任务</div>
@@ -1416,15 +1464,15 @@
           </div>
           
           <div class="card">
-            <h3>最近任务</h3>
+            <h3>最近任务<span id="recentFilterHint" class="subhint" hidden></span></h3>
             <div class="table-wrap">
               <table class="table task-table">
                 <colgroup>
-                  <col style="width:18%"><col style="width:22%"><col style="width:7%">
-                  <col style="width:12%"><col style="width:12%"><col style="width:29%">
+                  <col style="width:18%"><col style="width:20%"><col style="width:8%">
+                  <col style="width:26%"><col style="width:28%">
                 </colgroup>
                 <thead>
-                  <tr><th>名称</th><th>函数</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>结果</th></tr>
+                  <tr><th>名称</th><th>函数</th><th>状态</th><th>开始 → 结束（耗时）</th><th>结果</th></tr>
                 </thead>
                 <tbody id="recentTasksTable"></tbody>
               </table>
@@ -1436,11 +1484,11 @@
             <div class="table-wrap">
               <table class="table task-table">
                 <colgroup>
-                  <col style="width:20%"><col style="width:7%"><col style="width:36%">
-                  <col style="width:16%"><col style="width:21%">
+                  <col style="width:19%"><col style="width:7%"><col style="width:26%">
+                  <col style="width:17%"><col style="width:16%"><col style="width:15%">
                 </colgroup>
                 <thead>
-                  <tr><th>名称</th><th>类型</th><th>函数</th><th>下次运行</th><th>状态</th></tr>
+                  <tr><th>名称</th><th>类型</th><th>函数</th><th>上次运行</th><th>下次运行</th><th>状态</th></tr>
                 </thead>
                 <tbody id="schedulesTable"></tbody>
               </table>
@@ -1556,6 +1604,8 @@
             <nav class="stock-analysis-nav" role="tablist" aria-label="分析视图">
               <button class="stock-analysis-nav-btn active" id="stockAnalysisTabMarket" role="tab" aria-controls="stockAnalysisPanelMarket" type="button" data-analysis-view="market" aria-selected="true">市场概览</button>
               <button class="stock-analysis-nav-btn" id="stockAnalysisTabIndustries" role="tab" aria-controls="stockAnalysisPanelIndustries" type="button" data-analysis-view="industries" aria-selected="false" tabindex="-1">行业热度</button>
+              <button class="stock-analysis-nav-btn" id="stockAnalysisTabStyles" role="tab" aria-controls="stockAnalysisPanelStyles" type="button" data-analysis-view="styles" aria-selected="false" tabindex="-1">风格指数</button>
+              <button class="stock-analysis-nav-btn" id="stockAnalysisTabEtf" role="tab" aria-controls="stockAnalysisPanelEtf" type="button" data-analysis-view="etf" aria-selected="false" tabindex="-1">ETF 行情</button>
               <button class="stock-analysis-nav-btn" id="stockAnalysisTabStock" role="tab" aria-controls="stockAnalysisPanelStock" type="button" data-analysis-view="stock" aria-selected="false" tabindex="-1">个股详情</button>
               <button class="stock-analysis-nav-btn" id="stockAnalysisTabHealth" role="tab" aria-controls="stockAnalysisPanelHealth" type="button" data-analysis-view="health" aria-selected="false" tabindex="-1">数据健康</button>
             </nav>
@@ -1592,6 +1642,77 @@
                   </div>
                   <div id="stockConstituentState" class="stock-analysis-state">尚未选择行业</div>
                   <div id="stockConstituentList" class="stock-constituent-list"></div>
+                </section>
+              </div>
+            </div>
+
+            <div class="stock-analysis-panel" id="stockAnalysisPanelStyles" data-analysis-panel="styles" role="tabpanel" aria-labelledby="stockAnalysisTabStyles" hidden>
+              <div class="stock-analysis-heading">
+                <div>
+                  <h3>申万风格指数</h3>
+                  <p id="stockStyleDate" class="muted">按规模、估值、股价、业绩划分的风格指数</p>
+                </div>
+                <button class="btn outline stock-analysis-icon-btn" id="stockStyleRefresh" type="button" title="刷新风格指数" aria-label="刷新风格指数"><i class="ri-refresh-line"></i></button>
+              </div>
+              <div id="stockStyleState" class="stock-analysis-state" aria-live="polite">加载中...</div>
+              <div class="stock-industry-layout">
+                <div id="stockStyleList" class="stock-industry-list" aria-label="风格指数列表"></div>
+                <section class="stock-constituents" aria-label="风格指数走势">
+                  <div class="stock-analysis-section-head">
+                    <h4 id="stockStyleTitle">选择风格指数查看走势</h4>
+                  </div>
+                  <div id="stockStyleFacts" class="stock-style-facts" hidden></div>
+                  <div id="stockStyleChart" class="stock-analysis-chart stock-analysis-chart-short" role="img" aria-label="风格指数收盘走势"></div>
+                  <p id="stockStyleNote" class="stock-style-note"></p>
+                </section>
+              </div>
+            </div>
+
+            <div class="stock-analysis-panel" id="stockAnalysisPanelEtf" data-analysis-panel="etf" role="tabpanel" aria-labelledby="stockAnalysisTabEtf" hidden>
+              <div class="stock-analysis-heading">
+                <div>
+                  <h3>ETF 行情</h3>
+                  <p id="stockEtfDate" class="muted">全部 ETF 的当日行情与近一年走势</p>
+                </div>
+                <button class="btn outline stock-analysis-icon-btn" id="stockEtfRefresh" type="button" title="刷新 ETF 行情" aria-label="刷新 ETF 行情"><i class="ri-refresh-line"></i></button>
+              </div>
+              <div id="stockEtfState" class="stock-analysis-state" aria-live="polite">加载中...</div>
+              <div id="stockEtfMetrics" class="stock-analysis-metrics"></div>
+              <div class="stock-industry-layout stock-etf-layout">
+                <div class="stock-etf-side">
+                  <div class="stock-etf-toolbar">
+                    <label class="stock-etf-search">
+                      <i class="ri-search-line"></i>
+                      <input id="stockEtfSearch" type="search" class="input" placeholder="搜索代码或名称" autocomplete="off" aria-label="搜索 ETF" />
+                    </label>
+                    <div class="stock-etf-chips" id="stockEtfMarketChips" role="group" aria-label="按市场筛选">
+                      <button class="stock-etf-chip is-active" type="button" data-etf-market="">全部</button>
+                      <button class="stock-etf-chip" type="button" data-etf-market="SH">沪市</button>
+                      <button class="stock-etf-chip" type="button" data-etf-market="SZ">深市</button>
+                    </div>
+                    <select id="stockEtfSort" class="input" aria-label="排序方式">
+                      <option value="amount">成交额从高到低</option>
+                      <option value="pct_desc">涨幅从高到低</option>
+                      <option value="pct_asc">跌幅从高到低</option>
+                      <option value="code">代码升序</option>
+                    </select>
+                  </div>
+                  <div class="stock-etf-list-head" aria-hidden="true">
+                    <span>ETF</span><span>最新价</span><span>涨跌</span><span>成交额</span>
+                  </div>
+                  <div id="stockEtfList" class="stock-industry-list stock-etf-list" aria-label="ETF 列表"></div>
+                  <div class="stock-etf-more">
+                    <button class="btn outline" id="stockEtfMore" type="button" hidden>加载更多</button>
+                    <span id="stockEtfCount" class="muted"></span>
+                  </div>
+                </div>
+                <section class="stock-constituents" aria-label="ETF 走势">
+                  <div class="stock-analysis-section-head">
+                    <h4 id="stockEtfTitle">选择 ETF 查看走势</h4>
+                  </div>
+                  <div id="stockEtfFacts" class="stock-style-facts" hidden></div>
+                  <div id="stockEtfChart" class="stock-analysis-chart stock-analysis-chart-short" role="img" aria-label="ETF 近一年收盘与成交量"></div>
+                  <p id="stockEtfNote" class="stock-style-note"></p>
                 </section>
               </div>
             </div>
@@ -1684,7 +1805,6 @@
                         <option value="60">60 个交易日</option>
                       </select>
                     </div>
-                    <button id="generateIncrementalTasks" class="btn outline">生成增量更新任务</button>
                     <button id="heatmapRefresh" class="btn outline stock-analysis-icon-btn" title="刷新" aria-label="刷新"><i class="ri-refresh-line"></i></button>
                   </div>
                 </div>
@@ -1765,7 +1885,6 @@
               <button class="btn" id="configReload">刷新</button>
               <button class="btn" id="configAdd">添加</button>
               <button class="btn outline" id="configSave">保存</button>
-              <button class="btn warning" id="configApply">立即生效</button>
             </div>
             <table class="table">
               <thead>
@@ -1775,13 +1894,14 @@
                   <th>描述</th>
                   <th>参数(JSON)</th>
                   <th>时间(触发时间)</th>
+                  <th>下次运行</th>
                   <th>开启</th>
                    <th>操作</th>
                 </tr>
               </thead>
               <tbody id="configTable"></tbody>
             </table>
-            <small class="muted">提示：时间可填"16:30"或"1970-01-01 16:30:00"，保存时自动规范化。</small>
+            <small class="muted">提示：时间可填"16:30"或"1970-01-01 16:30:00"，保存即生效，调度线程会在 30 秒内按新时间重排。</small>
           </div>
         </section>
         <!-- 备份恢复：5 个功能各成一个 section，由侧栏导航切换 -->
@@ -1800,6 +1920,87 @@
                   <!-- 备份记录将动态显示 -->
                 </tbody>
               </table>
+          </div>
+        </section>
+
+        <section id="data-archive" class="section">
+          <div class="card archive-card">
+            <div class="card-head">
+              <div>
+                <h3>行情 CSV 备份与归档</h3>
+                <div class="status">选择行情数据集，合并 CSV 并装载到 ClickHouse。此处任务与 SQLite/DDL 备份分开管理。</div>
+              </div>
+              <span id="archiveFormStatus" class="archive-form-status">就绪</span>
+            </div>
+
+            <div class="archive-builder">
+              <div class="archive-fieldset">
+                <div class="archive-field-label">
+                  <span>数据集</span>
+                  <button id="archiveDatasetToggle" class="link-btn" type="button">全选</button>
+                </div>
+                <div id="archiveDatasetOptions" class="archive-dataset-options" aria-live="polite">
+                  <div class="empty-cell">正在读取数据集...</div>
+                </div>
+              </div>
+
+              <div class="archive-fieldset">
+                <div class="archive-field-label"><span>归档模式</span></div>
+                <div class="archive-mode-options" role="radiogroup" aria-label="归档模式">
+                  <label class="archive-mode-option">
+                    <input type="radio" name="archiveMode" value="merge_load_delta" checked />
+                    <span><strong>增量合并装载</strong><small>合并新增文件，保留已归档数据</small></span>
+                  </label>
+                  <label class="archive-mode-option">
+                    <input type="radio" name="archiveMode" value="merge_load_full" />
+                    <span><strong>全量合并装载</strong><small>以本次合并结果重建装载影子表</small></span>
+                  </label>
+                </div>
+                <div class="archive-actions">
+                  <button id="archiveCreateBtn" class="btn" type="button"><i class="ri-play-line"></i>创建归档任务</button>
+                  <button id="archiveRefreshBtn" class="btn outline" type="button" title="刷新数据集和任务列表"><i class="ri-refresh-line"></i>刷新</button>
+                </div>
+              </div>
+            </div>
+            <div id="archiveDatasetMessage" class="archive-inline-message" role="status"></div>
+
+            <div id="archiveActiveJob" class="archive-active-job" hidden>
+              <div class="archive-active-head">
+                <div>
+                  <strong>当前归档任务</strong>
+                  <span id="archiveActiveJobId" class="muted"></span>
+                </div>
+                <span id="archiveActiveStatus" class="archive-status-badge"></span>
+              </div>
+              <div class="archive-progress-line">
+                <div class="archive-progress-track"><div id="archiveActiveProgressBar" class="archive-progress-bar"></div></div>
+                <span id="archiveActiveProgressText">0%</span>
+              </div>
+              <div id="archiveActivePhase" class="archive-active-phase">等待任务状态...</div>
+              <div id="archiveActiveDetail" class="archive-active-detail">等待详细进度...</div>
+              <div id="archiveActiveMetrics" class="archive-metrics"></div>
+              <div id="archiveActiveRuntime" class="archive-active-runtime"></div>
+              <div id="archiveActiveError" class="archive-error" hidden></div>
+            </div>
+          </div>
+
+          <div class="card archive-card">
+            <div class="card-head">
+              <div>
+                <h3>归档任务</h3>
+                <div id="archiveJobsStatus" class="status">持久化任务记录</div>
+              </div>
+            </div>
+            <div class="table-wrap archive-table-wrap">
+              <table class="table archive-job-table">
+                <thead>
+                  <tr><th>任务</th><th>数据集</th><th>状态</th><th>进度</th><th>冲突/错误</th><th>创建时间</th><th>操作</th></tr>
+                </thead>
+                <tbody id="archiveJobsTable">
+                  <tr><td colspan="7" class="empty-cell">正在读取任务...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -1827,17 +2028,17 @@
                   <!-- 步骤 2：选恢复方式。三个原按钮保留在 DOM 中（JS 仍绑定它们），
                        由选择器代为触发，用户只面对一个「开始恢复」。 -->
                   <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="incremental">
                       <input type="radio" name="stockMode" value="pipeline" checked />
                       <span class="mode-name">合并后导入<em class="mode-tag">推荐</em></span>
                       <span class="mode-desc">合并主目录与追加目录，打包 all.csv 后导入。日常增量装载用这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="full">
                       <input type="radio" name="stockMode" value="all" />
                       <span class="mode-name">整目录导入</span>
                       <span class="mode-desc">把目录下所有 CSV 合并成 all.csv 再整体导入。首次全量恢复用这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="debug">
                       <input type="radio" name="stockMode" value="perFile" />
                       <span class="mode-name">逐文件恢复</span>
                       <span class="mode-desc">逐个 CSV 单独导入，进度最细但最慢。仅排查个别股票时用。</span>
@@ -1897,12 +2098,12 @@
                   <div class="status" style="margin-bottom:12px;">从备份目录恢复复权因子数据</div>
 
                   <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="full">
                       <input type="radio" name="adjustFactorMode" value="all" checked />
                       <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
                       <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="debug">
                       <input type="radio" name="adjustFactorMode" value="perFile" />
                       <span class="mode-name">逐文件恢复</span>
                       <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
@@ -1943,12 +2144,12 @@
                   <div class="status" style="margin-bottom:12px;">从备份目录恢复财务数据数据</div>
 
                   <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="full">
                       <input type="radio" name="financialMode" value="all" checked />
                       <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
                       <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="debug">
                       <input type="radio" name="financialMode" value="perFile" />
                       <span class="mode-name">逐文件恢复</span>
                       <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
@@ -1989,12 +2190,12 @@
                   <div class="status" style="margin-bottom:12px;">从备份目录恢复指数成份数据</div>
 
                   <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="full">
                       <input type="radio" name="indexComponentsMode" value="all" checked />
                       <span class="mode-name">整目录导入<em class="mode-tag">推荐</em></span>
                       <span class="mode-desc">合并目录下所有文件后整体导入。日常使用选这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="debug">
                       <input type="radio" name="indexComponentsMode" value="perFile" />
                       <span class="mode-name">逐文件恢复</span>
                       <span class="mode-desc">逐个文件单独导入，进度最细但最慢。</span>
@@ -2035,17 +2236,17 @@
                   <div class="status" style="margin-bottom:12px;">从按指数目录恢复申万日频行情到 sw_index</div>
 
                   <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="incremental">
                       <input type="radio" name="swIndexMode" value="pipeline" checked />
                       <span class="mode-name">合并后导入<em class="mode-tag">推荐</em></span>
                       <span class="mode-desc">合并增量目录到完整目录，打包 all.csv 后导入，导入成功后删除临时文件。日常增量装载用这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="full">
                       <input type="radio" name="swIndexMode" value="all" />
                       <span class="mode-name">整目录导入</span>
                       <span class="mode-desc">把完整目录下所有指数 CSV 合并成 all.csv 再整体导入。首次全量恢复用这个。</span>
                     </label>
-                    <label class="restore-mode">
+                    <label class="restore-mode" data-mode-type="debug">
                       <input type="radio" name="swIndexMode" value="perFile" />
                       <span class="mode-name">逐文件恢复</span>
                       <span class="mode-desc">逐个指数 CSV 单独导入，进度最细但最慢。仅排查个别指数时用。</span>
@@ -2200,6 +2401,10 @@
               <h3>行业指数日频行情</h3>
               <p class="sw-desc">每个行业指数每天的行情与估值（收盘指数、涨跌幅、市盈率、市净率、换手率等）→ 写入 <code>sw_index</code>。<strong>时间序列，每日更新</strong>，已挂定时任务每天 18:00 自动跑。</p>
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0;">
+                <label class="manual-job-field" title="留空 = 从各指数已有数据增量；填写则从该日期补齐历史">
+                  <span>起点</span>
+                  <input type="date" id="swIndexStartDate" class="input" />
+                </label>
                 <button class="btn" id="swIndexStartBtn">开始更新</button>
                 <button class="btn outline danger" id="swIndexStopBtn" disabled>停止</button>
                 <button class="btn outline" id="swIndexRefreshBtn">刷新状态</button>
@@ -2221,6 +2426,20 @@
     </main>
 
   <div class="toast" id="toast" style="display:none"></div>
+
+  <div id="archiveManifestDialog" class="archive-manifest-dialog" role="dialog" aria-modal="true" aria-labelledby="archiveManifestTitle" hidden>
+    <div class="archive-manifest-panel">
+      <div class="archive-manifest-head">
+        <h3 id="archiveManifestTitle">归档 manifest</h3>
+        <button id="archiveManifestClose" class="icon-btn" type="button" title="关闭"><i class="ri-close-line"></i></button>
+      </div>
+      <pre id="archiveManifestContent" class="archive-manifest-content">正在读取...</pre>
+      <div class="archive-manifest-actions">
+        <button id="archiveManifestDownload" class="btn outline" type="button"><i class="ri-download-line"></i>下载 manifest</button>
+        <button id="archiveManifestCloseBottom" class="btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
 
   <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
   <script>

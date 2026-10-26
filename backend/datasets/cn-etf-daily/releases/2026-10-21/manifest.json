@@ -1,0 +1,44 @@
+{
+  "adjustmentModes": [
+    "none",
+    "qfq",
+    "hfq"
+  ],
+  "commonBacktestEnd": "2026-10-21",
+  "components": {
+    "daily": {
+      "database": "default",
+      "tables": {
+        "hfq": "etf_daily_hfq_v",
+        "none": "etf_daily_v",
+        "qfq": "etf_daily_qfq_v"
+      }
+    }
+  },
+  "componentsDdlHash": "sha256:14e1e77ce091ec7b69be70de9072396d755637b7de9a046e1f820a49d078095d",
+  "coverage": {
+    "end": "2026-10-21",
+    "start": "2015-01-01"
+  },
+  "datasetId": "cn-etf-daily",
+  "frequency": "1d",
+  "generatedAt": "2026-10-21T22:48:55+08:00",
+  "latestCompleteTradingDate": "2026-10-21",
+  "manifestHash": "sha256:b0eb020e539f8158473b68ba295b1763150e76b5ece41ea299d19b124efe9580",
+  "market": "CN_A_ETF",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed_with_warnings",
+  "releaseVersion": "2026-10-21",
+  "rowCounts": {
+    "etf_daily_hfq_v": 1426784,
+    "etf_daily_qfq_v": 1426784,
+    "etf_daily_v": 1426784
+  },
+  "schemaVersion": "v1",
+  "sourceType": "clickhouse",
+  "storageMode": "current_view",
+  "timeZone": "Asia/Shanghai"
+}

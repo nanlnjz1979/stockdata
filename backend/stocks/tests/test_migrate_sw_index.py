@@ -1,6 +1,6 @@
 """sw_index 迁移命令的 SQL 解析测试。
 
-不连 ClickHouse，只验证 db_script 里 SQL 的注释剥离与语句切分——尤其是
+不连 ClickHouse，只验证 db/sql 里 SQL 的注释剥离与语句切分——尤其是
 ``sw_index.sql`` 顶部的迁移说明（注释里含 ``RENAME ...;``）不能被当作语句执行。
 """
 

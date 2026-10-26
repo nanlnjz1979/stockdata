@@ -165,7 +165,9 @@ class PublishCalendarSnapshotTests(unittest.TestCase):
 
         self.assertTrue(snapshot_id)
         self.assertIn("INSERT INTO cn_trade_calendar", calls[0][0])
-        self.assertIn("INSERT INTO cn_trade_calendar_snapshots", calls[-1][0])
+        # 先登记快照元数据，再清理旧快照行（当前表只保留最新一份）
+        self.assertTrue(any("INSERT INTO cn_trade_calendar_snapshots" in sql for sql, _ in calls))
+        self.assertIn("ALTER TABLE cn_trade_calendar DELETE", calls[-1][0])
 
     def test_snapshot_is_not_published_when_row_validation_fails(self):
         calls = []

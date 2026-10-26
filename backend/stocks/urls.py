@@ -24,22 +24,45 @@ from views.integrity_scan_views import (
 )
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
+from views.etf_api import EtfListView, EtfDailyView, EtfGenerateView, EtfFactorSyncView
+from views.freshness_view import DataFreshnessView
 from .data.daily import DailyDataView
 from .data.index_daily import IndexDailyDataView, IndexDailySummaryView
-from views.analysis_views import MarketOverviewView, IndustryRankingView, IndustryStocksView, StockFinancialsView
+from views.analysis_views import (
+    MarketOverviewView,
+    IndustryRankingView,
+    IndustryStocksView,
+    StockFinancialsView,
+    StyleIndexListView,
+    StyleIndexProxyView,
+    StyleIndexSeriesView,
+)
 from .data.basic import StocksSHView, StocksSZView, StocksBJView
-from .data.dragon_tiger import DragonTigerView
 from views.heatmap import HeatmapDataView
-from views.config_views import ScheduleConfigView, ScheduleApplyView
-from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline
-from views.adjust_factor_views import AdjustFactorUpdateView, AdjustFactorStatusView, AdjustFactorPauseView, AdjustFactorResumeView
-from views.financial_data_views import FinancialDataUpdateView, FinancialDataStatusView, FinancialDataPauseView, FinancialDataResumeView
-from views.index_components_views import IndexComponentsUpdateView, IndexComponentsStatusView, IndexComponentsPauseView, IndexComponentsResumeView, GetAllIndicesView
+from views.config_views import ScheduleConfigView
+from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline, PendingLoadView
+from views.adjust_factor_views import AdjustFactorGenerateView
+from views.financial_data_views import FinancialDataGenerateView
+from views.index_components_views import IndexComponentsGenerateView
 from views.trading_calendar_views import TradingCalendarView
 from views.dataset_manifest_views import (
+    DatasetPublishView,
     DatasetRegistrationView,
     DatasetVersionDetailView,
     DatasetVersionListView,
+)
+from views.backup_api import (
+    BackupDeleteView,
+    BackupDownloadView,
+    BackupListView,
+    BackupRunView,
+)
+from views.data_archive_api import (
+    ArchiveDatasetListView,
+    ArchiveJobDetailView,
+    ArchiveJobListCreateView,
+    ArchiveJobManifestView,
+    ArchiveJobRetryView,
 )
 # DefaultRouter 已移除：原注册的 stocks/basic、stocks/finance 随 StockBasic /
 # StockFinance 模型一并删除，路由器已无任何注册项。
@@ -63,7 +86,6 @@ urlpatterns = [
     path('stocks/tasks/<str:task_id>/retry', TaskItemView.as_view()),   # 单任务重试
     path('stocks/tasks/<str:task_id>', TaskItemView.as_view()),         # 单任务删除(DELETE)
     path('configs/schedule', ScheduleConfigView.as_view()),
-    path('configs/schedule/apply', ScheduleApplyView.as_view()),  # 立即生效API
     
     #  任务监控相关API
     path('tasks/monitor', TaskMonitorView.as_view()),           # 任务统计
@@ -96,14 +118,21 @@ urlpatterns = [
     path('stocks/data/basic/sh', StocksSHView.as_view()),# 上证基础数据
     path('stocks/data/basic/sz', StocksSZView.as_view()),# 深证基础数据
     path('stocks/data/basic/bj', StocksBJView.as_view()),# 北京基础数据
-    # 龙虎榜数据相关API
-    path('stocks/data/dragon_tiger', DragonTigerView.as_view()),# 龙虎榜列表数据
     path('stocks/data/heatmap', HeatmapDataView.as_view()),# 热力图数据
+    path('stocks/data/freshness', DataFreshnessView.as_view()),# 各表最新日期（数据更新页卡片）
+    # ETF 数据（独立表，不混入个股口径）
+    path('stocks/etf/list', EtfListView.as_view()),
+    path('stocks/etf/daily', EtfDailyView.as_view()),
+    path('stocks/etf/generate', EtfGenerateView.as_view()),   # 生成日线增量任务（入队）
+    path('stocks/etf/factors', EtfFactorSyncView.as_view()),   # 刷新 ETF 复权因子
     path('stocks/analysis/market-overview', MarketOverviewView.as_view()),
     path('stocks/analysis/industries', IndustryRankingView.as_view()),
     path('stocks/analysis/industries/<str:industry_code>/stocks', IndustryStocksView.as_view()),
+    path('stocks/analysis/style-indices', StyleIndexListView.as_view()),
+    # proxies 必须排在 <str:code> 之前，否则会被当成指数代码匹配
+    path('stocks/analysis/style-indices/proxies', StyleIndexProxyView.as_view()),
+    path('stocks/analysis/style-indices/<str:code>', StyleIndexSeriesView.as_view()),
     path('stocks/analysis/stocks/<str:code>/financials', StockFinancialsView.as_view()),
-    # 龙虎榜详细数据API已移除
     # 申万行业数据API
     path('stocks/sw/generate', SWIndustryDataAPI.as_view()),# 生成申万行业分类数据
     path('stocks/sw/classification', SWIndustryClassificationAPI.as_view()),# 查询申万行业分类数据
@@ -125,29 +154,30 @@ urlpatterns = [
 
     # 日线装载全链路：合并 daily_append -> 生成 all.csv -> 导入 ClickHouse
     path('restore/run_pipeline/', RunDailyLoadPipeline.as_view()),
+    path('restore/load_pending/', PendingLoadView.as_view()),# 查看/一键装载待处理 CSV
     path('restore/pipeline/status', MergeStockMergeStatus.as_view()),
 
-    # 复权因子更新API
-    path('stocks/update/adjust_factor/start', AdjustFactorUpdateView.as_view()),# 更新复权因子
-    path('stocks/update/adjust_factor/status', AdjustFactorStatusView.as_view()),# 获取复权因子更新状态
-    path('stocks/update/adjust_factor/pause', AdjustFactorPauseView.as_view()),# 暂停复权因子更新
-    path('stocks/update/adjust_factor/resume', AdjustFactorResumeView.as_view()),# 恢复复权因子更新
-    
-    # 金融数据更新API
-    path('stocks/update/financial_data/start', FinancialDataUpdateView.as_view()),# 更新金融数据
-    path('stocks/update/financial_data/status', FinancialDataStatusView.as_view()),# 获取金融数据更新状态
-    path('stocks/update/financial_data/pause', FinancialDataPauseView.as_view()),# 暂停金融数据更新
-    path('stocks/update/financial_data/resume', FinancialDataResumeView.as_view()),# 恢复金融数据更新
-    
-    # 指数成份更新API
-    path('stocks/update/index_components/start', IndexComponentsUpdateView.as_view()),# 更新指数成份
-    path('stocks/update/index_components/status', IndexComponentsStatusView.as_view()),# 获取指数成份更新状态
-    path('stocks/update/index_components/pause', IndexComponentsPauseView.as_view()),# 暂停指数成份更新
-    path('stocks/update/index_components/resume', IndexComponentsResumeView.as_view()),# 恢复指数成份更新
-    path('stocks/update/index_components/all', GetAllIndicesView.as_view()),# 获取所有指数列表
+    # 复权因子 / 财务数据 / 指数成份：只生成任务入队，抓取与装载都由任务队列做
+    path('stocks/update/adjust_factor/generate', AdjustFactorGenerateView.as_view()),# 生成复权因子刷新任务
+    path('stocks/update/financial_data/generate', FinancialDataGenerateView.as_view()),# 生成财务数据更新任务
+    path('stocks/update/index_components/generate', IndexComponentsGenerateView.as_view()),# 生成指数成份更新任务
 
-    # 数据集 Manifest 只读接口（发布走管理命令 publish_dataset）
+    # 数据集 Manifest：查询走只读接口，手动发布走调度器同一入口
     path('datasets/versions', DatasetVersionListView.as_view()),# 列出已发布版本
     path('datasets/versions/<str:dataset_id>/<str:version>', DatasetVersionDetailView.as_view()),
     path('datasets/versions/<str:dataset_id>/<str:version>/registration', DatasetRegistrationView.as_view()),
+    path('datasets/publish', DatasetPublishView.as_view()),# 手动触发一次发布
+
+    # 数据库备份：SQLite 元数据 + ClickHouse 表结构，打包成 zip
+    path('backup/list', BackupListView.as_view()),# 列出已有备份
+    path('backup/run', BackupRunView.as_view()),# 立即创建一份备份
+    path('backup/download', BackupDownloadView.as_view()),# 下载备份
+    path('backup/delete', BackupDeleteView.as_view()),# 删除备份
+
+    # 行情 CSV 备份与归档：与 SQLite/DDL zip 备份分开
+    path('data-archives/datasets', ArchiveDatasetListView.as_view()),
+    path('data-archives/jobs', ArchiveJobListCreateView.as_view()),
+    path('data-archives/jobs/<str:job_id>', ArchiveJobDetailView.as_view()),
+    path('data-archives/jobs/<str:job_id>/manifest', ArchiveJobManifestView.as_view()),
+    path('data-archives/jobs/<str:job_id>/retry', ArchiveJobRetryView.as_view()),
 ]

@@ -7,10 +7,36 @@ from abc import ABC, abstractmethod
 logger = logging.getLogger(__name__)
 
 
+def active_codes(orm, task_type: str) -> set:
+    """队列里「待处理/处理中」任务已覆盖的代码集合，供 generate 去重。
+
+    按解析后的 ``code`` 比对而不是按整串参数：区间/模式变化时同一只股票仍应视为
+    已在队列中，否则重复入队会把同一只股票抓两遍。
+    """
+    codes = set()
+    if orm is None or not hasattr(orm, "list_tasks"):
+        return codes
+    for status in ("待处理", "处理中"):
+        try:
+            items = orm.list_tasks(status=status, task_type=task_type, limit=100000) or []
+        except Exception as exc:
+            logger.warning("查询队列失败 type=%s status=%s error=%s", task_type, status, exc)
+            continue
+        for item in items:
+            try:
+                params = json.loads(item.get("task_params") or "{}")
+            except Exception:
+                continue
+            code = params.get("code") if isinstance(params, dict) else None
+            if code:
+                codes.add(str(code))
+    return codes
+
+
 class BaseTask(ABC):
     """
-    抽象基础任务类（面向任务 ORM 的适配器，当前实现为 MongoDB 的 QtasksOrm）：
-    - 生成任务：通过“ORM对象”的方法写入 tasks 集合
+    抽象基础任务类（面向任务 ORM 的适配器，当前实现为 SQLite 的 QtasksOrm）：
+    - 生成任务：通过“ORM对象”的方法写入 tasks 表
       期望 ORM 对象至少实现：
         * insert_task(task_id, task_type, task_desc, task_params, priority, status)
         * update_task_status(task_id, status)
@@ -124,3 +150,13 @@ class BaseTask(ABC):
         返回 True 表示成功，False 表示失败。
         """
         raise NotImplementedError
+
+    @classmethod
+    def finalize(cls, stats: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """队列把本类型的任务跑空后调用一次，返回可读的结果说明（默认不做事）。
+
+        有些链路是「逐只任务抓取 → 整目录批量装载」：装载针对整个目录，放进单个
+        任务里会重复执行 N 次，只能等队列跑空再做。需要收尾的任务类覆写本方法，
+        队列消费端在最后一个工作线程退出时按任务类型各调一次。
+        """
+        return None

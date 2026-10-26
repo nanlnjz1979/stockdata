@@ -2,7 +2,7 @@
  * 计划任务与参数配置页模块（按 IIFE 分段）。
  *
  * 分段：任务列表(initTasks：筛选/分页/重试/删除/自动刷新)、调度参数配置表编辑
- * (initConfig：行内编辑 + 自定义时间选择器 + 保存/立即生效)、交易日历同步
+ * (initConfig：行内编辑 + 自定义时间选择器 + 保存即生效)、交易日历同步
  * (initTradingCalendarSync：提交任务并轮询进度)。
  * 本文件的确认框是自建的 modal（confirmDialog），不走 core.js 的 showConfirmDialog。
  * 依赖全局：qs、API_BASE、toast。
@@ -41,7 +41,8 @@
   }
 
   // ---------- 小工具 ----------
-  const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // HTML 转义统一用 core.js 的全局 escapeHtml（本文件原先复制过一份，两处实现
+  // 一旦不同步就是 XSS 缺口）。
   const fmtTs = (v) => {
     if (!v) return '-';
     try {
@@ -165,9 +166,12 @@
       const desc = it.task_desc || '';
       const paramsRaw = (it.task_params && typeof it.task_params === 'object') ? JSON.stringify(it.task_params) : (it.task_params || '');
       const canRetry = it.status === '失败';
+      // 自动重试过的任务标一下：否则列表里只会看到两条相似记录，不知道哪条是重试
+      const attempt = Number(it.attempt) || 0;
+      const attemptBadge = attempt > 0 ? ` <span class="task-attempt">第 ${attempt} 次重试</span>` : '';
       return `<tr>
         <td>${escapeHtml(it.task_type || '-')}</td>
-        <td title="${escapeHtml(desc)}">${escapeHtml(desc) || '-'}</td>
+        <td title="${escapeHtml(desc)}">${escapeHtml(desc) || '-'}${attemptBadge}</td>
         <td title="${escapeHtml(paramsRaw)}">${formatParams(it.task_params)}</td>
         <td>${statusBadge(it.status)}</td>
         <td>${escapeHtml(it.priority ?? 0)}</td>
@@ -291,7 +295,8 @@
     if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
     if (on) {
       autoTimer = setInterval(() => {
-        if (document.hidden) return;                 // 页面不可见时不刷
+        // 只在「计划任务」页签可见时轮询；切走后不再空跑接口
+        if (!PageLifecycle.isActive('tasks')) return;
         if (pendingCount() > 0) reload({ silent: true });
       }, 5000);
     }
@@ -462,8 +467,17 @@
   const reloadBtn = qs('#configReload');
   const saveBtn = qs('#configSave');
   const addBtn = qs('#configAdd');
-  const applyBtn = qs('#configApply');
   if (!tbody) return;
+
+  // 保存后调度线程会在下一个轮询周期（30 秒）内按新时间重排，所以页面直接展示
+  // 后端算好的 next_run，不再需要「立即生效」按钮。
+  function formatNextRun(value){
+    if (!value) return '-';
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return '-';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
 
   function render(items){
     tbody.innerHTML = '';
@@ -476,11 +490,12 @@
       const stime = it.schedule_time||'';
       const enabled = (it.enabled===1 || it.enabled===true || String(it.enabled).toLowerCase() in { '1':1, 'true':1, 't':1, 'yes':1, 'y':1 });
       tr.innerHTML = `
-        <td><input class="input" value="${id}" data-field="id" /></td>
-        <td><input class="input" value="${name}" data-field="name" /></td>
-        <td><input class="input" value="${desc}" data-field="task_desc" /></td>
-        <td><input class="input" value='${params.replace(/'/g, "&#39;")}' data-field="params" /></td>
-        <td><input class="input" value="${stime}" data-field="schedule_time" placeholder="16:30 或 1970-01-01 16:30:00" /></td>
+        <td><input class="input" value="${escapeHtml(id)}" data-field="id" /></td>
+        <td><input class="input" value="${escapeHtml(name)}" data-field="name" /></td>
+        <td><input class="input" value="${escapeHtml(desc)}" data-field="task_desc" /></td>
+        <td><input class="input" value="${escapeHtml(params)}" data-field="params" /></td>
+        <td><input class="input" value="${escapeHtml(stime)}" data-field="schedule_time" placeholder="16:30 或 1970-01-01 16:30:00" /></td>
+        <td class="nowrap muted">${formatNextRun(it.next_run)}</td>
         <td style="text-align:center;"><input type="checkbox" ${enabled? 'checked': ''} data-field="enabled" /></td>
         <td><button class="btn outline danger row-del">删除</button></td>
       `;
@@ -496,43 +511,12 @@
       <td><input class="input" value="" data-field="task_desc" placeholder="描述" /></td>
       <td><input class="input" value='{"market":"CN","adjust":"hfq"}' data-field="params" /></td>
       <td><input class="input" value="16:30" data-field="schedule_time" placeholder="16:30 或 1970-01-01 16:30:00" /></td>
+      <td class="nowrap muted">保存后生成</td>
       <td style="text-align:center;"><input type="checkbox" checked data-field="enabled" /></td>
       <td><button class="btn outline danger row-del">删除</button></td>
     `;
     tbody.appendChild(tr);
   }
-
-  // 立即生效按钮点击事件
-  if (applyBtn) applyBtn.addEventListener('click', async () => {
-    try {
-      // 显示加载状态
-      applyBtn.disabled = true;
-      applyBtn.textContent = '处理中...';
-      
-      // 调用API#const 
-      const response = await fetch(`${API_BASE}/api/configs/schedule/apply`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      });
-      
-      const data = await response.json();
-      
-      // 显示结果提示
-      if (data.success) {
-        toast(`定时任务配置已更新，共配置 ${data.count || 0} 个任务`);
-      } else {
-        toast(`操作失败: ${data.error || '未知错误'}`, 'error');
-      }
-    } catch (error) {
-      toast(`网络错误: ${error.message}`, 'error');
-    } finally {
-      // 恢复按钮状态
-      applyBtn.disabled = false;
-      applyBtn.textContent = '立即生效';
-    }
-  });
 
   // 事件委托：删除行
   tbody.addEventListener('click', (e) => {
@@ -649,14 +633,29 @@
     }
   });
 
-  async function reload(){
+  // 配置是否成功加载过。加载失败时整表是空的，而 PUT 是覆盖语义：提交空表
+  // 会把所有 CFG_* 删光。所以在没拿到真实数据前必须禁止保存。
+  let configLoaded = false;
+
+  async function reload(silent){
     try {
       const res = await fetch(`${API_BASE}/api/configs/schedule`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      render(data.items||[]);
-      toast('已加载参数配置');
+      if (!data || !Array.isArray(data.items)) {
+        throw new Error(data && data.error ? data.error : '响应格式不正确');
+      }
+      render(data.items);
+      configLoaded = true;
+      if (saveBtn) saveBtn.disabled = false;
+      if (!silent) toast('已加载参数配置');
     } catch(e) {
-      toast('加载配置失败');
+      configLoaded = false;
+      if (saveBtn) saveBtn.disabled = true;
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">配置加载失败，已禁止保存（避免把计划删空）</td></tr>';
+      }
+      toast('加载配置失败：' + (e.message || e));
     }
   }
 
@@ -675,6 +674,10 @@
   }
 
   async function save(){
+    if (!configLoaded) {
+      toast('配置未成功加载，不能保存');
+      return;
+    }
     const items = collect();
     try {
       const res = await fetch(`${API_BASE}/api/configs/schedule`, {
@@ -683,7 +686,11 @@
         body: JSON.stringify({ items })
       });
       const data = await res.json();
-      if (data.saved) toast(`已保存 ${data.count||items.length} 条配置`); else throw new Error(data.error||'未知错误');
+      if (data.saved) {
+        toast(`已保存 ${data.count||items.length} 条配置`);
+        // 保存即生效：重新拉一次，把后端算好的「下次运行」显示出来
+        await reload(true);
+      } else throw new Error(data.error||'未知错误');
     } catch(e) { toast('保存失败：' + (e.message||'')); }
   }
 

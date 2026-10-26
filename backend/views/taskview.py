@@ -13,6 +13,7 @@ from rest_framework import status
 from django.utils import timezone
 import logging
 from stocks.models import ScheduledJob, TaskRun
+from stocks import scheduler_light
 from typing import List, Dict, Any
 
 
@@ -70,25 +71,25 @@ def get_all_tasks(status: str = None, limit: int = 100) -> List[Dict[str, Any]]:
     return [_serialize_task(task) for task in query[:limit]]
 
 
-def get_recent_tasks(limit: int = 50) -> List[Dict[str, Any]]:
-    """获取最近的任务。"""
-    tasks = TaskRun.objects.order_by('-id')[:limit]
-    result = []
-    for task in tasks:
-        result.append({
-            'id': task.id,
-            'name': task.name or 'Unnamed Task',
-            'func': task.func,
-            'status': get_task_status_display(task),
-            'started': task.started.isoformat() if task.started else None,
-            'stopped': task.stopped.isoformat() if task.stopped else None,
-            'result': task.result or None,
-        })
-    return result
+def get_recent_tasks(limit: int = 50, status: str = None) -> List[Dict[str, Any]]:
+    """获取最近的任务。
+
+    status: 'success' / 'failed' / 'started' / 'queued'，复用 get_all_tasks 的
+    过滤逻辑——前端统计卡点击「失败 N」后只看失败任务，需要带上该参数。
+    字段结构即 _serialize_task 的输出，前端沿用不变。
+    """
+    return get_all_tasks(status=status, limit=limit)
 
 
 def get_all_schedules() -> List[Dict[str, Any]]:
-    """获取所有定时任务。"""
+    """获取所有定时任务。
+
+    overdue 表示这条计划已经错过至少一个完整周期（见
+    ``stocks.scheduler_light.overdue_info``），前端据此把状态点标红。
+    """
+    from stocks.scheduler_light import overdue_info
+
+    now = timezone.now()
     schedules = []
     for sched in ScheduledJob.objects.all().order_by('name'):
         if sched.repeats == -1:
@@ -100,6 +101,8 @@ def get_all_schedules() -> List[Dict[str, Any]]:
 
         if not sched.enabled:
             repeats_status = "已停用"
+
+        overdue_seconds, overdue_reason = overdue_info(sched, now)
 
         schedules.append({
             'id': sched.id,
@@ -114,6 +117,9 @@ def get_all_schedules() -> List[Dict[str, Any]]:
             'next_run': sched.next_run.isoformat() if sched.next_run else None,
             'last_run': sched.last_run.isoformat() if sched.last_run else None,
             'cluster': None,
+            'overdue': bool(overdue_seconds),
+            'overdue_seconds': overdue_seconds,
+            'overdue_reason': overdue_reason,
         })
     return schedules
 
@@ -131,7 +137,13 @@ def get_task_statistics():
 
 
 class TaskMonitorView(APIView):
-    """任务统计。"""
+    """任务统计 + 调度器健康。
+
+    ``scheduler`` 是调度线程自己的心跳：state 为 failed 表示连续多次轮询失败
+    （典型原因是 SQLite 连接层坏了），前端据此提示「定时任务已停摆」，而不是等
+    数据没更新才发现。多 worker 部署下非持锁进程的 thread_alive 为 False 属正常，
+    此时以 holds_lock 区分。
+    """
 
     def get(self, request):
         logger = logging.getLogger(__name__)
@@ -139,6 +151,7 @@ class TaskMonitorView(APIView):
             return Response({
                 'success': True,
                 'statistics': get_task_statistics(),
+                'scheduler': scheduler_light.get_health(),
                 'timestamp': timezone.now(),
             })
         except Exception:
@@ -195,7 +208,11 @@ class ScheduleListView(APIView):
 
 
 class RecentTasksView(APIView):
-    """最近任务。"""
+    """最近任务。
+
+    可选 status 过滤（success/failed/started/queued），供前端统计卡点击后只看
+    对应状态的任务；非法取值忽略（等同不过滤），与 get_all_tasks 行为一致。
+    """
 
     def get(self, request):
         logger = logging.getLogger(__name__)
@@ -206,7 +223,10 @@ class RecentTasksView(APIView):
             except (TypeError, ValueError):
                 limit = 50
             limit = max(1, min(limit, 200))
-            tasks = get_recent_tasks(limit=limit)
+            status_filter = request.GET.get('status') or None
+            if status_filter not in (None, 'success', 'failed', 'started', 'queued'):
+                status_filter = None
+            tasks = get_recent_tasks(limit=limit, status=status_filter)
             return Response({'success': True, 'tasks': tasks, 'count': len(tasks)})
         except Exception:
             logger.exception("获取最近任务失败")

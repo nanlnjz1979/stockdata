@@ -24,7 +24,7 @@ class BuildRepairTasksTests(TestCase):
         )
 
     def _patch_orm(self, existing=None):
-        """把 QtasksOrm 替换成内存记录版，避免依赖 MongoDB。"""
+        """把 QtasksOrm 替换成内存记录版，避免测试真的往队列里写任务。"""
         created = []
 
         class FakeOrm:

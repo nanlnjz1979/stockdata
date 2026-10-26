@@ -98,7 +98,7 @@ class _FakeOrm:
         self.calls.append((task_id, status))
         if status == "成功" and not self._failed_once:
             self._failed_once = True
-            raise RuntimeError("mongo write failed")
+            raise RuntimeError("task insert failed")
 
     def count_tasks(self, status=None, **kwargs):
         return 0
@@ -201,3 +201,68 @@ class CalendarProjectionTests(SimpleTestCase):
         with patch("stocks.trading_calendar.get_published_calendar", return_value=calendar), \
              patch.dict("stocks.trading_calendar._calendar_projection_cache", {"CN_A": set()}):
             self.assertTrue(is_trading_day(date(2026, 1, 5)))
+
+
+class ConfigJobAutoStartsQueueTests(SimpleTestCase):
+    """配置型计划生成任务后要自动拉起消费线程。
+
+    此前 run_config_job 只入队，队列必须人工在「数据更新」页启动；16:30 的行情
+    更新因此只是把任务堆进表里，数据实际没有更新。
+    """
+
+    def _run(self, generated):
+        from stocks.tasks import scheduler
+
+        fake_task = MagicMock()
+        fake_task.generate.return_value = {"generated": generated}
+        with patch("stocks.schedule_configs.execution_context",
+                   return_value=({}, "desc")), \
+             patch("stocks.tasks.QtasksOrm", MagicMock()), \
+             patch.dict(scheduler.tasks, {"STOCK_Update": MagicMock(return_value=fake_task)}), \
+             patch.object(scheduler, "get_conn", MagicMock()), \
+             patch.object(scheduler, "put_conn", MagicMock()), \
+             patch("stocks.tasks.QueueUpdateTask._start_queue_update_thread") as start:
+            ok = scheduler.run_config_job("STOCK_Update")
+        return ok, start
+
+    def test_starts_queue_when_tasks_generated(self):
+        ok, start = self._run(3)
+        self.assertTrue(ok)
+        start.assert_called_once_with()
+
+    def test_does_not_start_queue_without_tasks(self):
+        ok, start = self._run(0)
+        self.assertTrue(ok)
+        start.assert_not_called()
+
+
+class ThreadConnectionTests(SimpleTestCase):
+    """写库线程必须各自借还连接：ClickHouse Client 不是线程安全的。"""
+
+    def test_thread_borrows_and_returns_connection(self):
+        fake_conn = MagicMock()
+        result = {
+            "lock": threading.Lock(), "total_saved": 0,
+            "success_codes": [], "failed_codes": [], "zero_saved_codes": [],
+        }
+        with patch.object(download_daily, "get_conn", return_value=fake_conn) as get, \
+             patch.object(download_daily, "put_conn") as put, \
+             patch.object(download_daily, "_insert_daily", return_value=1) as insert:
+            saved = download_daily._insert_daily_thread(
+                "000001", object(), None, result
+            )
+
+        self.assertEqual(saved, 1)
+        get.assert_called_once_with()
+        self.assertIs(insert.call_args[0][2], fake_conn)
+        put.assert_called_once_with(fake_conn)
+        self.assertEqual(result["success_codes"], ["000001"])
+
+    def test_explicit_connection_is_not_returned(self):
+        fake_conn = MagicMock()
+        with patch.object(download_daily, "get_conn") as get, \
+             patch.object(download_daily, "put_conn") as put, \
+             patch.object(download_daily, "_insert_daily", return_value=0):
+            download_daily._insert_daily_thread("000001", object(), fake_conn, None)
+        get.assert_not_called()
+        put.assert_not_called()

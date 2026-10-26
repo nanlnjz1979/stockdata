@@ -88,7 +88,7 @@ start_backend() {
     
     cd "$BACKEND_DIR" || exit 1
     
-    python manage.py runserver "${STOCKDATA_BIND:-127.0.0.1}:${STOCKDATA_PORT:-8000}"
+    python manage.py runserver --noreload "${STOCKDATA_BIND:-127.0.0.1}:${STOCKDATA_PORT:-8000}"
 }
 
 # 启动前端服务

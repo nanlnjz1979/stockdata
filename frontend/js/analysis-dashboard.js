@@ -1,7 +1,7 @@
 /**
  * 「分析」页仪表盘模块。
  *
- * 管理四个子面板（市场概览 / 行业排行 / 数据健康 / 个股详情）的切换与按需加载：
+ * 管理五个子面板（市场概览 / 行业排行 / 风格指数 / 数据健康 / 个股详情）的切换与按需加载：
  * 进入面板只显示占位提示，真正抓数由各面板右上角刷新按钮触发；加载成功后记入
  * loaded 集合，切回面板时保留已加载数据、不重复请求（进面板不自动请求是刻意设计）。
  * 「个股详情」同时承载复权日线与财务指标图表，并把原「查询→历史行情」明细表并入此处。
@@ -17,7 +17,10 @@
   const panels = [...root.querySelectorAll('[data-analysis-panel]')];
   const loaded = new Set();
   const selected = { industryCode: '', stockCode: '' };
-  const charts = { price: null, financial: null };
+  const charts = { price: null, financial: null, style: null, etf: null };
+  // 风格指数面板：items 保存列表快照（右侧指标卡直接用），points 保存当前走势，
+  // 主题切换时据此重绘，避免暗色下图表仍是浅色主题。
+  const stylePanel = { items: new Map(), selectedCode: '', selectedName: '', points: [] };
   let financialRecords = [];
   let priceRows = [];
   // 请求序号：连续查询 A→B 时，A 的旧响应可能在 B 之后返回并覆盖新图表/明细。
@@ -132,6 +135,8 @@
     if (!loaded.has(name)) {
       if (name === 'market') showMarketIdle();
       if (name === 'industries') showIndustryIdle();
+      if (name === 'styles') showStyleIdle();
+      if (name === 'etf') showEtfIdle();
       if (name === 'health') window.showHealthIdle?.();
       if (name === 'stock') showStockIdle();
     }
@@ -139,6 +144,8 @@
       charts.price?.resize();
       charts.financial?.resize();
     }
+    if (name === 'styles') charts.style?.resize();
+    if (name === 'etf') charts.etf?.resize();
   }
 
   function metricCard(label, value, detail = '', tone = '') {
@@ -235,6 +242,26 @@
     document.getElementById('stockIndustryDate').textContent = '尚未加载';
     setState(document.getElementById('stockIndustryState'), '');
     showPlaceholder(document.getElementById('stockIndustryList'), '点击右上角 ↻ 加载行业排行');
+  }
+
+  function showStyleIdle() {
+    document.getElementById('stockStyleDate').textContent = '尚未加载';
+    setState(document.getElementById('stockStyleState'), '');
+    showPlaceholder(document.getElementById('stockStyleList'), '点击右上角 ↻ 加载风格指数');
+    document.getElementById('stockStyleTitle').textContent = '选择风格指数查看走势';
+    const facts = document.getElementById('stockStyleFacts');
+    if (facts) facts.hidden = true;
+    const chart = document.getElementById('stockStyleChart');
+    if (chart && !charts.style) {
+      chart.innerHTML = '<div class="stock-analysis-placeholder"><i class="ri-line-chart-line"></i><span>选择左侧指数后显示走势</span></div>';
+    }
+  }
+
+  function renderStyleSkeleton() {
+    const list = document.getElementById('stockStyleList');
+    if (list) list.className = 'stock-industry-list';
+    fillSkeletons(list, 8, 'stock-industry-row',
+      skeletonBlock('52px', '13px') + skeletonBlock('34%', '14px') + skeletonBlock('18%', '14px'));
   }
 
   function showStockIdle() {
@@ -336,7 +363,9 @@
       if (!data.industries?.length) {
         setState(state, data.note || '暂无可比较的行业行情。', 'empty');
       } else {
-        setState(state, data.skipped_count ? `${data.note} 已排除 ${data.skipped_count} 个数据不完整行业。` : data.note);
+        // note 由后端按真实原因给出（代码不匹配 / 缺观察日），并已包含被排除的行业数，
+        // 前端不再自行拼接，避免把两种原因混成一句。
+        setState(state, data.note);
       }
     } catch (error) {
       setState(state, `${error.message}。点击刷新重试。`, 'error');
@@ -373,6 +402,481 @@
         list.append(button);
       });
       setState(state, data.stocks?.length ? `共 ${formatCount(data.stocks.length)} 只` : '暂无已入库的成分股。', data.stocks?.length ? '' : 'empty');
+    } catch (error) {
+      setState(state, `${error.message}。点击刷新重试。`, 'error');
+    }
+  }
+
+  // ---------- 风格指数（规模 / 估值 / 股价 / 业绩） ----------
+  function styleFact(label, value, tone = '') {
+    const cell = document.createElement('div');
+    cell.className = 'stock-style-fact';
+    const heading = document.createElement('span');
+    heading.textContent = label;
+    const number = document.createElement('strong');
+    number.className = tone;
+    number.textContent = value;
+    cell.append(heading, number);
+    return cell;
+  }
+
+  function styleRow(item) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'stock-industry-row';
+    button.dataset.styleCode = item.code;
+    button.setAttribute('aria-pressed', String(item.code === stylePanel.selectedCode));
+    const code = document.createElement('span');
+    code.className = 'stock-industry-count';
+    code.textContent = item.code;
+    const name = document.createElement('span');
+    name.className = 'stock-industry-name';
+    name.textContent = item.name;
+    const change = document.createElement('strong');
+    change.className = 'stock-industry-change';
+    const pct = item.change_percent;
+    if (pct == null) {
+      change.textContent = '--';
+    } else {
+      change.classList.add(pct >= 0 ? 'stock-market-up' : 'stock-market-down');
+      change.textContent = `${pct > 0 ? '+' : ''}${Number(pct).toFixed(2)}%`;
+    }
+    button.append(code, name, change);
+    button.addEventListener('click', () => loadStyleSeries(item.code, item.name));
+    return button;
+  }
+
+  async function loadStyles(force = false) {
+    if (!force && loaded.has('styles')) return;
+    const state = document.getElementById('stockStyleState');
+    const list = document.getElementById('stockStyleList');
+    const previous = stylePanel.selectedCode; // 刷新时保留当前选中，避免跳回第一个
+    setState(state, '加载中...');
+    renderStyleSkeleton();
+    try {
+      const data = await getJson('/api/stocks/analysis/style-indices');
+      loaded.add('styles');
+      stylePanel.items = new Map();
+      list.replaceChildren();
+      let first = null;
+      (data.groups || []).forEach((group) => {
+        const title = document.createElement('div');
+        title.className = 'stock-style-group-title';
+        title.textContent = group.name;
+        list.append(title);
+        (group.items || []).forEach((item) => {
+          stylePanel.items.set(item.code, item);
+          if (!first) first = item;
+          list.append(styleRow(item));
+        });
+      });
+      const total = stylePanel.items.size;
+      document.getElementById('stockStyleDate').textContent = data.date
+        ? `统计日期：${data.date} · 共 ${total} 个风格指数`
+        : '暂无可用交易日';
+      const excluded = (data.excluded || []).map((item) => `${item.name}（${item.code}）：${item.reason}`);
+      document.getElementById('stockStyleNote').textContent = excluded.length
+        ? `未展示：${excluded.join('；')}`
+        : '';
+      if (!total) {
+        setState(state, data.note || '风格指数尚未入库。', 'empty');
+        showChartEmpty(document.getElementById('stockStyleChart'), '暂无风格指数数据');
+        return;
+      }
+      setState(state, data.note || '');
+      // 刷新后优先保留原选中项；首次加载则默认选第一个，右侧走势图不留空
+      if (previous && stylePanel.items.has(previous)) {
+        loadStyleSeries(previous, stylePanel.items.get(previous).name);
+      } else if (first) {
+        loadStyleSeries(first.code, first.name);
+      }
+    } catch (error) {
+      setState(state, `${error.message}。点击刷新重试。`, 'error');
+    }
+  }
+
+  async function loadStyleSeries(code, name) {
+    stylePanel.selectedCode = code;
+    stylePanel.selectedName = name;
+    root.querySelectorAll('[data-style-code]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.styleCode === code));
+    });
+    document.getElementById('stockStyleTitle').textContent = `${name}（${code}）走势`;
+    const item = stylePanel.items.get(code) || {};
+    const facts = document.getElementById('stockStyleFacts');
+    if (facts) {
+      const pct = item.change_percent;
+      facts.hidden = false;
+      facts.replaceChildren(
+        styleFact('最新收盘', formatPrice(item.close)),
+        styleFact('当日涨跌', pct == null ? '--' : `${pct > 0 ? '+' : ''}${Number(pct).toFixed(2)}%`,
+          pct == null ? '' : (pct >= 0 ? 'stock-market-up' : 'stock-market-down')),
+        styleFact('市盈率', fmtNum(item.pe)),
+        styleFact('市净率', fmtNum(item.pb)),
+        styleFact('换手率', item.turnover_rate == null ? '--' : `${fmtNum(item.turnover_rate)}%`),
+        styleFact('股息率', item.dividend_yield == null ? '--' : `${fmtNum(item.dividend_yield)}%`)
+      );
+    }
+    try {
+      const data = await getJson(`/api/stocks/analysis/style-indices/${encodeURIComponent(code)}?days=250`);
+      if (stylePanel.selectedCode !== code) return; // 连续点击时丢弃过期响应
+      stylePanel.points = data.points || [];
+      renderStyleChart(stylePanel.points, name);
+      setState(document.getElementById('stockStyleState'), `${name} · ${stylePanel.points.length} 个交易日`);
+    } catch (error) {
+      if (stylePanel.selectedCode !== code) return;
+      stylePanel.points = [];
+      showChartEmpty(document.getElementById('stockStyleChart'), '走势加载失败');
+      setState(document.getElementById('stockStyleState'), `${error.message}。请重试。`, 'error');
+    }
+  }
+
+  function renderStyleChart(points, name) {
+    const element = document.getElementById('stockStyleChart');
+    if (!points.length) {
+      if (charts.style) charts.style.clear();
+      else showChartEmpty(element, '该指数暂无可展示的走势');
+      return;
+    }
+    if (!charts.style) { element.replaceChildren(); charts.style = echarts.init(element); }
+    const theme = chartTheme();
+    charts.style.setOption({
+      animation: false,
+      color: [theme.line],
+      grid: { left: 64, right: 24, top: 24, bottom: 34 },
+      tooltip: { trigger: 'axis', valueFormatter: (value) => formatPrice(value) },
+      xAxis: {
+        type: 'category', data: points.map((point) => point[0]), boundaryGap: false,
+        axisLabel: { color: theme.text, hideOverlap: true },
+        axisLine: { lineStyle: { color: theme.border } }
+      },
+      yAxis: {
+        type: 'value', scale: true,
+        axisLabel: { color: theme.text, formatter: (value) => formatPrice(value) },
+        splitLine: { lineStyle: { color: theme.border } }
+      },
+      dataZoom: [{ type: 'inside', start: Math.max(0, 100 - 12000 / points.length) }],
+      series: [{ name, type: 'line', showSymbol: false, data: points.map((point) => point[1]) }]
+    }, true);
+  }
+
+  // ---- ETF 行情 ----
+  // 列表一次取全量（约 1700 只），筛选/排序在前端做；渲染按页增量追加，
+  // 避免一上来就塞几千个 DOM 节点。走势按需请求，只取近一年。
+  const ETF_PAGE_SIZE = 80;
+  const etfPanel = {
+    items: [],          // 接口返回的全量 ETF
+    filtered: [],       // 当前筛选+排序后的结果
+    selectedCode: '',
+    selectedName: '',
+    points: [],
+    query: '',
+    market: '',
+    sort: 'amount',
+    visible: 0,
+  };
+
+  // 成交额在列表里从几十万到上百亿都有，固定「亿」会把小 ETF 全显示成 0
+  function formatAmountCompact(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return '--';
+    if (n >= 100000000) return `${(n / 100000000).toFixed(2)} 亿`;
+    if (n >= 10000) return `${(n / 10000).toFixed(0)} 万`;
+    return n.toFixed(0);
+  }
+
+  function etfMarketLabel(market) {
+    if (market === 'SH') return '沪';
+    if (market === 'SZ') return '深';
+    return market || '';
+  }
+
+  function showEtfIdle() {
+    document.getElementById('stockEtfDate').textContent = '全部 ETF 的当日行情与近一年走势';
+    setState(document.getElementById('stockEtfState'), '');
+    const metrics = document.getElementById('stockEtfMetrics');
+    if (metrics) {
+      metrics.className = 'stock-analysis-metrics';
+      metrics.replaceChildren();
+    }
+    showPlaceholder(document.getElementById('stockEtfList'), '点击右上角 ↻ 加载 ETF 行情');
+    document.getElementById('stockEtfTitle').textContent = '选择 ETF 查看走势';
+    const facts = document.getElementById('stockEtfFacts');
+    if (facts) facts.hidden = true;
+    document.getElementById('stockEtfNote').textContent = '';
+    const more = document.getElementById('stockEtfMore');
+    if (more) more.hidden = true;
+    const count = document.getElementById('stockEtfCount');
+    if (count) count.textContent = '';
+    if (!charts.etf) {
+      showChartEmpty(document.getElementById('stockEtfChart'), '选择左侧 ETF 后显示走势');
+    }
+  }
+
+  function renderEtfSkeleton() {
+    const list = document.getElementById('stockEtfList');
+    if (!list) return;
+    list.className = 'stock-industry-list stock-etf-list';
+    fillSkeletons(list, 10, 'stock-etf-row',
+      skeletonBlock('70%', '13px') + skeletonBlock('52px', '13px') +
+      skeletonBlock('52px', '13px') + skeletonBlock('62px', '13px'));
+  }
+
+  function etfComparator() {
+    if (etfPanel.sort === 'code') {
+      return (a, b) => String(a.code).localeCompare(String(b.code));
+    }
+    if (etfPanel.sort === 'pct_desc' || etfPanel.sort === 'pct_asc') {
+      const direction = etfPanel.sort === 'pct_desc' ? -1 : 1;
+      return (a, b) => {
+        const left = a.pct_change;
+        const right = b.pct_change;
+        // 没有日线的 ETF 没有涨跌幅，统一排到最后，别混在涨跌榜里
+        if (left == null && right == null) return 0;
+        if (left == null) return 1;
+        if (right == null) return -1;
+        return (Number(left) - Number(right)) * direction;
+      };
+    }
+    return (a, b) => Number(b.amount || 0) - Number(a.amount || 0);
+  }
+
+  function etfRow(item) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'stock-etf-row';
+    button.dataset.etfCode = item.code;
+    button.setAttribute('aria-pressed', String(item.code === etfPanel.selectedCode));
+
+    const main = document.createElement('span');
+    main.className = 'stock-etf-main';
+    const name = document.createElement('span');
+    name.className = 'stock-etf-name';
+    name.textContent = item.name || item.code;
+    const code = document.createElement('span');
+    code.className = 'stock-etf-code';
+    code.textContent = `${item.code} · ${etfMarketLabel(item.market)}`;
+    main.append(name, code);
+
+    const price = document.createElement('span');
+    price.className = 'stock-etf-num';
+    price.textContent = formatPrice(item.price);
+
+    const change = document.createElement('span');
+    change.className = 'stock-etf-num';
+    if (item.pct_change == null) {
+      change.textContent = '--';
+      change.classList.add('stock-etf-muted');
+    } else {
+      const pct = Number(item.pct_change);
+      change.textContent = `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
+      change.classList.add(pct >= 0 ? 'stock-market-up' : 'stock-market-down');
+    }
+
+    const amount = document.createElement('span');
+    amount.className = 'stock-etf-num stock-etf-muted';
+    amount.textContent = formatAmountCompact(item.amount);
+
+    button.append(main, price, change, amount);
+    button.addEventListener('click', () => loadEtfSeries(item.code, item.name));
+    return button;
+  }
+
+  function renderEtfList() {
+    const list = document.getElementById('stockEtfList');
+    if (!list) return;
+    list.className = 'stock-industry-list stock-etf-list';
+    const rows = etfPanel.filtered;
+    const more = document.getElementById('stockEtfMore');
+    const count = document.getElementById('stockEtfCount');
+
+    if (!rows.length) {
+      showPlaceholder(list, '没有匹配的 ETF');
+      if (more) more.hidden = true;
+      if (count) count.textContent = '';
+      return;
+    }
+    if (etfPanel.visible <= 0) etfPanel.visible = Math.min(ETF_PAGE_SIZE, rows.length);
+    list.replaceChildren(...rows.slice(0, etfPanel.visible).map(etfRow));
+    if (count) count.textContent = `显示 ${Math.min(etfPanel.visible, rows.length)} / ${rows.length} 只`;
+    if (more) more.hidden = etfPanel.visible >= rows.length;
+  }
+
+  function applyEtfFilters(reset = false) {
+    const query = etfPanel.query.trim().toLowerCase();
+    const rows = etfPanel.items.filter((item) => {
+      if (etfPanel.market && item.market !== etfPanel.market) return false;
+      if (!query) return true;
+      return String(item.code).includes(query) ||
+        String(item.name || '').toLowerCase().includes(query);
+    });
+    etfPanel.filtered = rows.sort(etfComparator());
+    if (reset) etfPanel.visible = 0;
+    renderEtfList();
+  }
+
+  function renderEtfFacts(item) {
+    const facts = document.getElementById('stockEtfFacts');
+    if (!facts) return;
+    const pct = item.pct_change;
+    facts.hidden = false;
+    facts.replaceChildren(
+      styleFact('最新价', formatPrice(item.price)),
+      styleFact('最近交易日涨跌', pct == null ? '--' : `${Number(pct) > 0 ? '+' : ''}${Number(pct).toFixed(2)}%`,
+        pct == null ? '' : (Number(pct) >= 0 ? 'stock-market-up' : 'stock-market-down')),
+      styleFact('成交额', formatAmountCompact(item.amount)),
+      styleFact('总市值', Number(item.total_mv) > 0 ? formatAmount(item.total_mv) : '--'),
+      styleFact('数据日期', item.date || '--'),
+      styleFact('日线截止', item.last_date || '--')
+    );
+  }
+
+  function showEtfChartEmpty(message) {
+    if (charts.etf) {
+      charts.etf.dispose();
+      charts.etf = null;
+    }
+    showChartEmpty(document.getElementById('stockEtfChart'), message);
+  }
+
+  async function loadEtfSeries(code, name) {
+    etfPanel.selectedCode = code;
+    etfPanel.selectedName = name;
+    root.querySelectorAll('[data-etf-code]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.etfCode === code));
+    });
+    document.getElementById('stockEtfTitle').textContent = `${name}（${code}）`;
+    const item = etfPanel.items.find((row) => row.code === code) || {};
+    renderEtfFacts(item);
+
+    if (!item.has_history) {
+      etfPanel.points = [];
+      document.getElementById('stockEtfNote').textContent =
+        '该 ETF 暂无历史日线，仅显示当日快照；补齐日线后这里会显示走势。';
+      showEtfChartEmpty('暂无历史日线');
+      setState(document.getElementById('stockEtfState'), `${name} · 仅当日行情`);
+      return;
+    }
+
+    document.getElementById('stockEtfNote').textContent = '';
+    try {
+      // 近一年：按自然日回溯 365 天，交易日数量交给后端按实际数据返回
+      const start = new Date(Date.now() - 365 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      const rows = await getJson(`/api/stocks/etf/daily?code=${encodeURIComponent(code)}&start_date=${start}`);
+      if (etfPanel.selectedCode !== code) return; // 连续点击时丢弃过期响应
+      etfPanel.points = Array.isArray(rows) ? rows : [];
+      if (!etfPanel.points.length) {
+        showEtfChartEmpty('近一年暂无成交数据');
+        setState(document.getElementById('stockEtfState'), `${name} · 近一年无数据`, 'empty');
+        return;
+      }
+      renderEtfChart(etfPanel.points, name);
+      setState(document.getElementById('stockEtfState'), `${name} · ${etfPanel.points.length} 个交易日`);
+    } catch (error) {
+      if (etfPanel.selectedCode !== code) return;
+      etfPanel.points = [];
+      showEtfChartEmpty('走势加载失败');
+      setState(document.getElementById('stockEtfState'), `${error.message}。请重试。`, 'error');
+    }
+  }
+
+  function renderEtfChart(points, name) {
+    const element = document.getElementById('stockEtfChart');
+    if (!points.length) {
+      showEtfChartEmpty('该 ETF 暂无可展示的走势');
+      return;
+    }
+    if (!charts.etf) {
+      element.replaceChildren();
+      charts.etf = echarts.init(element);
+    }
+    const theme = chartTheme();
+    const dates = points.map((point) => point[0]);
+    const closes = points.map((point) => point[4]);
+    const volumes = points.map((point) => point[5]);
+    charts.etf.setOption({
+      animation: false,
+      color: [theme.line],
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross' },
+        formatter: (params) => {
+          const index = params && params[0] ? params[0].dataIndex : null;
+          if (index == null) return '';
+          const row = points[index];
+          return `${row[0]}<br/>收盘 ${formatPrice(row[4])}<br/>成交额 ${formatAmountCompact(row[6])}`;
+        },
+      },
+      grid: [
+        { left: 58, right: 20, top: 20, bottom: 74 },
+        { left: 58, right: 20, height: 42, bottom: 22 },
+      ],
+      xAxis: [
+        {
+          type: 'category', data: dates, boundaryGap: false,
+          axisLabel: { show: false }, axisTick: { show: false },
+          axisLine: { lineStyle: { color: theme.border } },
+        },
+        {
+          type: 'category', gridIndex: 1, data: dates, boundaryGap: false,
+          axisLabel: { color: theme.text, hideOverlap: true },
+          axisLine: { lineStyle: { color: theme.border } },
+        },
+      ],
+      yAxis: [
+        {
+          type: 'value', scale: true,
+          axisLabel: { color: theme.text, formatter: (value) => formatPrice(value) },
+          splitLine: { lineStyle: { color: theme.border } },
+        },
+        { type: 'value', gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false } },
+      ],
+      series: [
+        { name: `${name} 收盘`, type: 'line', data: closes, showSymbol: false, lineStyle: { width: 1.6 } },
+        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, barMaxWidth: 6, itemStyle: { opacity: 0.5 } },
+      ],
+    }, true);
+  }
+
+  async function loadEtfs(force = false) {
+    if (!force && loaded.has('etf')) return;
+    const state = document.getElementById('stockEtfState');
+    const previous = etfPanel.selectedCode;
+    setState(state, '加载中...');
+    renderEtfSkeleton();
+    try {
+      const data = await getJson('/api/stocks/etf/list');
+      loaded.add('etf');
+      etfPanel.items = Array.isArray(data.etfs) ? data.etfs : [];
+
+      const metrics = document.getElementById('stockEtfMetrics');
+      metrics.className = 'stock-analysis-metrics';
+      const date = etfPanel.items[0] ? etfPanel.items[0].date : '';
+      metrics.replaceChildren(
+        metricCard('ETF 数量', formatCount(data.count), '沪深全部 ETF'),
+        metricCard('有日线数据', formatCount(data.with_history), '其余仅有当日快照'),
+        metricCard('当日成交额', data.count ? formatAmount(data.amount_total) : '--', '全部 ETF 合计'),
+        metricCard('数据日期', date || '--', '当日快照日期')
+      );
+      document.getElementById('stockEtfDate').textContent = data.count
+        ? `共 ${formatCount(data.count)} 只 · 当日快照 ${date || '--'}`
+        : '暂无 ETF 数据';
+
+      if (!etfPanel.items.length) {
+        setState(state, 'ETF 数据尚未入库。', 'empty');
+        document.getElementById('stockEtfList').className = 'stock-industry-list stock-etf-list';
+        document.getElementById('stockEtfList').replaceChildren();
+        return;
+      }
+      setState(state, '');
+      applyEtfFilters(true);
+
+      // 默认选中：刷新前选过的优先，其次是第一只有日线的（保证首屏有图），最后兜底第一只
+      const preferred = etfPanel.items.some((item) => item.code === previous)
+        ? previous
+        : (etfPanel.items.find((item) => item.has_history) || etfPanel.items[0]).code;
+      const item = etfPanel.items.find((row) => row.code === preferred);
+      if (item) loadEtfSeries(item.code, item.name);
     } catch (error) {
       setState(state, `${error.message}。点击刷新重试。`, 'error');
     }
@@ -613,6 +1117,29 @@
   });
   document.getElementById('stockMarketRefresh')?.addEventListener('click', () => loadMarketOverview(true));
   document.getElementById('stockIndustryRefresh')?.addEventListener('click', () => loadIndustries(true));
+  document.getElementById('stockStyleRefresh')?.addEventListener('click', () => loadStyles(true));
+  document.getElementById('stockEtfRefresh')?.addEventListener('click', () => loadEtfs(true));
+  document.getElementById('stockEtfSearch')?.addEventListener('input', (event) => {
+    etfPanel.query = event.target.value || '';
+    applyEtfFilters(true);
+  });
+  document.getElementById('stockEtfSort')?.addEventListener('change', (event) => {
+    etfPanel.sort = event.target.value || 'amount';
+    applyEtfFilters(true);
+  });
+  document.querySelectorAll('[data-etf-market]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      etfPanel.market = chip.dataset.etfMarket || '';
+      document.querySelectorAll('[data-etf-market]').forEach((other) => {
+        other.classList.toggle('is-active', other === chip);
+      });
+      applyEtfFilters(true);
+    });
+  });
+  document.getElementById('stockEtfMore')?.addEventListener('click', () => {
+    etfPanel.visible += ETF_PAGE_SIZE;
+    renderEtfList();
+  });
   document.getElementById('stockConstituentRefresh')?.addEventListener('click', () => {
     const row = root.querySelector(`[data-industry-code="${CSS.escape(selected.industryCode)}"]`);
     if (selected.industryCode) loadIndustryStocks(selected.industryCode, row?.querySelector('.stock-industry-name')?.textContent || selected.industryCode, true);
@@ -642,11 +1169,15 @@
   window.addEventListener('resize', () => {
     charts.price?.resize();
     charts.financial?.resize();
+    charts.style?.resize();
+    charts.etf?.resize();
   });
   // 主题切换（data-theme）时按新配色重绘图表，避免暗色下图表仍是浅色主题
   new MutationObserver(() => {
     if (priceRows.length) setPriceChart(priceRows);
     if (financialRecords.length) renderFinancialChart();
+    if (stylePanel.points.length) renderStyleChart(stylePanel.points, stylePanel.selectedName);
+    if (etfPanel.points.length) renderEtfChart(etfPanel.points, etfPanel.selectedName);
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   buildMetricSelect();

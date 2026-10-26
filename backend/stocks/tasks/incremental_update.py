@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 # generate() 的「读队列快照 → 比对 → 入队」必须整体串行，否则并发调用各自读到
 # 同一份「尚不存在」的快照、各入一份，去重失效（TOCTOU）。本模块只服务
 # STOCK_Update 一种 task_type，故一把进程内锁即等价于按 task_type 加锁。
-# 仅对进程内并发有效：跨进程仍需依赖 Mongo 索引，本次不改索引。
+# 仅对进程内并发有效：跨进程没有唯一约束可依赖（task_id 每次生成都不同），
+# 多进程部署时仍可能各自入一份，去重只在单进程内成立。
 _GENERATE_LOCK = threading.Lock()
 
 
@@ -226,8 +227,11 @@ def _get_all_stocks_last_date(conn=None) -> Dict[str, datetime]:
         
         logger.info("[增量任务生成] 已读取最新交易日 code_count=%d", len(result))
     except Exception as e:
+        # 查询失败不能返回空字典：上层会把它当成「没有需要更新的股票」，
+        # 生成 0 条任务却记成功，当天数据静默缺失。
         logger.error(f"获取所有股票最后交易日失败: {e}")
-    
+        raise RuntimeError(f"读取股票最新交易日失败: {e}") from e
+
     return result
 
 
@@ -609,8 +613,15 @@ class IncrementalUpdateTask(BaseTask):
                     )
                     result_dict['failed_adj_types'].append((adj, error_summary))
 
-            # 如果没有收集到任何数据，返回成功
+            # 没有收集到任何数据：全部抓取都报错才算失败；没有新数据（区间全是
+            # 非交易日、或数据源返回空）仍视为成功，避免节假日天天报警。
             if not collected_data:
+                if result_dict.get('failed_adj_types'):
+                    logger.warning(
+                        "[增量任务执行] 抓取全部失败 code=%s range=%s~%s failed=%s",
+                        code, start_date, end_date, result_dict['failed_adj_types'],
+                    )
+                    return False
                 logger.debug("[增量任务执行] 无数据 code=%s range=%s~%s", code, start_date, end_date)
                 return True
 

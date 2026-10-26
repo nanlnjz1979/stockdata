@@ -44,6 +44,15 @@ class SWIndexApiTests(SimpleTestCase):
 
         start.assert_called_once_with(date(2021, 1, 1), date(2021, 1, 31))
 
+    def test_start_accepts_start_in_query_string(self):
+        # 前端用不带请求体的「简单请求」提交，起点只能放查询串（避免 CORS 预检）
+        request = self.factory.post('/stocks/sw/index/update?start=2020-05-01')
+        with patch('views.sw_index_api.sw_akshare_update.start_update',
+                   return_value={'started': True}) as start:
+            SWIndexUpdateStartView.as_view()(request)
+
+        start.assert_called_once_with(date(2020, 5, 1), None)
+
     def test_start_reports_not_started(self):
         request = self.factory.post('/stocks/sw/index/update', {}, format='json')
         with patch('views.sw_index_api.sw_akshare_update.start_update',

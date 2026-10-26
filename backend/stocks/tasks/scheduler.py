@@ -1,19 +1,71 @@
-"""轻量调度配置：解析 schedule_time，并把 MongoDB 里的计划注册到 scheduler_light。
+"""轻量调度配置：把内置计划注册到 scheduler_light，并执行配置型计划。
 
-run_config_job 由调度器按计划调用；build_schedules_from_global_config 把
-GlobalConfig 的 schedule_configs 同步为 ScheduledJob 记录，并注册若干内置固定
-计划（交易日历同步、数据集发布、数据巡检、巡检清理、申万指数更新）。
+## 两层职责
+
+- ``register_schedules`` 在启动时（stocks/apps.py）调用，把**内置固定计划**
+  （交易日历同步、数据集发布、数据巡检、巡检清理、申万指数、ETF 日线）写进
+  ScheduledJob 表，并确保默认的配置型计划存在。
+- ``run_config_job`` 由调度器按计划调用，按配置 ID 生成对应的数据更新任务。
+
+## 存储边界
+
+调度定义只有一处真相源：SQLite 的 ``scheduled_jobs`` 表。配置型计划（CFG_*）
+原先定义在 MongoDB 的 schedule_configs 集合，启动时复制一份到这里，于是
+「计划任务」页读 Mongo、「任务状态」页读本表，两边可以对不上；现在统一到本表，
+读写逻辑见 ``stocks/schedule_configs.py``。MongoDB 已于 2026-10-20 整体下线，
+任务队列也迁到了 SQLite 的 ``tasks`` 表。
 """
-from datetime import datetime, timedelta
-
-from django.utils import timezone
-
 import logging
+from datetime import datetime
+
 from db.db_pool import get_conn, put_conn
 
-from global_config import GlobalConfig
-
 logger = logging.getLogger(__name__)
+
+# 内置固定计划：(名称, 函数路径, 每日触发时刻)
+#
+# 这些计划没有配置型计划的参数，注册时即写死；顺序即注册顺序，日志里便于对照。
+# 时间点的先后都有依赖关系，不要随手调整：
+#   03:00 清理巡检旧记录，赶在当天巡检之前腾空间；
+#   06:00 同步交易日历，后续所有「是否交易日」判断都依赖它；
+#   06:30 同步股票基础信息，选股器读的 stock_info_v 靠它；
+#   07:00 发布数据集 Manifest，必须排在日历同步之后；
+#   17:00 数据巡检，排在行情更新（16:30）之后，才拿得到当日数据；
+#   18:00 申万指数、19:30 ETF 复权因子、21:00 申万行业分类
+#         （后两者仅周六真跑），错开彼此，避免同一时段打满数据源。
+#   18:30 ETF、19:00 复权因子、20:00 财务数据、20:30 指数成份是**配置型**计划
+#         （CFG_*，见 stocks/schedule_configs.py），不在这张表里：它们到点只生成
+#         任务入队，由任务队列消费。
+BUILTIN_SCHEDULES = (
+    ("INTEGRITY_PRUNE", "stocks.tasks.IntegrityScanTask:integrity_prune_job", "03:00:00"),
+    ("TRADING_CALENDAR_SYNC", "stocks.tasks.trading_calendar.sync_trading_calendar_job", "06:00:00"),
+    # 股票基础信息：QWeSDK 选股器读 stock_info_v，之前只在缓存未命中时才写库
+    ("STOCK_INFO_SYNC", "stocks.tasks.stock_info_sync:stock_info_sync_job", "06:30:00"),
+    ("DATASET_AUTO_PUBLISH", "stocks.dataset_auto_publish:auto_publish_job", "07:00:00"),
+    ("INTEGRITY_SCAN", "stocks.tasks.IntegrityScanTask:integrity_scan_job", "17:00:00"),
+    ("SW_INDEX_SYNC", "stocks.tasks.sw_akshare_update:sw_akshare_job", "18:00:00"),
+    # ETF 复权因子：依赖 etf_daily 的收盘价，排在 ETF 日线更新之后；同样周六为主
+    ("ETF_FACTOR_SYNC", "stocks.tasks.etf_factors:etf_factor_sync_job", "19:30:00"),
+    # 申万行业分类与三级成分股：成分半年调样、分类偶尔调整，任务内部只在周六真跑
+    ("SW_CLASSIFICATION_SYNC", "stocks.tasks.maintenance_jobs:sw_classification_job", "21:00:00"),
+)
+
+# 集中存放所有配置型任务对象，便于后续扩展与维护
+from stocks.tasks.incremental_update import IncrementalUpdateTask
+from stocks.tasks.index_daily import IndexUpdateTask
+from stocks.tasks.etf_update import EtfUpdateTask
+from stocks.tasks.adjust_factor_update import AdjustFactorTask
+from stocks.tasks.financial_update import FinancialDataTask
+from stocks.tasks.index_components_update import IndexComponentsTask
+tasks = {
+    'STOCK_Update': IncrementalUpdateTask,
+    'INDEX_Update': IndexUpdateTask,
+    'ETF_Update': EtfUpdateTask,
+    'ADJUST_FACTOR_Update': AdjustFactorTask,
+    'FINANCIAL_DATA_Update': FinancialDataTask,
+    'INDEX_COMPONENTS_Update': IndexComponentsTask,
+}
+
 
 def _compute_next_run_for_daily(hhmmss: str) -> datetime:
     """根据 HH:MM:SS 计算下一次运行时间（本地时区）。
@@ -25,90 +77,52 @@ def _compute_next_run_for_daily(hhmmss: str) -> datetime:
     return compute_next_run_for_daily(hhmmss)
 
 
-def _parse_schedule_time(val) -> tuple[datetime, str, int]:
-    """
-    解析 schedule_time，返回 (next_run, schedule_type, repeats)
-
-    schedule_type 使用轻量调度器的取值（'daily' / 'once'），不再用 django-q 的
-    单字符常量。
-
-    - 每日固定时间（'1970-01-01 HH:MM:SS' 或 'HH:MM[:SS]'）-> daily, repeats=-1
-    - 具体 datetime（一次性）-> once, repeats=1
-    """
-    if val is None:
-        return (timezone.now() + timedelta(minutes=1), "once", 1)
-    # datetime
-    if hasattr(val, 'strftime'):
-        dt = timezone.make_aware(val) if timezone.is_naive(val) else val
-        # 如果是 1970-01-01，视为每日固定时间
-        if dt.date() == datetime(1970, 1, 1).date():
-            hhmmss = dt.strftime('%H:%M:%S')
-            return (_compute_next_run_for_daily(hhmmss), "daily", -1)
-        return (dt, "once", 1)
-
-    s = str(val).strip()
-    # 1970-01-01 HH:MM:SS 视为每日固定时间
-    if s.startswith('1970-01-01 '):
-        hhmmss = s.split(' ')[1]
-        return (_compute_next_run_for_daily(hhmmss), "daily", -1)
-    # HH:MM 或 HH:MM:SS
-    if ':' in s and len(s) in (5, 8):
-        if len(s) == 5:
-            s = s + ':00'
-        return (_compute_next_run_for_daily(s), "daily", -1)
-    # 兜底：立即执行一次
-    return (timezone.now() + timedelta(minutes=1), "once", 1)
-
-# 集中存放所有任务对象，便于后续扩展与维护
-from stocks.tasks.incremental_update import IncrementalUpdateTask
-from stocks.tasks.DTBInstTradingTracker import DTBInstTradingTrackerTask
-from stocks.tasks.index_daily import IndexUpdateTask
-tasks = {
-    'STOCK_Update': IncrementalUpdateTask,
-    'LHB_InstituteTrack': DTBInstTradingTrackerTask,
-    'INDEX_Update': IndexUpdateTask,
-}
 def run_config_job(config_id) -> bool:
-    """轻量调度器执行函数：按配置ID生成对应的任务记录（入队，不直接执行）。"""
+    """轻量调度器执行函数：按配置 ID 生成对应的任务记录（入队，不直接执行）。
+
+    参数与描述从 ScheduledJob 读——调度定义的唯一真相源是 SQLite，执行路径不再
+    回查 MongoDB。
+    """
     # 确保config_id是字符串类型，处理可能传入的列表情况
     if isinstance(config_id, list) and len(config_id) == 1:
         config_id = config_id[0]
     config_id = str(config_id)
     logger.info("[调度任务] 开始 config_id=%s", config_id)
-    import json
+
+    from stocks.schedule_configs import execution_context
+
+    context = execution_context(config_id)
+    if context is None:
+        logger.warning("[调度任务] 配置不存在 config_id=%s（scheduled_jobs 表里没有 CFG_%s）",
+                       config_id, config_id)
+        return False
+    params, task_desc = context
+
+    if config_id not in tasks:
+        logger.warning("[调度任务] 未知配置 config_id=%s params=%s", config_id, params)
+        return False
+
     try:
         # 避免循环依赖，按需导入具体任务实现
         from stocks.tasks import QtasksOrm
-        from db import get_mongo_conn, put_mongo_conn
     except Exception as e:
         logger.exception("[调度任务] 导入任务失败 config_id=%s error=%s", config_id, e)
         return False
+
     conn = None
-    mongo_conn = None
     try:
         conn = get_conn()
-        # 使用MongoDB连接初始化GlobalConfig
-        mongo_conn = get_mongo_conn()
-        gc = GlobalConfig(mongo_conn)
-        cfg = gc.get_schedule_config(config_id) or {}
-        params_raw = cfg.get('params')
-        try:
-            params = json.loads(params_raw) if isinstance(params_raw, str) else (params_raw or {})
-        except Exception:
-            params = {}
-        task_desc = cfg.get('task_desc') or cfg.get('name') or config_id
-
-        # 将任务写入 MongoDB 的 tasks 表，并执行实际逻辑
         orm = QtasksOrm()
-        if config_id in tasks:
-            task = tasks[config_id](orm)
-            task.generate(task_type=config_id, task_desc=task_desc, params=params, conn=conn)
-            logger.info("[调度任务] 已生成任务 config_id=%s task_type=%s", config_id, config_id)
-            return True
-        else:
-            # 未知配置ID：仅记录日志
-            logger.warning("[调度任务] 未知配置 config_id=%s params=%s", config_id, params)
-            return False
+        task = tasks[config_id](orm)
+        result = task.generate(task_type=config_id, task_desc=task_desc, params=params, conn=conn)
+        generated = result.get("generated", 0) if isinstance(result, dict) else 0
+        logger.info("[调度任务] 已生成任务 config_id=%s task_type=%s generated=%s",
+                    config_id, config_id, generated)
+        if generated:
+            # 只入队不消费等于没更新：此前队列要人工在数据更新页启动，16:30 的计划
+            # 每天只是把任务堆进表里。生成成功就顺手把消费线程拉起来（已在跑会跳过）。
+            _ensure_queue_running(config_id, generated)
+        return True
     except Exception as e:
         logger.exception("[调度任务] 执行失败 config_id=%s error=%s", config_id, e)
         return False
@@ -116,140 +130,59 @@ def run_config_job(config_id) -> bool:
         try:
             if conn:
                 put_conn(conn)
-            if mongo_conn:
-                put_mongo_conn(mongo_conn)
         except Exception:
             pass
 
 
-def build_schedules_from_global_config() -> int:
-    """读取 MongoDB 的 schedule_configs，注册到轻量调度器。返回处理的数量。
+def _ensure_queue_running(config_id: str, generated: int) -> None:
+    """生成任务后确保队列消费线程在跑。
 
-    原先注册到 django-q；改为写入 ScheduledJob 表，由 stocks/scheduler_light.py
-    的调度线程执行。已停用的配置会被标记 enabled=False 而非删除，便于排查。
+    失败只记日志：任务已经入队，下次调度或人工启动仍能消费，不应因此把本次
+    调度判为失败。
     """
-    from stocks.scheduler_light import register_job
-
-    mongo_conn = None
     try:
-        from db import get_mongo_conn, put_mongo_conn
-        mongo_conn = get_mongo_conn()
-        gc = GlobalConfig(mongo_conn)
-        cfgs = getattr(gc, '_schedule_configs', {}) or {}
-        count = 0          # 实际注册（启用）的计划数
-        disabled_count = 0
-        for cfg_id, cfg in cfgs.items():
-            enabled = cfg.get('enabled') in (1, '1', True, 'true', 't', 'yes', 'y')
-            name = f"CFG_{cfg_id}"
-            if not enabled:
-                disabled_count += 1
-                try:
-                    from stocks.models import ScheduledJob
-                    ScheduledJob.objects.filter(name=name).update(enabled=False)
-                except Exception:
-                    logger.exception("[调度器] 停用计划失败 name=%s", name)
-                continue
+        from stocks.tasks.QueueUpdateTask import _start_queue_update_thread
 
-            schedule_time = cfg.get('schedule_time')
-            next_run, schedule_type, repeats = _parse_schedule_time(schedule_time)
-            try:
-                register_job(
-                    name=name,
-                    func="stocks.tasks.scheduler.run_config_job",
-                    schedule_type=schedule_type,
-                    next_run=next_run,
-                    repeats=repeats,
-                    args=[cfg_id],
-                    enabled=True,
-                )
-                logger.debug("[调度器] 已注册计划 name=%s", name)
-                count += 1
-            except Exception:
-                logger.exception("[调度器] 注册计划失败 name=%s", name)
+        result = _start_queue_update_thread()
+        logger.info("[调度任务] 自动启动队列 config_id=%s generated=%d result=%s",
+                    config_id, generated, result)
+    except Exception:
+        logger.exception("[调度任务] 自动启动队列失败 config_id=%s", config_id)
 
-        # 交易日历每日同步
-        calendar_name = "TRADING_CALENDAR_SYNC"
+
+def register_schedules() -> int:
+    """把内置计划与默认配置型计划写入 ScheduledJob 表，返回启用中的计划数。
+
+    启动时调用一次（stocks/apps.py）。默认配置由
+    ``stocks.schedule_configs.seed_defaults`` 保证存在，已存在的行保持用户改过
+    的调度时间与启停状态不动。
+
+    单个计划注册失败只记日志、不影响其余计划——否则一个坏配置会让整批定时任务
+    静默缺席。
+    """
+    from stocks.scheduler_light import log_overdue_jobs, register_job
+    from stocks.schedule_configs import seed_defaults
+    from stocks.models import ScheduledJob
+
+    seed_defaults()
+
+    for name, func, hhmmss in BUILTIN_SCHEDULES:
         try:
             register_job(
-                name=calendar_name,
-                func="stocks.tasks.trading_calendar.sync_trading_calendar_job",
+                name=name,
+                func=func,
                 schedule_type="daily",
-                next_run=_compute_next_run_for_daily("06:00:00"),
+                next_run=_compute_next_run_for_daily(hhmmss),
+                schedule_time=hhmmss,
                 repeats=-1,
                 enabled=True,
             )
-            count += 1
         except Exception:
-            logger.exception("[调度器] 注册交易日历同步失败")
+            logger.exception("[调度器] 注册内置计划失败 name=%s", name)
 
-        # 数据集 Manifest 自动发布。排在日历同步之后，确保日历已更新；
-        # 已有同版本时任务自身会跳过，因此重复注册无副作用。
-        publish_name = "DATASET_AUTO_PUBLISH"
-        try:
-            register_job(
-                name=publish_name,
-                func="stocks.dataset_auto_publish:auto_publish_job",
-                schedule_type="daily",
-                next_run=_compute_next_run_for_daily("07:00:00"),
-                repeats=-1,
-                enabled=True,
-            )
-            count += 1
-        except Exception:
-            logger.exception("[调度器] 注册数据集自动发布失败")
-
-        # 数据巡检。排在数据更新（16:30）与数据集发布（07:00）之后，确保拿到的是
-        # 当日已更新的数据；巡检自身只读行情、结果落 SQLite，阻断级问题会发告警。
-        scan_name = "INTEGRITY_SCAN"
-        try:
-            register_job(
-                name=scan_name,
-                func="stocks.tasks.IntegrityScanTask:integrity_scan_job",
-                schedule_type="daily",
-                next_run=_compute_next_run_for_daily("17:00:00"),
-                repeats=-1,
-                enabled=True,
-            )
-            count += 1
-        except Exception:
-            logger.exception("[调度器] 注册数据巡检失败")
-
-        # 巡检记录清理：每日凌晨滚动删除超过保留期的运行与明细，避免无限增长。
-        prune_name = "INTEGRITY_PRUNE"
-        try:
-            register_job(
-                name=prune_name,
-                func="stocks.tasks.IntegrityScanTask:integrity_prune_job",
-                schedule_type="daily",
-                next_run=_compute_next_run_for_daily("03:00:00"),
-                repeats=-1,
-                enabled=True,
-            )
-            count += 1
-        except Exception:
-            logger.exception("[调度器] 注册巡检记录清理失败")
-
-        # 申万指数日频数据（akshare）。排在当日行情更新之后，增量抓取一/二/三级行业与
-        # 风格指数；重跑幂等（ReplacingMergeTree 按 (IndustryCode,date) 去重）。
-        sw_name = "SW_INDEX_SYNC"
-        try:
-            register_job(
-                name=sw_name,
-                func="stocks.tasks.sw_akshare_update:sw_akshare_job",
-                schedule_type="daily",
-                next_run=_compute_next_run_for_daily("18:00:00"),
-                repeats=-1,
-                enabled=True,
-            )
-            count += 1
-        except Exception:
-            logger.exception("[调度器] 注册申万指数更新失败")
-
-        logger.info("[调度器] 配置同步完成 enabled=%d disabled=%d", count, disabled_count)
-        return count
-    finally:
-        try:
-            if mongo_conn:
-                put_mongo_conn(mongo_conn)
-        except Exception:
-            pass
+    count = ScheduledJob.objects.filter(enabled=True).count()
+    logger.info("[调度器] 计划注册完成 enabled=%d", count)
+    # 注册之后再检查：错过整轮的计划（进程停机、循环报错、next_run 被重算到
+    # 下一时刻）在启动日志里留痕，避免又一次「静默跳过」。
+    log_overdue_jobs()
+    return count

@@ -2,7 +2,7 @@
 
 配置项以 key-value 形式存 `global_config/config.json`（`FileConfig`）与
 `global_config/data.json`（`DataConfig`）。首次 `get/set` 时懒加载到内存；
-`set/delete/clear` 会同步写回文件。数据库连接参数（`database` / `mongodb`）即来自这里。
+`set/delete/clear` 会同步写回文件。ClickHouse 连接参数（`database`）即来自这里。
 """
 
 import os

@@ -1,4 +1,4 @@
-"""StockData CSV 读取测试（db/stock_data.py）。
+"""StockData CSV 读取测试（stocks/data/stock_csv.py）。
 
 按股票代码读取本地 CSV 并按时间范围筛选。要点：缓存按文件 mtime 失效、
 代码前缀标准化、越界/空文件/缺列等异常输入不应抛异常。
@@ -11,7 +11,7 @@ import tempfile
 import pandas as pd
 from django.test import SimpleTestCase
 
-from db.stock_data import StockData
+from stocks.data.stock_csv import StockData
 
 COLUMNS = ["code", "date", "open", "close", "high", "low", "volume",
            "amount", "turnover"]

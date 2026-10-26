@@ -1,14 +1,18 @@
-"""数据集 Manifest 只读接口。
+"""数据集 Manifest 接口。
 
-供管理员核对已发布版本与登记所需字段。**不提供任何写操作**——发布走
-管理命令 ``publish_dataset``，登记由 Helix 管理员在其平台完成。
+供管理员核对已发布版本与登记所需字段，以及手动触发一次发布。发布逻辑本身在
+``stocks/dataset_auto_publish.py``（每日 07:00 由调度器调用）；这里只是把它接到
+界面上，版本号/覆盖区间/质量门禁仍由那段代码推导，不接受人工填参。登记由 Helix
+管理员在其平台完成。
 
 端点：
 
-- GET /api/datasets/versions                       列出已发布版本
-- GET /api/datasets/versions/{id}/{version}        查看某版本 Manifest
-- GET /api/datasets/versions/{id}/{version}/registration
-                                                   查看 Helix 登记请求体
+- GET  /api/datasets/versions                       列出已发布版本
+- GET  /api/datasets/versions/{id}/{version}        查看某版本 Manifest
+- GET  /api/datasets/versions/{id}/{version}/registration
+                                                    查看 Helix 登记请求体
+- GET  /api/datasets/publish                        查询最近一次发布任务
+- POST /api/datasets/publish                        触发一次发布
 """
 
 import logging
@@ -18,6 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from db.db_pool import get_conn, put_conn
+from views.manual_job import ManualJobView
 from stocks.dataset_publish import (
     PublishError,
     find_published,
@@ -160,3 +165,23 @@ class DatasetRegistrationView(APIView):
             "note": "登记后仍需在 Helix 调用 publish 接口置为 ready 才能用于回测",
             "request": payload,
         })
+
+
+# 手动发布走的就是每日自动发布那个入口，TaskRun.func 以此筛选历次记录
+PUBLISH_FUNCTION = "stocks.dataset_auto_publish:auto_publish_job"
+PUBLISH_TASK_NAME = "手动发布数据集"
+
+
+class DatasetPublishView(ManualJobView):
+    """手动触发一次数据集 Manifest 发布。
+
+    POST ``/api/datasets/publish``  触发
+    GET  ``/api/datasets/publish``  查询最近一次（或 ?task_id= 指定）执行记录
+
+    与每日 07:00 的 ``DATASET_AUTO_PUBLISH`` 共用 ``auto_publish_job``：版本号取
+    最新完整交易日、覆盖区间与质量门禁都由它推导。补完数据想立刻发版时用，不用
+    再去命令行拼 ``publish_dataset`` 的参数。
+    """
+
+    job_func = PUBLISH_FUNCTION
+    job_name = PUBLISH_TASK_NAME

@@ -212,3 +212,17 @@ class ViewEndpointTests(TaskFactoryMixin, TestCase):
             self.make(func=f"f{i}")
         response = RecentTasksView.as_view()(self.factory.get("/api/tasks/recent?limit=1"))
         self.assertEqual(response.data["count"], 1)
+
+    def test_recent_filters_by_status(self):
+        # 统计卡「失败 N」点击后带 status=failed 只看失败任务
+        self.done(success=True, func="ok_job")
+        self.done(success=False, func="bad_job")
+        response = RecentTasksView.as_view()(self.factory.get("/api/tasks/recent?status=failed"))
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["tasks"][0]["func"], "bad_job")
+
+    def test_recent_invalid_status_is_ignored(self):
+        # 非法 status 不 500 也不 400，等同不过滤（与 limit 的兜底策略一致）
+        self.done(success=True, func="a")
+        response = RecentTasksView.as_view()(self.factory.get("/api/tasks/recent?status=hacked"))
+        self.assertEqual(response.data["count"], 1)

@@ -10,10 +10,33 @@ from pathlib import Path
 
 # 禁用代理设置
 # 防止服务端代码受到客户端代理设置的影响
+#
+# 只清空 http(s)_proxy 是不够的，实测仍会走代理并报
+# ``ProxyError('Cannot connect to proxy', RemoteDisconnected)`：
+# - ``all_proxy``/``ALL_PROXY`` 没被清，requests 会把它套到所有协议上；
+# - macOS 上 requests 还会读**系统代理**（getproxies 走 SystemConfiguration），
+#   与进程环境变量无关。
+# 行情数据源都在国内，走代理只会断线，因此把这些域名显式写进 no_proxy——
+# requests 命中 no_proxy 后不再使用任何代理（含系统代理）。
+_DATA_HOSTS_NO_PROXY = (
+    'localhost', '127.0.0.1', '0.0.0.0',
+    'eastmoney.com',        # 东财：个股/指数/ETF 日线与列表
+    'sinajs.cn', 'sina.com.cn',
+    'swsresearch.com',      # 申万行业
+    'legulegu.com',
+    'csindex.com.cn',       # 中证指数成份
+    'sse.com.cn', 'szse.cn',
+    'gtimg.cn', 'qq.com',   # 腾讯行情
+    '10jqka.com.cn',
+)
 os.environ['http_proxy'] = ''
 os.environ['https_proxy'] = ''
 os.environ['HTTP_PROXY'] = ''
 os.environ['HTTPS_PROXY'] = ''
+os.environ['all_proxy'] = ''
+os.environ['ALL_PROXY'] = ''
+os.environ['no_proxy'] = ','.join(_DATA_HOSTS_NO_PROXY)
+os.environ['NO_PROXY'] = os.environ['no_proxy']
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -95,11 +118,19 @@ TEMPLATES = [
 ASGI_APPLICATION = 'stockserver.asgi.application'
 WSGI_APPLICATION = 'stockserver.wsgi.application'
 
-# 初期使用 SQLite，后续切换到 PostgreSQL/TimescaleDB
+# 应用元数据库：Django ORM 自己的表（调度定义、执行日志、任务队列、巡检结果）。
+# 行情数据在 ClickHouse，两者互不替代。
+#
+# timeout 调到 20 秒：任务队列默认起 10 个 worker 线程，加上调度线程与 Web 请求，
+# 同时写库时默认的 5 秒会直接抛 "database is locked"。WAL 由 stocks/apps.py
+# 在连接建立时打开（读写互不阻塞）。
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        'OPTIONS': {
+            'timeout': 20,
+        },
     }
 }
 

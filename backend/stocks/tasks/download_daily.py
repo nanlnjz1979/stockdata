@@ -16,15 +16,27 @@ from global_config import norm_date
 from global_config.utils import _num, _int
 from global_config.data_fetch import AkshareFetcher
 from global_config.file_config import FileConfig
+from db.db_pool import get_conn, put_conn
 from .base import BaseTask
+
+# 全量下载的失败比例阈值：超过这个比例（且至少 10 只）判任务失败
+DOWNLOAD_FAIL_RATIO = 0.1
 
 
 
 
 
 def _insert_daily_thread(code, df, conn=None, result_dict=None):
-    """在线程中执行数据插入操作并更新结果字典"""
+    """在线程中执行数据插入操作并更新结果字典。
+
+    ClickHouse 的 Client 不是线程安全的：多个写库线程共用同一个连接会串包。
+    调用方传 conn=None 时本线程自己借一个连接，用完归还；显式传 conn 则沿用
+    （单线程场景与测试）。
+    """
+    owns_conn = conn is None
     try:
+        if owns_conn:
+            conn = get_conn()
         saved_count = _insert_daily(code, df, conn)
         if result_dict is not None:
             with result_dict.get('lock', threading.Lock()):
@@ -44,6 +56,12 @@ def _insert_daily_thread(code, df, conn=None, result_dict=None):
             with result_dict.get('lock', threading.Lock()):
                 result_dict['failed_codes'].append((code, str(e)))
         return 0
+    finally:
+        if owns_conn and conn is not None:
+            try:
+                put_conn(conn)
+            except Exception:
+                logger.warning("归还数据库连接失败 code=%s", code, exc_info=True)
 
 def _stored_float(value):
     """Non-nullable Float64 columns reject None and NaN."""
@@ -68,7 +86,7 @@ def _insert_daily(code, df, conn=None):
     """把单只股票的日线 DataFrame 规范化后批量写入 stock_daily，返回写入行数。
 
     中文列名先映射为英文列；日期无法解析的行跳过；数值列统一走 _stored_* 兜底
-    （目标列非空）。conn 为 None 时内部自建连接并在结束时关闭，传入时复用不关闭。
+    （目标列非空）。conn 必传：调用方负责借还（多线程写库时每线程一个连接）。
     """
     if df is None or getattr(df, 'empty', True):
         return 0
@@ -310,8 +328,8 @@ class DownloadDailyTask(BaseTask):
                             result_dict['fetched_rows'] += len(df)
                             logger.debug("%s code=%s 抓取完成 fetched_rows=%d，准备写入数据库", task_prefix, code, len(df))
 
-                            # 提交写库任务到线程池（有界并发）
-                            executor.submit(_insert_daily_thread, code, df, conn_local, result_dict)
+                            # 提交写库任务到线程池（有界并发）；连接由线程自己借还
+                            executor.submit(_insert_daily_thread, code, df, None, result_dict)
                         except Exception as e:
                             logger.error("%s code=%s 数据获取失败: %s", task_prefix, code, e)
                             with result_dict['lock']:
@@ -340,8 +358,16 @@ class DownloadDailyTask(BaseTask):
 
             if failed_count > 0:
                 logger.warning("%s 失败摘要: %s", task_prefix, _format_failed_codes(result_dict['failed_codes']))
-            
-            return total_saved > 0
+
+            # 部分股票抓不到（停牌/退市）属正常；但大面积失败说明数据源或写库
+            # 出了问题，不能因为「有几只成功」就记成功。
+            attempted = len(codes)
+            if total_saved <= 0:
+                return False
+            if attempted and failed_count > max(10, attempted * DOWNLOAD_FAIL_RATIO):
+                logger.error("%s 失败比例过高 failed=%d attempted=%d", task_prefix, failed_count, attempted)
+                return False
+            return True
         except Exception as e:
             elapsed = time.perf_counter() - started_at
             logger.error("%s 执行异常 elapsed=%.2fs error=%s", task_prefix, elapsed, e)

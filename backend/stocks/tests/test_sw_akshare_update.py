@@ -22,9 +22,7 @@ class EmptySwIndexRangeTests(SimpleTestCase):
 
             def execute(self, query):
                 self.query = query
-                if "maxOrNull" in query:
-                    return [(None,)]
-                return [(datetime(1970, 1, 1),)]
+                return [(None,)]
 
         conn = EmptyTable()
         with patch.object(sw_akshare_update, "get_conn", return_value=conn), \
@@ -33,7 +31,20 @@ class EmptySwIndexRangeTests(SimpleTestCase):
 
         self.assertEqual(start, date(2021, 1, 1))
         self.assertEqual(end, date(2026, 10, 6))
+        # 按指数取 max，再取最小：落后的指数会把自己的缺口重新拉一遍
         self.assertIn("maxOrNull(date)", conn.query)
+        self.assertIn("minOrNull(last_date)", conn.query)
+
+    def test_start_follows_most_lagging_index(self):
+        class Lagging:
+            def execute(self, query):
+                return [(datetime(2026, 9, 1),)]
+
+        with patch.object(sw_akshare_update, "get_conn", return_value=Lagging()), \
+             patch.object(sw_akshare_update, "put_conn"):
+            start, _ = sw_akshare_update._resolve_range(None, date(2026, 10, 6))
+
+        self.assertEqual(start, date(2026, 9, 2))
 
 
 class SwIndexFetchTimeoutTests(SimpleTestCase):
@@ -235,6 +246,66 @@ class SwIndexAppendTests(SimpleTestCase):
         # 装载未完成 → 增量文件保留，且记入失败项
         self.assertEqual(append_after, ["801010.csv"])
         self.assertIn("装载", sw_akshare_update.get_state()["failed"])
+
+
+class JobOutcomeTests(SimpleTestCase):
+    """sw_akshare_job 的返回值决定调度器记成功还是失败。
+
+    部分层级失败时若仍返回 ``done:``，任务监控页会把「3 个层级成功、1 个层级
+    失败」记成成功——这正是本次要堵住的口子。零写入（非交易日）不算失败。
+    """
+
+    def setUp(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({'running': False, 'rows': 0, 'failed': []})
+
+    def tearDown(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({
+                'running': False, 'stopping': False, 'rows': 0, 'failed': [],
+            })
+
+    def _run_job(self, rows, failed):
+        def fake_run(start, end):
+            with sw_akshare_update._lock:
+                sw_akshare_update._state['rows'] = rows
+                sw_akshare_update._state['failed'] = list(failed)
+
+        with patch.object(sw_akshare_update, "_resolve_range",
+                          return_value=(date(2026, 10, 15), date(2026, 10, 19))), \
+             patch.object(sw_akshare_update, "_run", side_effect=fake_run), \
+             patch.object(sw_akshare_update, "_alert_failure") as alert:
+            outcome = sw_akshare_update.sw_akshare_job()
+        return outcome, alert
+
+    def test_all_layers_succeed_returns_done(self):
+        outcome, alert = self._run_job(1030, [])
+        self.assertTrue(outcome.startswith("done:"), outcome)
+        alert.assert_not_called()
+
+    def test_layer_failure_returns_failed(self):
+        outcome, alert = self._run_job(900, ["三级行业"])
+        self.assertTrue(outcome.startswith("failed:"), outcome)
+        self.assertIn("三级行业", outcome)
+        self.assertIn("rows=900", outcome)
+        alert.assert_called_once()
+
+    def test_load_failure_returns_failed(self):
+        outcome, _ = self._run_job(1030, ["装载"])
+        self.assertTrue(outcome.startswith("failed:"), outcome)
+        self.assertIn("装载", outcome)
+
+    def test_zero_rows_without_failure_stays_done(self):
+        # 非交易日没有新数据属正常，只告警，不记失败
+        outcome, alert = self._run_job(0, [])
+        self.assertTrue(outcome.startswith("done:"), outcome)
+        alert.assert_called_once()
+
+    def test_failed_outcome_is_read_as_failure_by_scheduler(self):
+        from stocks.scheduler_light import _outcome_is_success
+
+        outcome, _ = self._run_job(900, ["三级行业"])
+        self.assertFalse(_outcome_is_success(outcome))
 
 
 class StoppingFlagTests(SimpleTestCase):

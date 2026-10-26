@@ -4,7 +4,7 @@
 以及交付给 Helix 时的状态映射（failed 必须映射为 blocked）。
 """
 
-from datetime import date
+from datetime import date, datetime
 
 from django.test import SimpleTestCase
 
@@ -13,6 +13,7 @@ from stocks.dataset_quality import (
     PASSED,
     WARNING,
     QualityCheckError,
+    _as_date,
     assert_publishable,
     check_dataset_quality,
     to_helix_quality_status,
@@ -123,12 +124,19 @@ class WarningIssueTests(SimpleTestCase):
         self.assertEqual(report.blocking_issues, [])
         self.assertIn("coverage_start_gap", [i.code for i in report.warning_issues])
 
-    def test_adjustment_view_shorter_than_base_warns(self):
+    def test_adjustment_view_shorter_than_coverage_end_blocks(self):
+        # 复权视图没覆盖到声明终点，下游按 qfq/hfq 取数会缺一段，必须拒绝发布
         report = run_check(healthy_tables(
             stock_daily_qfq_v={"max": date(2024, 6, 30)}))
-        self.assertEqual(report.status, WARNING)
-        self.assertIn("adjustment_coverage_short",
-                      [i.code for i in report.warning_issues])
+        self.assertEqual(report.status, FAILED)
+        self.assertIn("coverage_end_gap",
+                      [i.code for i in report.blocking_issues])
+
+    def test_data_before_coverage_end_blocks(self):
+        report = run_check(healthy_tables(stock_daily={"max": date(2024, 6, 30)}))
+        self.assertEqual(report.status, FAILED)
+        self.assertIn("coverage_end_gap",
+                      [i.code for i in report.blocking_issues])
 
     def test_warning_and_blocking_together_is_failed(self):
         report = run_check(healthy_tables(
@@ -200,3 +208,31 @@ class GuardTests(SimpleTestCase):
         report = run_check(healthy_tables(stock_daily={"columns": cols}),
                            require_columns=False)
         self.assertEqual(report.status, PASSED)
+
+
+class AsDateTests(SimpleTestCase):
+    """ClickHouse 的 DateTime 列返回 datetime，必须先归一为 date。"""
+
+    def test_datetime_is_normalized(self):
+        self.assertEqual(_as_date(datetime(2024, 1, 2, 15, 30)), date(2024, 1, 2))
+
+    def test_date_passthrough(self):
+        self.assertEqual(_as_date(date(2024, 1, 2)), date(2024, 1, 2))
+
+    def test_none(self):
+        self.assertIsNone(_as_date(None))
+
+    def test_string_parsed(self):
+        self.assertEqual(_as_date("2024-01-02 00:00:00"), date(2024, 1, 2))
+
+
+class DatetimeRangeTests(SimpleTestCase):
+    def test_datetime_date_range_does_not_raise(self):
+        # 真实 stock_daily.date 是 DateTime，min/max 返回 datetime；
+        # 与声明为 date 的 coverage_end 比较时不得抛 TypeError。
+        report = run_check(healthy_tables(
+            stock_daily={"min": datetime(2024, 1, 1, 9, 30),
+                         "max": datetime(2024, 12, 31, 15, 0)}))
+        self.assertEqual(report.status, PASSED)
+        self.assertEqual(report.date_ranges["stock_daily"],
+                         {"start": "2024-01-01", "end": "2024-12-31"})

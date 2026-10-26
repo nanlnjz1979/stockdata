@@ -9,7 +9,7 @@ import os
 import tempfile
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIRequestFactory
 
 from views import restore_backup
@@ -95,7 +95,11 @@ class LoadableTablesTests(SimpleTestCase):
 
 
 class ProcessAllSwIndexTests(SimpleTestCase):
-    """整目录导入 sw_index：打包 → HTTP 导入 → 删临时文件（导入用 mock）。"""
+    """整目录导入 sw_index：打包 → HTTP 导入 → 删临时文件（导入用 mock）。
+
+    全量装载已改成后台任务（ManualJobView），这里直接测任务函数本体；
+    接口层的提交/轮询另有 RestoreAllJobViewTests 覆盖。
+    """
 
     def test_pack_import_then_delete_temp(self):
         from unittest.mock import patch
@@ -115,21 +119,97 @@ class ProcessAllSwIndexTests(SimpleTestCase):
                 captured["schema"] = kwargs.get("schema")
                 return True, "ok", {"row_count": 3}
 
-            request = APIRequestFactory().post(
-                "/api/restore/process_all/",
-                {"path": "data/sw_index_download", "table_name": "sw_index"},
-                format="json",
-            )
             with patch("views.restore_backup.import_csv_to_database", side_effect=fake_import):
-                response = restore_backup.RestoreStockAllData().post(request)
+                outcome = restore_backup.restore_all_data_job(
+                    "data/sw_index_download", "sw_index")
 
-            self.assertEqual(response.status_code, 200)
+            self.assertTrue(outcome.startswith("done"))
             self.assertTrue(captured["existed_during_import"])
             self.assertIn("indexClose", captured["schema"])
             self.assertNotIn("lyrPe", captured["schema"])
             # 导入成功后临时文件被删除
             self.assertFalse(os.path.exists(captured["path"]))
             self.assertEqual(os.path.basename(captured["path"]), "all.csv")
+
+    def test_import_failure_reports_failed_and_keeps_temp(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(settings, "BASE_DIR", directory):
+            data_dir = os.path.join(directory, "data", "sw_index_download")
+            os.makedirs(data_dir)
+            _write_sw_csv(data_dir, "801010", ["2021-01-04"])
+
+            with patch("views.restore_backup.import_csv_to_database",
+                       return_value=(False, "ClickHouse 拒绝", {})):
+                outcome = restore_backup.restore_all_data_job(
+                    "data/sw_index_download", "sw_index")
+
+        self.assertTrue(outcome.startswith("failed"))
+        self.assertIn("ClickHouse 拒绝", outcome)
+
+
+class RestoreAllJobViewTests(TestCase):
+    """接口层：参数校验 400、提交成功 202、GET 带进度。"""
+
+    def _run(self, **overrides):
+        from stocks.models import TaskRun
+        data = {"name": "恢复页全量装载", "func": "views.restore_backup:restore_all_data_job"}
+        data.update(overrides)
+        return TaskRun.objects.create(**data)
+
+    def test_rejects_unknown_table(self):
+        request = APIRequestFactory().post(
+            "/api/restore/process_all/",
+            {"path": "data/daily", "table_name": "not_a_table"},
+            format="json",
+        )
+        response = restore_backup.RestoreStockAllData().post(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("不支持的表名", response.data["message"])
+
+    def test_rejects_missing_path(self):
+        request = APIRequestFactory().post(
+            "/api/restore/process_all/",
+            {"path": "data/not-exists", "table_name": "stock_daily"},
+            format="json",
+        )
+        response = restore_backup.RestoreStockAllData().post(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("不是目录", response.data["message"])
+
+    def test_submits_background_task(self):
+        from unittest.mock import patch
+
+        created = {}
+
+        def fake_thread_trigger(name, func, args=None, kwargs=None):
+            created["run"] = self._run()
+            return created["run"]
+
+        request = APIRequestFactory().post(
+            "/api/restore/process_all/",
+            {"path": "data/daily", "table_name": "stock_daily"},
+            format="json",
+        )
+        with patch("stocks.scheduler_light.is_running", return_value=False), \
+             patch("stocks.scheduler_light.trigger_in_thread",
+                   side_effect=fake_thread_trigger) as background:
+            response = restore_backup.RestoreStockAllData().post(request)
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["task_id"], str(created["run"].id))
+        background.assert_called_once_with(
+            "恢复页全量装载", "views.restore_backup:restore_all_data_job",
+            ["data/daily", "stock_daily"], {},
+        )
+
+    def test_get_returns_progress_payload(self):
+        run = self._run(started=None)
+        response = self.client.get("/api/restore/process_all/", {"task_id": str(run.id)})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("progress", response.data)
+        self.assertIn("stage", response.data["progress"])
 
 
 class ImportCsvStreamingTests(SimpleTestCase):

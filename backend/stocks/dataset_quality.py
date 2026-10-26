@@ -22,7 +22,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Dict, List, Mapping, Optional, Sequence
 
 from stocks.ddl_introspection import SAFE_IDENTIFIER, DdlIntrospectionError
@@ -130,6 +130,11 @@ def _fetch_columns(conn, database: str, table: str) -> List[str]:
 def _as_date(value) -> Optional[date]:
     if value is None:
         return None
+    # datetime 是 date 的子类，必须先判：ClickHouse 的 DateTime 列（如
+    # stock_daily.date）会返回 datetime，直接返回会在与 date 比较时抛
+    # TypeError（can't compare datetime.datetime to datetime.date）。
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
         return value
     text = str(value).split(" ")[0].split("T")[0]
@@ -230,6 +235,17 @@ def check_dataset_quality(
                 code="coverage_start_gap",
                 severity=SEVERITY_WARNING,
                 message=f"{table} 最早数据 {first} 晚于 coverage.start({coverage_start})",
+                table=table,
+            ))
+
+        # 覆盖终点：声明覆盖到 coverage.end，就必须真有数据到那一天。只查「有没有
+        # 超出 coverage.end 的数据」会放过另一种坏 Manifest——版本号发到 12-31，
+        # 实际数据只到 10-20，下游按声明区间取数会拿到空区间。
+        if last and last < coverage_end:
+            issues.append(QualityIssue(
+                code="coverage_end_gap",
+                severity=SEVERITY_BLOCKING,
+                message=f"{table} 最晚数据 {last} 未覆盖到 coverage.end({coverage_end})",
                 table=table,
             ))
 

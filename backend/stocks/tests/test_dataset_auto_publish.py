@@ -10,8 +10,11 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from stocks.dataset_auto_publish import (
+    AUTO_PUBLISH_DATASETS,
     DEFAULT_TABLES,
+    ETF_TABLES,
     _latest_complete_trading_date,
+    auto_publish_all,
     auto_publish_dataset,
     auto_publish_job,
 )
@@ -54,6 +57,14 @@ class LatestCompleteTradingDateTests(SimpleTestCase):
         with patch("stocks.trading_calendar.get_published_calendar",
                    return_value={}):
             self.assertIsNone(_latest_complete_trading_date(None))
+
+    def test_future_open_days_are_ignored(self):
+        # akshare 年历含未来日期：版本号不能发成 2026-12-31
+        calendar = {date(2026, 9, 30): True, date(2099, 12, 31): True}
+        with patch("stocks.trading_calendar.get_published_calendar",
+                   return_value=calendar), \
+             patch("stocks.trading_calendar.get_projected_days", return_value=set()):
+            self.assertEqual(_latest_complete_trading_date(None), date(2026, 9, 30))
 
 
 class SkipPathTests(SimpleTestCase):
@@ -204,3 +215,47 @@ class JobWrapperTests(SimpleTestCase):
                    side_effect=RuntimeError("boom")):
             result = auto_publish_job()   # 不应抛错
         self.assertIn("failed", result)
+
+
+class MultiDatasetTests(SimpleTestCase):
+    """股票与 ETF 两个数据集分别发布，互不阻断。"""
+
+    def test_dataset_registry_contains_stock_and_etf(self):
+        ids = [item["dataset_id"] for item in AUTO_PUBLISH_DATASETS]
+        self.assertEqual(ids, ["cn-stock-daily", "cn-etf-daily"])
+        etf = next(item for item in AUTO_PUBLISH_DATASETS if item["dataset_id"] == "cn-etf-daily")
+        # ETF 有独立的复权因子表，qfq/hfq 指向各自的视图
+        self.assertEqual(etf["tables"], {
+            "none": "etf_daily_v",
+            "qfq": "etf_daily_qfq_v",
+            "hfq": "etf_daily_hfq_v",
+        })
+        self.assertTrue(etf["skip_when_empty"])
+        self.assertEqual(ETF_TABLES, etf["tables"])
+
+    def test_one_failure_does_not_block_the_other(self):
+        def fake(dataset_id, **kwargs):
+            if dataset_id == "cn-stock-daily":
+                return {"status": "published", "version": "2026-10-19"}
+            raise RuntimeError("etf quality failed")
+
+        with patch("stocks.dataset_auto_publish.auto_publish_dataset", side_effect=fake):
+            results = auto_publish_all()
+
+        self.assertEqual(results["cn-stock-daily"]["status"], "published")
+        self.assertEqual(results["cn-etf-daily"]["status"], "failed")
+
+    def test_empty_etf_table_skips_before_quality_check(self):
+        class EmptyConnection:
+            def execute(self, sql, params=None):
+                return [(0,)]
+
+        with patch("db.db_pool.get_conn", return_value=EmptyConnection()), \
+             patch("db.db_pool.put_conn"), \
+             patch("stocks.dataset_auto_publish._latest_complete_trading_date") as latest:
+            result = auto_publish_dataset(
+                dataset_id="cn-etf-daily", tables=ETF_TABLES, skip_when_empty=True)
+
+        self.assertEqual(result["status"], "skipped")
+        self.assertIn("尚无数据", result["reason"])
+        latest.assert_not_called()

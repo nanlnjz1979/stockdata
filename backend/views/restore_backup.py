@@ -15,6 +15,8 @@ from datetime import datetime
 import logging
 from django.conf import settings
 
+from views.manual_job import ManualJobView
+
 # 导入全局路径处理工具
 from stocks.utils import normalize_path, join_path, safe_join
 
@@ -35,6 +37,13 @@ from views.restore_import import (
     import_csv_to_database,
     import_csv_to_database_partitioned,
 )
+from stocks.archive_service import (
+    clear_snapshotted_pending,
+    commit_merged_files,
+    prepare_archive_dataset,
+)
+from stocks.csv_archive import DATASET_REGISTRY
+from stocks.csv_archive_clickhouse import load_delta_dataset, load_shadow_dataset
 
 # 配置日志记录器
 logger = logging.getLogger(__name__)
@@ -43,9 +52,14 @@ logger = logging.getLogger(__name__)
 _merge_jobs = {}
 _merge_jobs_lock = threading.RLock()
 _active_merge_job_id = None
+# 排队等待装载的 job_id（FIFO）。装载单并发，但请求不能丢：见 _register_load_job
+_load_queue = []
 
 # 进程内任务表保留上限：超出后清理最旧的已完成任务，避免长期运行内存无限增长。
 MAX_MERGE_JOBS = 50
+LOAD_MODE_DELTA = 'merge_load_delta'
+LOAD_MODE_FULL = 'merge_load_full'
+LOAD_MODES = (LOAD_MODE_DELTA, LOAD_MODE_FULL)
 
 # 从FileConfig类读取配置
 
@@ -321,104 +335,145 @@ class RestoreStockData(APIView):
             }, status=500)
 
 
-class RestoreStockAllData(APIView):
+# 全量装载（合并目录 → 导入）的进度状态。合并几千个 CSV 可能跑几分钟，
+# 接口提交后立刻返回，前端按 stage 显示到哪一步。
+_restore_all_state = {
+    'running': False,
+    'stage': 'idle',        # idle | merging | importing | done | failed
+    'message': '',
+    'started_at': None,
+    'finished_at': None,
+    'result': '',
+}
+_restore_all_lock = threading.Lock()
+
+
+def _set_restore_all_state(**updates):
+    with _restore_all_lock:
+        _restore_all_state.update(updates)
+
+
+def _restore_all_running():
+    """本进程内全量装载是否在跑，供 ManualJobView 判定孤儿记录。"""
+    with _restore_all_lock:
+        return bool(_restore_all_state['running'])
+
+
+def restore_all_data_job(path='data/daily', table_name='stock_daily'):
+    """合并目录下的 CSV 并整表导入；返回 ``done: ...`` / ``failed: ...``。
+
+    由 ``RestoreStockAllData``（ManualJobView）提交到调度线程池执行，所以这里
+    是同步函数：跑完才返回，结果字符串会写进 TaskRun.result 供前端展示。
+    """
+    started_at = datetime.now()
+    _set_restore_all_state(
+        running=True, stage='merging', message=f'正在合并 {path} 下的 CSV',
+        started_at=started_at.isoformat(timespec='seconds'),
+        finished_at=None, result='',
+    )
+    try:
+        full_path = _resolve_restore_dir(path)
+        if not os.path.isdir(full_path):
+            raise ValueError(f'提供的路径不是目录: {path}')
+
+        logger.info("开始全量恢复，路径: %s，表名: %s", path, table_name)
+        (merged_csv_path, file_count, row_count,
+         normalized_count) = _merge_stock_csvs_to_all(full_path, table_name=table_name)
+
+        _set_restore_all_state(
+            stage='importing', message=f'正在导入 {table_name}（{row_count} 行）'
+        )
+        schema, timestamp_col = _get_restore_schema(table_name)
+        if table_name == 'fq_factor':
+            success, message, _import_data = import_csv_to_database_partitioned(
+                csv_file_path=merged_csv_path,
+                table_name=table_name,
+                schema=schema,
+                timestamp_col=timestamp_col,
+                partition_column='code',
+                batch_partition_limit=500,
+            )
+        else:
+            success, message, _import_data = import_csv_to_database(
+                csv_file_path=merged_csv_path,
+                table_name=table_name,
+                schema=schema,
+                timestamp_col=timestamp_col,
+                partition_by="DAY",
+                delimiter=",",
+                force_header=True,
+                atomic=True,
+            )
+
+        if not success:
+            logger.error("全量恢复导入失败: %s", message)
+            _set_restore_all_state(
+                running=False, stage='failed', message=message,
+                finished_at=datetime.now().isoformat(timespec='seconds'), result=message,
+            )
+            return f'failed: {message}'
+
+        _remove_merged_temp(merged_csv_path)
+        elapsed = (datetime.now() - started_at).total_seconds()
+        summary = (
+            f'已合并 {file_count} 个文件、{row_count} 行导入 {table_name}'
+            + (f'（标准化 {normalized_count} 个异构文件）' if normalized_count else '')
+            + f'，耗时 {elapsed:.1f} 秒'
+        )
+        logger.info("全量恢复成功：%s", summary)
+        _set_restore_all_state(
+            running=False, stage='done', message=summary,
+            finished_at=datetime.now().isoformat(timespec='seconds'), result=summary,
+        )
+        return f'done: {summary}'
+    except Exception as exc:
+        logger.exception("全量恢复失败")
+        _set_restore_all_state(
+            running=False, stage='failed', message=str(exc),
+            finished_at=datetime.now().isoformat(timespec='seconds'), result=str(exc),
+        )
+        return f'failed: {exc}'
+
+
+class RestoreStockAllData(ManualJobView):
     """
     全量恢复股票数据：先合并目录下的股票CSV为 all.csv，再一次性导入数据库。
     URL: /api/restore/process_all/
-    方法: POST
+    方法: POST（提交后返回 task_id，进度与结果查 GET 同一路径）
     请求体: {"path": "data/daily","table_name":"stock_daily"}
+
+    合并 + 导入动辄几分钟，原先同步执行会把浏览器请求卡到超时。现在走
+    ``ManualJobView``：提交即返回，前端按 task_id 轮询；进度在 ``progress``
+    字段里（stage: merging / importing / done）。
     """
-    def post(self, request):
+
+    job_func = 'views.restore_backup:restore_all_data_job'
+    job_name = '恢复页全量装载'
+    running_check = staticmethod(_restore_all_running)
+
+    def validation_error(self, request):
         try:
-            data = json.loads(request.body)
-            stock_path = data.get('path')
-            table_name = data.get('table_name')
-
-            if not table_name:
-                return JsonResponse({
-                    'success': False,
-                    'message': '缺少表名参数'
-                }, status=400)
-
-            if table_name not in LOADABLE_TABLES:
-                return JsonResponse({
-                    'success': False,
-                    'message': f'不支持的表名: {table_name}'
-                }, status=400)
-
-            full_path = _resolve_restore_dir(stock_path)
-            if not os.path.exists(full_path) or not os.path.isdir(full_path):
-                return JsonResponse({
-                    'success': False,
-                    'message': f'提供的路径不是目录: {stock_path}'
-                }, status=400)
-
-            logger.info("开始全量恢复股票数据，路径: %s，表名: %s", stock_path, table_name)
-            merged_csv_path, merged_file_count, merged_row_count, normalized_file_count = _merge_stock_csvs_to_all(full_path, table_name=table_name)
-            stock_schema, timestamp_col = _get_restore_schema(table_name)
-
-            if table_name == 'fq_factor':
-                success, message, import_data = import_csv_to_database_partitioned(
-                    csv_file_path=merged_csv_path,
-                    table_name=table_name,
-                    schema=stock_schema,
-                    timestamp_col=timestamp_col,
-                    partition_column='code',
-                    batch_partition_limit=500
-                )
-            else:
-                success, message, import_data = import_csv_to_database(
-                    csv_file_path=merged_csv_path,
-                    table_name=table_name,
-                    schema=stock_schema,
-                    timestamp_col=timestamp_col,
-                    partition_by="DAY",
-                    delimiter=",",
-                    force_header=True,
-                    atomic=True
-                )
-
-            if not success:
-                logger.error("全量恢复导入失败: %s", message)
-                return JsonResponse({
-                    'success': False,
-                    'message': message,
-                    'merged_file': os.path.basename(merged_csv_path),
-                    'merged_file_count': merged_file_count,
-                    'merged_row_count': merged_row_count,
-                    'normalized_file_count': normalized_file_count
-                }, status=500)
-
-            logger.info("全量恢复成功，合并文件: %s，文件数: %s，数据行数: %s", merged_csv_path, merged_file_count, merged_row_count)
-            _remove_merged_temp(merged_csv_path)
-            return JsonResponse({
-                'success': True,
-                'message': f'全量恢复成功，已合并 {merged_file_count} 个文件并导入 {table_name}',
-                'merged_file': os.path.basename(merged_csv_path),
-                'merged_file_count': merged_file_count,
-                'merged_row_count': merged_row_count,
-                'normalized_file_count': normalized_file_count,
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'import_result': import_data
-            })
-
-        except ValueError as e:
-            logger.error("全量恢复参数或数据校验失败: %s", str(e))
-            return JsonResponse({
-                'success': False,
-                'message': str(e)
-            }, status=400)
+            data = json.loads(request.body or b'{}')
         except json.JSONDecodeError:
-            return JsonResponse({
-                'success': False,
-                'message': '无效的JSON请求体'
-            }, status=400)
-        except Exception:
-            logger.exception("全量恢复股票数据时发生异常")
-            return JsonResponse({
-                'success': False,
-                'message': '处理失败'
-            }, status=500)
+            return '无效的JSON请求体'
+        table_name = data.get('table_name')
+        if not table_name:
+            return '缺少表名参数'
+        if table_name not in LOADABLE_TABLES:
+            return f'不支持的表名: {table_name}'
+        full_path = _resolve_restore_dir(data.get('path'))
+        if not os.path.isdir(full_path):
+            return f'提供的路径不是目录: {data.get("path")}'
+        return None
+
+    def job_arguments(self, request):
+        data = json.loads(request.body or b'{}')
+        return [data.get('path') or 'data/daily', data.get('table_name')], {}
+
+    def extra_payload(self, request):
+        with _restore_all_lock:
+            progress = dict(_restore_all_state)
+        return {'progress': progress}
 
 
 class MergeStockItem(APIView):
@@ -498,6 +553,8 @@ class MergeStockItem(APIView):
                     'message': '读取追加目录CSV文件失败'
                 }, status=500)
             
+            # date_idx 在两个分支里各自计算，先给默认值，避免空主文件时未定义
+            date_idx = -1
             if len(main_data) == 0:
                 merged_data = append_data.copy()
                 new_lines_count = len(append_data) - 1 if len(append_data) > 1 else 0
@@ -505,10 +562,22 @@ class MergeStockItem(APIView):
                 if len(append_data) > 0:
                     if main_data[0].strip() != append_data[0].strip():
                         logger.warning(f"股票{stock_code}的两个CSV文件表头不一致")
-                
-                merged_data = main_data.copy()
-                
-                if len(append_data) > 1:
+
+                # 按主键（date）合并，不按整行文本比对：浮点格式 1.0 / 1.000、
+                # 列序调整都会让同一交易日被判成「新增」，重复行进库后只能靠
+                # ReplacingMergeTree 后台合并去重。追加目录是更新的数据，
+                # 同一 date 以追加行为准（覆盖），再按日期排序输出。
+                header = main_data[0]
+                header_parts = [part.strip() for part in header.strip().split(',')]
+                date_idx = -1
+                for i, col in enumerate(header_parts):
+                    if 'date' in col.lower():
+                        date_idx = i
+                        break
+
+                if date_idx < 0:
+                    # 没有日期列时退回整行比对，至少保证不重复追加
+                    merged_data = main_data.copy()
                     main_data_set = set(main_data[1:]) if len(main_data) > 1 else set()
                     new_lines_count = 0
                     for line in append_data[1:]:
@@ -516,18 +585,36 @@ class MergeStockItem(APIView):
                             merged_data.append(line)
                             new_lines_count += 1
                 else:
+                    def _date_key(line):
+                        parts = line.strip().split(',')
+                        return parts[date_idx].strip() if len(parts) > date_idx else ''
+
+                    rows_by_date = {}
+                    for line in main_data[1:]:
+                        rows_by_date[_date_key(line)] = line
+
                     new_lines_count = 0
-            
-            if len(merged_data) > 1:
+                    for line in append_data[1:]:
+                        key = _date_key(line)
+                        if not key:
+                            continue
+                        if key not in rows_by_date:
+                            new_lines_count += 1
+                        # 已存在则覆盖：追加目录是本次新抓到的，以它为准
+                        rows_by_date[key] = line
+
+                    merged_data = [header] + [rows_by_date[k] for k in sorted(rows_by_date)]
+
+            if len(merged_data) > 1 and date_idx < 0:
                 header = merged_data[0]
                 data_lines = merged_data[1:]
-                
+
                 header_parts = header.strip().split(',')
                 date_idx = -1
                 for i, col in enumerate(header_parts):
                     if 'date' in col.lower():
                         date_idx = i
-                
+
                 if date_idx >= 0:
                     def sort_key(line):
                         parts = line.strip().split(',')
@@ -535,7 +622,7 @@ class MergeStockItem(APIView):
                             date_key = parts[date_idx] if date_idx < len(parts) else ''
                             return (date_key,)
                         return ('',)
-                    
+
                     data_lines.sort(key=sort_key)
                     merged_data = [header] + data_lines
             
@@ -645,7 +732,55 @@ class MergeStockMergeStatus(APIView):
             return JsonResponse({'success': True, 'job': dict(job)})
 
 
-def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
+def _load_merged_archive(spec, manifest, job_dir, table_name, mode):
+    """Load a prepared merge through the explicit delta or shadow path.
+
+    The compatibility pipeline accepts ``table_name=stock_daily_all`` while the
+    registry contract is shared with ``stock_daily``.  The importer wrapper
+    keeps that target-table distinction at this boundary instead of duplicating
+    the CSV contract.
+    """
+    if mode not in LOAD_MODES:
+        raise ValueError(f'不支持的装载模式: {mode}')
+
+    from db.db_pool import get_conn, put_conn
+
+    importer = import_csv_to_database
+    if table_name == 'fq_factor':
+        def importer(**kwargs):
+            kwargs.pop('partition_by', None)
+            kwargs.pop('delimiter', None)
+            kwargs.pop('force_header', None)
+            kwargs.pop('atomic', None)
+            return import_csv_to_database_partitioned(
+                partition_column='code',
+                batch_partition_limit=500,
+                **kwargs,
+            )
+    elif table_name != spec.table_name:
+        def importer(**kwargs):
+            kwargs['table_name'] = table_name
+            return import_csv_to_database(**kwargs)
+
+    connection = get_conn()
+    try:
+        load_manifest = {
+            'job_id': f'compat-{table_name}',
+            'datasets': {spec.dataset_id: manifest['datasets'][spec.dataset_id]},
+        }
+        schema, _timestamp_col = _get_restore_schema(table_name)
+        if mode == LOAD_MODE_FULL:
+            return load_shadow_dataset(
+                spec, load_manifest, job_dir, connection, importer, schema,
+            )
+        return load_delta_dataset(
+            spec, load_manifest, job_dir, connection, importer, schema,
+        )
+    finally:
+        put_conn(connection)
+
+
+def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=None):
     """后台执行「合并追加目录 -> 生成 all.csv -> 导入 ClickHouse」全链路。
 
     现状是三步各自的手工接口：先 mergeItem 合并 daily_append 到 daily，
@@ -663,92 +798,87 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
         _update(stage=name, **fields)
 
     try:
-        merged_rows = 0
-
-        # 阶段1：把 daily_append 的新增行合并进 data/daily
-        # 复权因子等按 code 整体覆盖写出的数据集没有 append 目录，调用方会把
-        # main_path 和 append_path 指向同一目录；此时合并是自比自、恒为 0 新增行，
-        # 直接跳过，避免对几千个文件做无意义的读-比对-回写。
-        same_dir = os.path.realpath(_resolve_merge_directory(main_path)) == \
-            os.path.realpath(_resolve_merge_directory(append_path))
-        if same_dir:
-            logger.info("[日线装载] job=%s 主目录与追加目录相同，跳过合并阶段", job_id)
-            _stage('merging', percent=60, skipped_merge=True)
-        else:
-            _stage('merging', percent=5)
-            # 日线与其他股票数据集都按六位股票代码逐文件合并。
-            merge_view, code_param, code_label = MergeStockItem, 'stock_code', '股票'
-            merge_codes = _get_merge_codes(append_path)
-            total = len(merge_codes)
-            failed = []
-            for index, merge_code in enumerate(merge_codes):
-                try:
-                    request = type('MergeRequest', (), {
-                        'body': json.dumps({
-                            'main_path': main_path,
-                            'append_path': append_path,
-                            code_param: merge_code
-                        }).encode('utf-8')
-                    })()
-                    response = merge_view().post(request)
-                    result = json.loads(response.content.decode('utf-8'))
-                    if response.status_code < 400 and result.get('success') is True:
-                        merged_rows += int(result.get('new_lines_added') or 0)
-                    else:
-                        failed.append({'stock_code': merge_code, 'message': result.get('message', '未知错误')})
-                except Exception as exc:
-                    logger.exception("[日线装载] 合并%s%s失败", code_label, merge_code)
-                    failed.append({'stock_code': merge_code, 'message': '合并失败'})
-
-                with _merge_jobs_lock:
-                    job = _merge_jobs.get(job_id)
-                    if not job:
-                        return
-                    job['completed'] = index + 1
-                    job['current_code'] = merge_code
-                    # 合并阶段占前 60%
-                    job['percent'] = round((index + 1) * 60 / total, 2) if total else 60
-
-            _update(
-                success_count=total - len(failed),
-                failed_count=len(failed),
-                failed_codes=failed,
-                total_new_lines=merged_rows,
-                current_code=None,
-            )
-
-        # 阶段2：把 data/daily 全量合并成 all.csv
-        _stage('packing', percent=65)
         main_full_path = _resolve_merge_directory(main_path)
-        merged_csv_path, file_count, row_count, _ = _merge_stock_csvs_to_all(
-            main_full_path, table_name=table_name
-        )
-        _update(merged_file=os.path.basename(merged_csv_path), merged_file_count=file_count,
-                merged_row_count=row_count)
+        append_full_path = _resolve_merge_directory(append_path)
+        archive_dataset_id = 'stock_daily' if table_name == 'stock_daily_all' else table_name
+        if archive_dataset_id not in DATASET_REGISTRY:
+            raise ValueError(f'不支持的归档数据集: {table_name}')
 
-        # 阶段3：一次性导入 ClickHouse（单文件批量写入，避免大量小 part）
+        # 每次任务使用独立目录。待装载目录先快照，归档期间下载任务可以继续写入
+        # 原目录；本次任务只处理快照中的文件。
+        job_dir = join_path(settings.BASE_DIR, f'data/backup_exports/{job_id}')
+        _stage('merging', percent=5, archive_dir=job_dir)
+        prepared = prepare_archive_dataset(
+            archive_dataset_id,
+            main_full_path,
+            append_full_path,
+            None,
+            job_dir,
+        )
+        manifest = prepared['manifest']
+        dataset_summary = manifest['datasets'][archive_dataset_id]['summary']
+        merged_rows = int(dataset_summary.get('output_rows') or 0)
+        file_count = int(dataset_summary.get('file_count') or 0)
+        row_count = merged_rows
+        _update(
+            completed=file_count,
+            total=file_count,
+            success_count=file_count,
+            failed_count=0,
+            failed_codes=[],
+            total_new_lines=merged_rows,
+            current_code=None,
+            conflict_rows=int(dataset_summary.get('conflict_rows') or 0),
+            manifest_path=join_path(job_dir, 'manifest.json'),
+            mode=mode or 'legacy_full_file',
+        )
+
+        merged_dir = join_path(job_dir, f'merged/{archive_dataset_id}')
+        merged_csv_path = None
+        if mode is None:
+            # Compatibility callers that invoke this private function directly
+            # retain the old packed-file importer. Public/queue callers pass an
+            # explicit mode and use the audited delta/shadow loader below.
+            _stage('packing', percent=65)
+            merged_csv_path, packed_files, packed_rows, _ = _merge_stock_csvs_to_all(
+                merged_dir, table_name=table_name
+            )
+            file_count = packed_files
+            row_count = packed_rows
+            _update(merged_file=os.path.basename(merged_csv_path), merged_file_count=file_count,
+                    merged_row_count=row_count, manifest_path=join_path(job_dir, 'manifest.json'))
+
+        # 阶段3：显式选择增量装载或影子表全量装载。
         _stage('importing', percent=80)
         stock_schema, timestamp_col = _get_restore_schema(table_name)
-        if table_name == 'fq_factor':
-            success, message, _import_data = import_csv_to_database_partitioned(
-                csv_file_path=merged_csv_path,
-                table_name=table_name,
-                schema=stock_schema,
-                timestamp_col=timestamp_col,
-                partition_column='code',
-                batch_partition_limit=500,
-            )
+        if mode is None:
+            if table_name == 'fq_factor':
+                success, message, _import_data = import_csv_to_database_partitioned(
+                    csv_file_path=merged_csv_path,
+                    table_name=table_name,
+                    schema=stock_schema,
+                    timestamp_col=timestamp_col,
+                    partition_column='code',
+                    batch_partition_limit=500,
+                )
+            else:
+                success, message, _import_data = import_csv_to_database(
+                    csv_file_path=merged_csv_path,
+                    table_name=table_name,
+                    schema=stock_schema,
+                    timestamp_col=timestamp_col,
+                    partition_by="DAY",
+                    delimiter=",",
+                    force_header=True,
+                    atomic=True,
+                )
         else:
-            success, message, _import_data = import_csv_to_database(
-                csv_file_path=merged_csv_path,
-                table_name=table_name,
-                schema=stock_schema,
-                timestamp_col=timestamp_col,
-                partition_by="DAY",
-                delimiter=",",
-                force_header=True,
-                atomic=True,
+            loaded = _load_merged_archive(
+                DATASET_REGISTRY[archive_dataset_id], manifest, job_dir, table_name,
+                mode=mode,
             )
+            success = True
+            message = loaded.get('message', '导入成功')
 
         if not success:
             logger.error("[日线装载] 导入失败 job=%s: %s", job_id, message)
@@ -756,14 +886,188 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
                     ended_at=datetime.now().isoformat(timespec='seconds'))
             return
 
+        _stage('committing_files', percent=92)
+        commit_result = commit_merged_files(
+            archive_dataset_id,
+            manifest,
+            job_dir,
+            main_full_path,
+        )
         _remove_merged_temp(merged_csv_path)
+        # ClickHouse 导入与正式文件提交都成功后才清理，而且只删除任务启动时
+        # 快照且之后没有被下载任务改写的文件。
+        cleared = clear_snapshotted_pending(append_full_path, prepared['pending_snapshot'])
+        # 回查一次 max(date)：HTTP 200 不代表行真的写进了这张表
+        latest = _table_latest_date(table_name, timestamp_col)
         _update(status='completed', percent=100, import_message=message,
+                append_cleared=cleared, table_latest_date=latest,
+                replaced_files=commit_result['replaced_files'],
+                mode=mode or 'legacy_full_file',
                 ended_at=datetime.now().isoformat(timespec='seconds'))
-        logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s", job_id, merged_rows, table_name)
+        logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s 替换文件=%d 清空待装载=%s 入库至=%s",
+                    job_id, merged_rows, table_name, commit_result['replaced_files'], cleared, latest)
     except Exception as exc:
         logger.exception("[日线装载] 执行异常 job=%s", job_id)
         _update(status='failed', error='装载执行失败', percent=100,
                 ended_at=datetime.now().isoformat(timespec='seconds'))
+    finally:
+        # 无论成功失败都要把队列里的下一个拉起来，否则排队任务永远不动
+        _start_next_load_job()
+
+
+def _clear_append_dir_after_load(main_path, append_path):
+    """导入成功后清空待装载目录，返回删掉的文件数。
+
+    不变量：装载完成后「待装载」必须为空。此前合并只写完整目录、从不删追加文件，
+    于是每次装载都要把历史所有追加文件重扫一遍，新增行却是 0。
+
+    快照型数据集（复权因子、财务、成份）的 main_path 与 append_path 相同，
+    合并阶段本来就跳过，这里也不能删——那是唯一的一份数据。
+    """
+    try:
+        main_dir = _resolve_merge_directory(main_path)
+        append_dir = _resolve_merge_directory(append_path)
+    except ValueError:
+        logger.warning("[日线装载] 待装载目录不合法，跳过清空: %s", append_path)
+        return 0
+
+    if main_dir == append_dir:
+        return 0
+
+    removed = 0
+    for name in os.listdir(append_dir):
+        if not name.lower().endswith('.csv'):
+            continue
+        try:
+            os.remove(os.path.join(append_dir, name))
+            removed += 1
+        except OSError as exc:
+            logger.warning("[日线装载] 删除待装载文件失败 %s: %s", name, exc)
+    if removed:
+        logger.info("[日线装载] 已清空待装载目录 %s，删除 %d 个文件", append_path, removed)
+    return removed
+
+
+def _table_latest_date(table_name, timestamp_col):
+    """导入后回查表里的最大日期，确认数据真的落库。
+
+    HTTP 200 只能说明 ClickHouse 收下了请求，不能说明行真的写进了这张表
+    （列错位、表名写错、写入到别的库都会是 200）。这里回查一次 max(date)，
+    让装载结果里带上「已入库到哪天」，用户不必再自己去查。
+    """
+    if timestamp_col != 'date':
+        return None
+    from db.db_pool import get_conn, put_conn
+
+    conn = None
+    try:
+        conn = get_conn()
+        rows = conn.execute(f"SELECT max({timestamp_col}) FROM {table_name}")
+        value = rows[0][0] if rows else None
+        return str(value) if value else None
+    except Exception as exc:
+        logger.warning("[日线装载] 回查 %s 最新日期失败: %s", table_name, exc)
+        return None
+    finally:
+        if conn is not None:
+            try:
+                put_conn(conn)
+            except Exception:
+                pass
+
+
+# 各数据集的落盘位置由 DATASET_REGISTRY 统一提供：
+# 表名 -> (展示名, 正式目录, 待装载目录)。页面和后台装载不再各维护一份路径。
+LOAD_SOURCES = tuple(
+    (spec.table_name, spec.label, spec.formal_dir, spec.pending_dir)
+    for spec in DATASET_REGISTRY.values()
+)
+
+
+def _count_pending_csv(append_path):
+    """待装载目录里还有多少个 CSV。目录不存在或路径非法都按 0 处理。"""
+    try:
+        directory = _resolve_merge_directory(append_path)
+    except ValueError:
+        return 0
+    try:
+        return sum(1 for name in os.listdir(directory) if name.lower().endswith('.csv'))
+    except OSError:
+        return 0
+
+
+def pending_load_summary():
+    """各数据集还有多少 CSV 没进库，供页面显示「待装载 N 个文件」。
+
+    快照型数据集（复权因子、财务、成份）的完整目录与待装载目录是同一个，
+    目录里躺着的就是全部数据而不是「待装载」，因此不计入待装载数。
+    """
+    items = []
+    total = 0
+    for table_name, label, main_path, append_path in LOAD_SOURCES:
+        if os.path.normpath(main_path) == os.path.normpath(append_path):
+            continue
+        count = _count_pending_csv(append_path)
+        items.append({
+            'table_name': table_name,
+            'label': label,
+            'main_path': main_path,
+            'append_path': append_path,
+            'pending_files': count,
+        })
+        total += count
+    return {'total': total, 'items': items}
+
+
+def _source_has_active_job(table_name):
+    """该表是否已有排队/运行中的装载任务。"""
+    with _merge_jobs_lock:
+        return any(
+            job.get('table_name') == table_name and job.get('status') in ('queued', 'running')
+            for job in _merge_jobs.values()
+        )
+
+
+def queue_pending_loads():
+    """把所有「有待装载 CSV」的数据集排进装载队列，返回每个数据集的入队结果。
+
+    装载是单并发的，这里只是把任务排进 ``_load_queue``，不会阻塞请求；
+    队列按顺序跑完，最后每个数据集各自清空自己的待装载目录。
+
+    已有任务的表直接跳过：待装载目录要等装载成功才清空，重复点击会看到
+    「还有文件」，若不跳过就会把同一批文件排第二遍。
+    """
+    queued = []
+    for item in pending_load_summary()['items']:
+        if item['pending_files'] <= 0:
+            continue
+        if _source_has_active_job(item['table_name']):
+            continue
+        try:
+            job = start_load_pipeline(
+                item['main_path'], item['append_path'], item['table_name'],
+                mode=LOAD_MODE_DELTA,
+            )
+        except ValueError as exc:
+            # 目录被删掉/改名的历史配置：跳过并在结果里说明，不让整个请求失败
+            logger.warning("[装载] 跳过 %s：%s", item['table_name'], exc)
+            queued.append({
+                'table_name': item['table_name'],
+                'label': item['label'],
+                'pending_files': item['pending_files'],
+                'job_id': None,
+                'status': 'skipped',
+                'error': str(exc),
+            })
+            continue
+        queued.append({
+            'table_name': item['table_name'],
+            'label': item['label'],
+            'pending_files': item['pending_files'],
+            'job_id': job['job_id'],
+            'status': job['status'],
+        })
+    return queued
 
 
 # 允许通过装载链路写入的表。新增表必须同时具备 _get_restore_schema 映射，
@@ -774,6 +1078,8 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name):
 LOADABLE_TABLES = (
     'stock_daily', 'stock_daily_all', 'fq_factor',
     'stock_fin', 'stock_index', 'sw_index',
+    # 2026-10-23：三张原先直插的表改走 CSV 落盘，恢复页要能导回去
+    'etf_daily', 'index_daily', 'etf_fq_factor',
 )
 
 
@@ -799,30 +1105,40 @@ def _prune_merge_jobs_locked():
         _merge_jobs.pop(job_id, None)
 
 
-def _register_load_job(main_path, append_path, table_name):
+def _register_load_job(main_path, append_path, table_name, queue_if_busy=True,
+                       mode=LOAD_MODE_DELTA):
     """校验参数并登记一个装载任务，返回 job 字典（不启动执行）。
 
-    已有任务在跑时抛 PipelineBusy，避免两批导入互相争用连接与临时文件。
+    装载是单并发的（共用临时文件与 ClickHouse 连接），但**不能因此丢任务**：
+    前一个还在跑时，新任务排进 ``_load_queue`` 等它结束，而不是直接拒绝。
+    2026-10-23 之前这里是抛 PipelineBusy，调用方 catch 住只写一句「本次未自动装载」
+    ——两个任务类型同一天跑完时，后一个的 CSV 就永远躺在待装载目录里。
+
+    ``queue_if_busy=False`` 保留原来的「忙则抛异常」语义，供需要同步拿结果的
+    调用方（申万采集）使用：它必须在本线程拿到装载结果才能决定是否清空增量目录。
     """
     global _active_merge_job_id
 
     if table_name not in LOADABLE_TABLES:
         raise ValueError(f'不支持的表名: {table_name}')
+    if mode not in LOAD_MODES:
+        raise ValueError(f'不支持的装载模式: {mode}')
 
     _resolve_merge_directory(main_path)
     _resolve_merge_directory(append_path)
 
     with _merge_jobs_lock:
-        if _active_merge_job_id:
-            active_job = _merge_jobs.get(_active_merge_job_id)
-            if active_job and active_job['status'] in ('queued', 'running'):
-                raise PipelineBusy('已有装载任务正在执行')
-            _active_merge_job_id = None
+        busy = bool(
+            _active_merge_job_id
+            and _merge_jobs.get(_active_merge_job_id, {}).get('status') in ('queued', 'running')
+        )
+        if busy and not queue_if_busy:
+            raise PipelineBusy('已有装载任务正在执行')
 
         job_id = uuid.uuid4().hex
         job = {
             'job_id': job_id,
-            'status': 'queued',
+            'status': 'queued' if busy else 'running',
             'stage': 'queued',
             'total': 0,
             'completed': 0,
@@ -838,42 +1154,109 @@ def _register_load_job(main_path, append_path, table_name):
             'main_path': main_path,
             'append_path': append_path,
             'table_name': table_name,
+            'mode': mode,
+            # 排队位置：1 表示下一个跑，0 表示正在跑
+            'queue_position': len(_load_queue) + 1 if busy else 0,
         }
         _merge_jobs[job_id] = job
-        _active_merge_job_id = job_id
+        if busy:
+            _load_queue.append(job_id)
+        else:
+            _active_merge_job_id = job_id
         _prune_merge_jobs_locked()
     return job
 
 
-def start_load_pipeline(main_path, append_path, table_name):
+def _launch_load_job(job_id, main_path, append_path, table_name, mode=LOAD_MODE_DELTA):
+    """为已登记的任务起后台线程。"""
+    threading.Thread(
+        target=_run_daily_load_pipeline,
+        args=(job_id, main_path, append_path, table_name, mode),
+        daemon=True,
+        name=f'daily-load-{job_id[:8]}'
+    ).start()
+
+
+def _start_next_load_job():
+    """当前装载结束后，把队列里的下一个拉起来；队列空了就释放占用标记。"""
+    global _active_merge_job_id
+
+    with _merge_jobs_lock:
+        while _load_queue:
+            next_id = _load_queue.pop(0)
+            job = _merge_jobs.get(next_id)
+            if not job:
+                continue
+            job['status'] = 'running'
+            job['stage'] = 'queued'
+            job['queue_position'] = 0
+            job['started_at'] = datetime.now().isoformat(timespec='seconds')
+            _active_merge_job_id = next_id
+            params = (job['main_path'], job['append_path'], job['table_name'], job['mode'])
+            break
+        else:
+            _active_merge_job_id = None
+            return
+
+    _launch_load_job(next_id, *params)
+
+
+def start_load_pipeline(main_path, append_path, table_name, mode=LOAD_MODE_DELTA):
     """启动「合并 -> 打包 -> 导入」后台任务，返回 job 字典。
 
     下载类接口在抓取完成后调用本函数，把数据真正写进 ClickHouse；
-    HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时抛 PipelineBusy。
+    HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时排队等待，不丢任务。
     """
-    job = _register_load_job(main_path, append_path, table_name)
-
-    threading.Thread(
-        target=_run_daily_load_pipeline,
-        args=(job['job_id'], main_path, append_path, table_name),
-        daemon=True,
-        name=f'daily-load-{job["job_id"][:8]}'
-    ).start()
-
+    job = _register_load_job(main_path, append_path, table_name, mode=mode)
+    if job['status'] == 'running':
+        _launch_load_job(job['job_id'], main_path, append_path, table_name, mode)
+    else:
+        logger.info("[装载] 已有任务在执行，job=%s 排队第 %s 位（table=%s）",
+                    job['job_id'], job['queue_position'], table_name)
     return job
 
 
-def run_load_pipeline_sync(main_path, append_path, table_name):
+def run_load_pipeline_sync(main_path, append_path, table_name, mode=LOAD_MODE_DELTA):
     """同步跑完「合并 -> 打包 -> 导入」链路，返回完成后的 job 字典。
 
     供采集器（如申万 akshare）等后台任务调用：它需要在本线程内拿到装载结果，
     再决定是否清理增量目录。已有任务在跑时抛 PipelineBusy。
     """
-    job = _register_load_job(main_path, append_path, table_name)
-    _run_daily_load_pipeline(job['job_id'], main_path, append_path, table_name)
+    job = _register_load_job(
+        main_path, append_path, table_name, queue_if_busy=False, mode=mode
+    )
+    _run_daily_load_pipeline(job['job_id'], main_path, append_path, table_name, mode=mode)
     with _merge_jobs_lock:
         return dict(_merge_jobs.get(job['job_id'], job))
 
+
+
+def latest_load_job():
+    """最近一个装载任务的快照（含排队中的），供数据更新页展示装载状态。
+
+    装载是队列跑空后自动触发的异步动作，任务本身早已「成功」；用户真正关心的是
+    「CSV 有没有进库」，所以状态页要能把这一层的进度一并带出来。
+    """
+    with _merge_jobs_lock:
+        if not _merge_jobs:
+            return None
+        job = _merge_jobs[list(_merge_jobs.keys())[-1]]
+        return {
+            'job_id': job.get('job_id'),
+            'status': job.get('status'),
+            'stage': job.get('stage'),
+            'percent': job.get('percent'),
+            'table_name': job.get('table_name'),
+            'mode': job.get('mode'),
+            'queue_position': job.get('queue_position'),
+            'error': job.get('error'),
+            'import_message': job.get('import_message'),
+            'append_cleared': job.get('append_cleared'),
+            'table_latest_date': job.get('table_latest_date'),
+            'main_path': job.get('main_path'),
+            'append_path': job.get('append_path'),
+            'ended_at': job.get('ended_at'),
+        }
 
 
 def trigger_load_after_download(response_data, main_path, append_path, table_name):
@@ -913,8 +1296,11 @@ class RunDailyLoadPipeline(APIView):
             main_path = data.get('main_path') or 'data/daily'
             append_path = data.get('append_path') or 'data/daily_append'
             table_name = data.get('table_name') or 'stock_daily'
+            mode = data.get('mode') or LOAD_MODE_DELTA
+            if mode not in LOAD_MODES:
+                return JsonResponse({'success': False, 'message': f'不支持的装载模式: {mode}'}, status=400)
 
-            job = start_load_pipeline(main_path, append_path, table_name)
+            job = start_load_pipeline(main_path, append_path, table_name, mode=mode)
             return JsonResponse({
                 'success': True,
                 'message': f'已启动装载链路（{table_name}）',
@@ -931,4 +1317,44 @@ class RunDailyLoadPipeline(APIView):
             return JsonResponse({'success': False, 'message': str(exc)}, status=400)
         except Exception:
             logger.exception("启动装载任务时发生异常")
+            return JsonResponse({'success': False, 'message': '处理失败'}, status=500)
+
+
+class PendingLoadView(APIView):
+    """查看并一键装载各数据集待处理的 CSV。
+
+    URL: /api/restore/load_pending/
+    GET  查询待装载数量（页面空闲时显示「待装载 N 个文件」）
+    POST 把所有有待装载数据的数据集排进装载队列，立即返回，不等装载完成
+    """
+
+    def get(self, request):
+        return JsonResponse({'success': True, **pending_load_summary()})
+
+    def post(self, request):
+        try:
+            summary = pending_load_summary()
+            if summary['total'] <= 0:
+                return JsonResponse({
+                    'success': True,
+                    'message': '没有待装载的数据',
+                    'queued': [],
+                })
+            queued = queue_pending_loads()
+            started = [item for item in queued if item['status'] != 'skipped']
+            if not started:
+                return JsonResponse({
+                    'success': True,
+                    'message': '待装载的数据集目录不存在，已跳过',
+                    'queued': queued,
+                })
+            tables = '、'.join(item['label'] for item in started)
+            files = sum(int(item['pending_files']) for item in started)
+            return JsonResponse({
+                'success': True,
+                'message': f'已排队装载 {len(started)} 个数据集（{files} 个文件）：{tables}',
+                'queued': queued,
+            }, status=202)
+        except Exception:
+            logger.exception("发起待装载任务时发生异常")
             return JsonResponse({'success': False, 'message': '处理失败'}, status=500)

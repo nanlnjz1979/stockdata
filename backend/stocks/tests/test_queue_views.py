@@ -91,7 +91,7 @@ class QueueStopTests(QueueControlTestCase):
         with patch("views.views.get_queue_ctrl", return_value=ctrl), \
              patch("views.views.request_queue_stop", return_value={"stopping": True}), \
              patch("stocks.tasks.QtasksOrm.get_instance",
-                   side_effect=RuntimeError("mongo down")):
+                   side_effect=RuntimeError("db down")):
             response = QueueUpdateStopView.as_view()(self.factory.post("/x"))
 
         self.assertEqual(response.status_code, 200)

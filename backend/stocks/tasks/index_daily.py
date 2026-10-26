@@ -1,17 +1,24 @@
 """指数日线任务：全量下载 / 增量更新指数日线。
 
-数据源 akshare（stock_zh_index_spot_sina 取指数目录、stock_zh_index_daily 取日线），
-写入 ClickHouse 表 index_daily。批量插入按「月」分批（每批最多 80 个月），避免
-单条 INSERT 过大。
+数据源 akshare（stock_zh_index_spot_sina 取指数目录、stock_zh_index_daily 取日线）。
+2026-10-23 起与股票/ETF 日线统一为「先落 CSV 再批量导入」：逐只抓取写
+``data/index_daily_append/<code>.csv``，队列跑空后由 ``finalize()`` 合并进
+``data/index_daily``、打包 all.csv 再走 ClickHouse HTTP 导入，本地因此保留一份
+可恢复的数据文件。此前是逐只直写 ClickHouse，本地没有 CSV，恢复页也导不回来。
+``insert_index_daily`` 保留为应急/测试用直写入口，正常链路不再调用。
 """
+import csv
 import json
 import logging
+import os
 import random
 import re
 import threading
 import time
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence
+
+from django.conf import settings
 
 from .base import BaseTask
 from stocks.trading_calendar import latest_trading_day
@@ -21,7 +28,8 @@ logger = logging.getLogger(__name__)
 # IndexUpdateTask.generate() 的「读队列快照 → 比对 → 入队」必须整体串行，否则
 # 并发调用各自读到同一份「尚不存在」的快照、各入一份，去重失效（TOCTOU）。
 # 本模块的增量生成只服务 INDEX_Update 一种 task_type，故一把进程内锁即等价于
-# 按 task_type 加锁。仅对进程内并发有效：跨进程仍需依赖 Mongo 索引，本次不改索引。
+# 按 task_type 加锁。仅对进程内并发有效：跨进程没有唯一约束可依赖（task_id
+# 每次生成都不同），多进程部署时仍可能各自入一份。
 _GENERATE_LOCK = threading.Lock()
 
 # 指数行情代码形如 sh000001 / sz399001，仅接受沪深两市 6 位数字
@@ -31,6 +39,15 @@ INSERT INTO index_daily (
   code, name, date, open, close, high, low, volume
 ) VALUES
 """
+
+# 与股票/ETF 日线同一套落盘约定：完整目录 + 待装载目录，装载后待装载目录清空
+INDEX_DAILY_DIR = 'data/index_daily'
+INDEX_DAILY_APPEND_DIR = 'data/index_daily_append'
+# INSERT 列顺序，必须与 db/sql/index_daily.sql 一致；日期列在第 2 位（index 2）
+INDEX_DAILY_COLUMNS = (
+    'code', 'name', 'date', 'open', 'close', 'high', 'low', 'volume',
+)
+_INDEX_DAILY_DATE_IDX = INDEX_DAILY_COLUMNS.index('date')
 
 
 def _stored_float(value) -> float:
@@ -125,6 +142,7 @@ def insert_index_daily(conn, rows) -> int:
     """按日期排序后分批写入 index_daily，返回写入行数。
 
     每累计约 80 个不同月份就落一批，控制单条 INSERT 的数据量。
+    应急/测试用直写入口，正常链路已改为 CSV 装载（见 ``write_index_daily_csv``）。
     """
     if not rows or conn is None:
         return 0
@@ -145,6 +163,92 @@ def insert_index_daily(conn, rows) -> int:
         conn.execute(_INSERT_SQL, batch)
         saved += len(batch)
     return saved
+
+
+# 同一只指数的 CSV 由一个线程写；加锁是防「回填 + 队列任务」同时写同一只
+_CSV_LOCK = threading.Lock()
+
+
+def _index_csv_dir(relative_dir: str) -> str:
+    base = getattr(settings, 'BASE_DIR', None) or os.getcwd()
+    directory = os.path.join(base, *relative_dir.split('/'))
+    os.makedirs(directory, exist_ok=True)
+    return directory
+
+
+def ensure_index_csv_dirs() -> None:
+    """确保完整目录与待装载目录都存在。
+
+    装载链路要求两个目录都能解析到；首次运行时完整目录可能还不存在，
+    只创建待装载目录会让 finalize 的装载直接失败。
+    """
+    for relative in (INDEX_DAILY_DIR, INDEX_DAILY_APPEND_DIR):
+        _index_csv_dir(relative)
+
+
+def _index_csv_path(relative_dir: str, code: str) -> str:
+    return os.path.join(_index_csv_dir(relative_dir), f'{code}.csv')
+
+
+def _csv_value(value):
+    """CSV 里日期写成 YYYY-MM-DD；其余值交给 csv 模块转字符串。"""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def write_index_daily_csv(rows: Sequence[tuple]) -> int:
+    """把指数日线写入待装载 CSV，返回写入行数。
+
+    与股票/ETF 日线共用同一条「合并 → 打包 all.csv → HTTP 导入」链路：
+    本地留一份可恢复的数据文件，导入走批量 HTTP，而不是逐只小批量 INSERT。
+
+    按 code 分文件，列序与 ``INDEX_DAILY_COLUMNS`` 一致（即 ``index_daily`` 的
+    INSERT 列序）。同一交易日重复写入时以最新值为准，重试/回填不会产生重复行。
+    """
+    if not rows:
+        return 0
+
+    ensure_index_csv_dirs()
+    date_idx = _INDEX_DAILY_DATE_IDX
+    by_code: Dict[str, List[tuple]] = {}
+    for row in rows:
+        by_code.setdefault(str(row[0]), []).append(row)
+
+    written = 0
+    with _CSV_LOCK:
+        for code, items in by_code.items():
+            path = _index_csv_path(INDEX_DAILY_APPEND_DIR, code)
+            date_idx = _INDEX_DAILY_DATE_IDX
+            existing: Dict[str, list] = {}
+            if os.path.exists(path):
+                with open(path, 'r', encoding='utf-8-sig', newline='') as f:
+                    reader = csv.reader(f)
+                    header = next(reader, None)
+                    if header and 'date' in header:
+                        date_idx = header.index('date')
+                    for values in reader:
+                        if len(values) > date_idx:
+                            existing[values[date_idx]] = values
+
+            for row in items:
+                values = [_csv_value(value) for value in row]
+                existing[str(values[date_idx])] = values
+                written += 1
+
+            # 先写临时文件再原子替换：装载线程可能正在读这个文件，
+            # 直接覆写会读到半份数据。
+            tmp_path = f'{path}.tmp'
+            with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow(INDEX_DAILY_COLUMNS)
+                for day in sorted(existing):
+                    writer.writerow(existing[day])
+            os.replace(tmp_path, path)
+
+    return written
 
 
 def incremental_ranges(catalog, last_dates, today) -> List[Dict[str, Any]]:
@@ -235,7 +339,11 @@ def _active_param_keys(orm, task_type: str) -> set:
 
 
 class _IndexTask(BaseTask):
-    """指数任务基类：封装入队与「按增量区间取数并写库」的公共逻辑。"""
+    """指数任务基类：封装入队与「按增量区间取数并写 CSV」的公共逻辑。
+
+    子类的 ``run`` 只把日线写进待装载 CSV，不再直写 ClickHouse；队列跑空后
+    由本类的 ``finalize`` 触发合并与装载（与 ETF/股票日线同一条链路）。
+    """
 
     def __init__(self, orm=None):
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
@@ -258,15 +366,15 @@ class _IndexTask(BaseTask):
         except Exception:
             return {}
 
-    def _store_frame(self, conn, params: Dict[str, Any], frame) -> bool:
-        """按 start_date 截断后写入 index_daily；无新数据视为成功（True）。"""
+    def _store_frame(self, params: Dict[str, Any], frame) -> bool:
+        """按 start_date 截断后写入待装载 CSV；无新数据视为成功（True）。
+
+        不再要求数据库连接：数据先落 CSV，由队列跑空后的 finalize 统一装载。
+        """
         code = params.get("code")
         symbol = params.get("symbol")
         if not code or not symbol:
             logger.error("指数任务缺少代码或下载符号: %s", params)
-            return False
-        if conn is None:
-            logger.error("指数任务缺少数据库连接 code=%s", code)
             return False
         kept = bars_after(frame, params.get("start_date"))
         rows = index_daily_rows(code, params.get("name") or code, kept)
@@ -274,12 +382,22 @@ class _IndexTask(BaseTask):
             logger.info("指数 %s 没有新日线", code)
             return True
         try:
-            saved = insert_index_daily(conn, rows)
-        except Exception as exc:
-            logger.exception("写入指数日线失败 code=%s error=%s", code, exc)
+            saved = write_index_daily_csv(rows)
+        except Exception:
+            logger.exception("写入指数日线 CSV 失败 code=%s", code)
             return False
-        logger.info("指数 %s 写入 %d 行", code, saved)
+        logger.info("指数 %s 写入待装载 CSV %d 行", code, saved)
         return saved > 0
+
+    @classmethod
+    def finalize(cls, stats: Optional[Dict] = None) -> Optional[str]:
+        """队列跑空后把 data/index_daily_append 装载进 ClickHouse。"""
+        from views.restore_backup import trigger_load_after_download
+
+        ensure_index_csv_dirs()
+        result: Dict = {}
+        trigger_load_after_download(result, INDEX_DAILY_DIR, INDEX_DAILY_APPEND_DIR, 'index_daily')
+        return result.get('load_message') or '已触发装载（index_daily）'
 
 
 class IndexDownloadTask(_IndexTask):
@@ -299,7 +417,10 @@ class IndexDownloadTask(_IndexTask):
         )
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:
-        """下载指数全量日线并写库；缺 code/symbol 或下载失败返回 False。"""
+        """下载指数全量日线并写待装载 CSV；缺 code/symbol 或下载失败返回 False。
+
+        ``conn`` 仅为兼容队列调度签名保留，不再使用。
+        """
         params = self._read_params(params_str)
         if not params.get("code") or not params.get("symbol"):
             logger.error("指数任务缺少代码或下载符号: %s", params)
@@ -309,7 +430,7 @@ class IndexDownloadTask(_IndexTask):
         except Exception as exc:
             logger.exception("下载指数日线失败 code=%s error=%s", params.get("code"), exc)
             return False
-        return self._store_frame(conn, params, frame)
+        return self._store_frame(params, frame)
 
 
 class IndexUpdateTask(_IndexTask):
@@ -371,7 +492,10 @@ class IndexUpdateTask(_IndexTask):
             }
 
     def run(self, conn=None, params_str: str = None, fetch=None) -> bool:
-        """下载指数增量日线并写库；缺 code/symbol 或下载失败返回 False。"""
+        """下载指数增量日线并写待装载 CSV；缺 code/symbol 或下载失败返回 False。
+
+        ``conn`` 仅为兼容队列调度签名保留，不再使用。
+        """
         params = self._read_params(params_str)
         if not params.get("code") or not params.get("symbol"):
             logger.error("指数任务缺少代码或下载符号: %s", params)
@@ -381,4 +505,4 @@ class IndexUpdateTask(_IndexTask):
         except Exception as exc:
             logger.exception("增量下载指数日线失败 code=%s error=%s", params.get("code"), exc)
             return False
-        return self._store_frame(conn, params, frame)
+        return self._store_frame(params, frame)

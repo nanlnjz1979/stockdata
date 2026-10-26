@@ -6,6 +6,9 @@ views），不再使用 `from backend.xxx import ...` 这种带项目根前缀�
 历史上两种约定并存，导致 `backend` 包的存在依赖 global_config 的 sys.path
 自举先执行——导入顺序一变（如增删某个 app）就会失败。现已统一，无需任何
 sys.path 操作。
+
+这里只剩 ClickHouse 连接池：应用元数据（调度、任务队列、巡检结果）走 Django
+ORM 的 SQLite，MongoDB 连接池已于 2026-10-20 随任务队列迁移删除。
 """
 
 # 从db_pool导入核心函数以便直接从db包访问
@@ -16,16 +19,6 @@ from .db_pool import (
     close_pool,
     get_pool_stats,
     DatabaseConnectionPool
-)
-
-# 从mongodb_pool导入MongoDB连接池函数
-from .mongodb_pool import (
-    get_mongo_pool,
-    get_mongo_conn,
-    put_mongo_conn,
-    close_mongo_pool,
-    get_mongo_pool_stats,
-    MongoDBConnectionPool
 )
 
 # Redis连接池已移除
@@ -40,11 +33,4 @@ __all__ = [
     'close_pool',
     'get_pool_stats',
     'DatabaseConnectionPool',
-    # mongodb_pool functions
-    'get_mongo_pool',
-    'get_mongo_conn',
-    'put_mongo_conn',
-    'close_mongo_pool',
-    'get_mongo_pool_stats',
-    'MongoDBConnectionPool',
 ]
