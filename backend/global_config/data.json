@@ -8678,7 +8678,7 @@
         },
         {
             "code": "600023",
-            "name": "XD浙能电",
+            "name": "浙能电力",
             "company_name": "浙江浙能电力股份有限公司",
             "market": "SH",
             "listing_date": "2013-12-19"
@@ -9315,7 +9315,7 @@
         },
         {
             "code": "600150",
-            "name": "XD中国船",
+            "name": "中国船舶",
             "company_name": "中国船舶工业股份有限公司",
             "market": "SH",
             "listing_date": "1998-05-20"
@@ -10757,7 +10757,7 @@
         },
         {
             "code": "600426",
-            "name": "XD华鲁恒",
+            "name": "华鲁恒升",
             "company_name": "山东华鲁恒升化工股份有限公司",
             "market": "SH",
             "listing_date": "2002-06-20"
@@ -12129,7 +12129,7 @@
         },
         {
             "code": "600686",
-            "name": "XD金龙汽",
+            "name": "金龙汽车",
             "company_name": "厦门金龙汽车集团股份有限公司",
             "market": "SH",
             "listing_date": "1993-11-08"
@@ -12276,7 +12276,7 @@
         },
         {
             "code": "600714",
-            "name": "XD金瑞矿",
+            "name": "金瑞矿业",
             "company_name": "青海金瑞矿业发展股份有限公司",
             "market": "SH",
             "listing_date": "1996-06-06"
@@ -13375,7 +13375,7 @@
         },
         {
             "code": "600903",
-            "name": "XD贵州燃",
+            "name": "贵州燃气",
             "company_name": "贵州燃气集团股份有限公司",
             "market": "SH",
             "listing_date": "2017-11-07"
@@ -14005,7 +14005,7 @@
         },
         {
             "code": "601088",
-            "name": "中国神华",
+            "name": "XD中国神",
             "company_name": "中国神华能源股份有限公司",
             "market": "SH",
             "listing_date": "2007-10-09"
@@ -14509,7 +14509,7 @@
         },
         {
             "code": "601375",
-            "name": "XD中原证",
+            "name": "中原证券",
             "company_name": "中原证券股份有限公司",
             "market": "SH",
             "listing_date": "2017-01-03"
@@ -14670,14 +14670,14 @@
         },
         {
             "code": "601600",
-            "name": "XD中国铝",
+            "name": "中国铝业",
             "company_name": "中国铝业股份有限公司",
             "market": "SH",
             "listing_date": "2007-04-30"
         },
         {
             "code": "601601",
-            "name": "XD中国太",
+            "name": "中国太保",
             "company_name": "中国太平洋保险(集团)股份有限公司",
             "market": "SH",
             "listing_date": "2007-12-25"
@@ -14824,7 +14824,7 @@
         },
         {
             "code": "601688",
-            "name": "XD华泰证",
+            "name": "华泰证券",
             "company_name": "华泰证券股份有限公司",
             "market": "SH",
             "listing_date": "2010-02-26"
@@ -15048,7 +15048,7 @@
         },
         {
             "code": "601866",
-            "name": "中远海发",
+            "name": "XD中远海",
             "company_name": "中远海运发展股份有限公司",
             "market": "SH",
             "listing_date": "2007-12-12"
@@ -15069,7 +15069,7 @@
         },
         {
             "code": "601872",
-            "name": "XD招商轮",
+            "name": "招商轮船",
             "company_name": "招商局能源运输股份有限公司",
             "market": "SH",
             "listing_date": "2006-12-01"
@@ -15153,7 +15153,7 @@
         },
         {
             "code": "601901",
-            "name": "XD方正证",
+            "name": "方正证券",
             "company_name": "方正证券股份有限公司",
             "market": "SH",
             "listing_date": "2011-08-10"
@@ -15181,7 +15181,7 @@
         },
         {
             "code": "601919",
-            "name": "XD中远海",
+            "name": "中远海控",
             "company_name": "中远海运控股股份有限公司",
             "market": "SH",
             "listing_date": "2007-06-26"
@@ -15195,7 +15195,7 @@
         },
         {
             "code": "601928",
-            "name": "XD凤凰传",
+            "name": "凤凰传媒",
             "company_name": "江苏凤凰出版传媒股份有限公司",
             "market": "SH",
             "listing_date": "2011-11-30"
@@ -15293,7 +15293,7 @@
         },
         {
             "code": "601985",
-            "name": "XD中国核",
+            "name": "中国核电",
             "company_name": "中国核能电力股份有限公司",
             "market": "SH",
             "listing_date": "2015-06-10"
@@ -15307,7 +15307,7 @@
         },
         {
             "code": "601990",
-            "name": "南京证券",
+            "name": "XD南京证",
             "company_name": "南京证券股份有限公司",
             "market": "SH",
             "listing_date": "2018-06-13"
@@ -17862,7 +17862,7 @@
         },
         {
             "code": "603517",
-            "name": "XD绝味食",
+            "name": "绝味食品",
             "company_name": "绝味食品股份有限公司",
             "market": "SH",
             "listing_date": "2017-03-17"
@@ -18114,7 +18114,7 @@
         },
         {
             "code": "603599",
-            "name": "XD广信股",
+            "name": "广信股份",
             "company_name": "安徽广信农化股份有限公司",
             "market": "SH",
             "listing_date": "2015-05-13"
@@ -18254,7 +18254,7 @@
         },
         {
             "code": "603629",
-            "name": "XD利通电",
+            "name": "利通电子",
             "company_name": "江苏利通电子股份有限公司",
             "market": "SH",
             "listing_date": "2018-12-24"
@@ -19129,7 +19129,7 @@
         },
         {
             "code": "603871",
-            "name": "XD嘉友国",
+            "name": "嘉友国际",
             "company_name": "嘉友国际物流股份有限公司",
             "market": "SH",
             "listing_date": "2018-02-06"
@@ -19451,7 +19451,7 @@
         },
         {
             "code": "603949",
-            "name": "XD雪龙集",
+            "name": "雪龙集团",
             "company_name": "雪龙集团股份有限公司",
             "market": "SH",
             "listing_date": "2020-03-10"
@@ -41823,8 +41823,8 @@
         },
         {
             "code": "920220",
-            "name": "XD朗信电",
-            "company_name": "XD朗信电",
+            "name": "朗信电气",
+            "company_name": "朗信电气",
             "market": "BJ",
             "listing_date": "2026-05-22"
         },
@@ -42047,8 +42047,8 @@
         },
         {
             "code": "920285",
-            "name": "N远大",
-            "company_name": "N远大",
+            "name": "远大健科",
+            "company_name": "远大健科",
             "market": "BJ",
             "listing_date": "2026-10-23"
         },
