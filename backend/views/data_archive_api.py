@@ -49,6 +49,49 @@ COMMIT_STATUSES = {
 COMMIT_RECOVERY_MESSAGE = "服务重启时归档任务处于提交阶段，结果状态无法确认，请执行恢复检查"
 RESTART_FAILURE_MESSAGE = "服务重启导致归档任务中断，任务可重试"
 
+# 连接类异常的判定关键字。导出查询会把整份 code 列表拼进 URL，requests 抛出的
+# 异常消息里因此带着上万字符的查询串，原样落库会让页面糊成一片。
+CONNECTION_ERROR_MARKERS = (
+    "max retries exceeded",
+    "connection reset",
+    "connection refused",
+    "connection aborted",
+    "failed to connect",
+    "code: 210",
+    "timed out",
+)
+ERROR_MESSAGE_LIMIT = 300
+
+
+def _job_error_message(exc, dataset_id=""):
+    """把底层异常压成一句可读的话，细节留给后端日志。
+
+    连接不上 ClickHouse 时只保留结论和主机端口；其余异常按长度截断。
+    """
+    text = str(exc or "").strip()
+    lowered = text.lower()
+    if isinstance(exc, (ConnectionError, TimeoutError)) or any(
+        marker in lowered for marker in CONNECTION_ERROR_MARKERS
+    ):
+        host, port = "localhost", (9000 if "9000" in text else 8123)
+        try:
+            from global_config.file_config import FileConfig
+
+            config = FileConfig.get("database", {}) or {}
+            host = config.get("host", host)
+            if port == 8123:
+                port = config.get("httpport", port)
+        except Exception:
+            logger.debug("读取 ClickHouse 连接配置失败", exc_info=True)
+        prefix = f"{dataset_id} " if dataset_id else ""
+        return (
+            f"{prefix}无法连接 ClickHouse（{host}:{port}），请确认服务已运行。"
+            f"原始异常：{type(exc).__name__}"
+        )
+    if len(text) > ERROR_MESSAGE_LIMIT:
+        return text[:ERROR_MESSAGE_LIMIT].rstrip() + "…"
+    return text
+
 
 def recover_archive_jobs():
     """Mark archive jobs left active by a process restart.
@@ -510,11 +553,12 @@ def _run_archive_job(job_id: str):
         )
     except Exception as exc:
         logger.exception("CSV 归档任务失败 job=%s", job_id)
+        message = _job_error_message(exc, progress.dataset_id)
         try:
             from stocks.notifications import send_alert
             send_alert(
                 "CSV 归档任务失败",
-                f"job={job_id}：{exc}",
+                f"job={job_id}：{message}",
                 level="error",
                 extra={"job_id": job_id},
             )
@@ -533,7 +577,7 @@ def _run_archive_job(job_id: str):
             progress_rate=None,
             phase_rate=None,
             eta_seconds=None,
-            error_message=str(exc),
+            error_message=message,
             ended_at=timezone.now(),
         )
     finally:
@@ -547,6 +591,22 @@ def _launch_archive_job(job_id: str):
         daemon=True,
         name=f"csv-archive-{job_id[:8]}",
     ).start()
+
+
+def _remove_job_workspace(job_id: str) -> bool:
+    """删任务记录时一并清掉工作目录。
+
+    每个任务在 backup_exports/<job_id>/ 下留着自己的导出、合并、回滚副本，
+    只删数据库行会把这些目录变成无人认领的垃圾。
+    """
+    workspace = _archive_root() / job_id
+    try:
+        if workspace.is_dir():
+            shutil.rmtree(workspace)
+            return True
+    except OSError:
+        logger.warning("清理归档工作目录失败 job=%s", job_id, exc_info=True)
+    return False
 
 
 class ArchiveDatasetListView(APIView):
@@ -614,6 +674,41 @@ class ArchiveJobDetailView(APIView):
         except DataArchiveJob.DoesNotExist:
             return JsonResponse({"success": False, "message": "任务不存在"}, status=404)
         return JsonResponse({"success": True, "job": _job_payload(job)})
+
+    def delete(self, request, job_id):
+        """删除一条已结束的任务记录，连同它的工作目录。"""
+        try:
+            job = DataArchiveJob.objects.get(job_id=job_id)
+        except DataArchiveJob.DoesNotExist:
+            return JsonResponse({"success": False, "message": "任务不存在"}, status=404)
+        if job.status in ACTIVE_STATUSES:
+            return JsonResponse(
+                {"success": False, "message": "任务正在运行，结束后才能删除"},
+                status=409,
+            )
+        removed = _remove_job_workspace(job_id)
+        job.delete()
+        return JsonResponse({"success": True, "workspace_removed": removed})
+
+
+class ArchiveJobCleanupView(APIView):
+    """清理已结束的任务记录，避免列表长期堆积。
+
+    只清 completed / failed 一类的终态；运行中的任务和待恢复任务不动——
+    后者还需要人工判断现场。
+    """
+
+    def post(self, request):
+        excluded = ACTIVE_STATUSES | {DataArchiveJob.STATUS_NEEDS_RECOVERY}
+        stale = list(
+            DataArchiveJob.objects.exclude(status__in=excluded).values_list("job_id", flat=True)
+        )
+        for job_id in stale:
+            _remove_job_workspace(job_id)
+        deleted = 0
+        if stale:
+            deleted, _ = DataArchiveJob.objects.filter(job_id__in=stale).delete()
+        return JsonResponse({"success": True, "deleted": len(stale), "rows": deleted})
 
 
 class ArchiveJobManifestView(APIView):

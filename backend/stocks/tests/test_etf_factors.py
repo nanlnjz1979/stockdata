@@ -11,6 +11,13 @@ from django.test import SimpleTestCase
 from stocks.tasks import etf_factors
 
 
+SENTINEL_EVENT = {
+    'date': date(1900, 1, 1),
+    's': 1.0,
+    'u': 0.0,
+}
+
+
 class _Saturday(datetime):
     @classmethod
     def now(cls, tz=None):
@@ -49,9 +56,86 @@ class ComputeFactorRowsTests(SimpleTestCase):
         self.assertEqual(len(rows), 1)
 
 
+class SinaFactorTests(SimpleTestCase):
+    def test_parses_json_with_trailing_signature_comment(self):
+        text = (
+            'var _510500_qfq = {"total":2,"data":['
+            '{"d":"2022-08-29","f":"1","s":"1.0000","u":"0.3890"},'
+            '{"d":"1900-01-01","f":"1","s":"1.0000","u":"0.0000"}]};'
+            '// SIGNATURE'
+        )
+
+        events = etf_factors._parse_sina_events(text)
+
+        self.assertEqual([event['date'] for event in events], [
+            date(1900, 1, 1), date(2022, 8, 29),
+        ])
+        self.assertEqual(events[-1]['s'], 1.0)
+        self.assertEqual(events[-1]['u'], 0.389)
+
+    def test_filters_registration_day_pseudo_event_but_keeps_real_event(self):
+        events = [
+            SENTINEL_EVENT,
+            {'date': date(2022, 8, 26), 's': 1.0, 'u': 0.0},
+            {'date': date(2022, 8, 29), 's': 1.0, 'u': 0.389},
+        ]
+
+        filtered = etf_factors._filter_sina_events(events)
+
+        self.assertEqual([event['date'] for event in filtered], [
+            date(1900, 1, 1), date(2022, 8, 29),
+        ])
+
+    def test_qfq_uses_sina_scale_and_offset_formula(self):
+        raw = {date(2022, 8, 29): 6.3}
+        events = [
+            SENTINEL_EVENT,
+            {'date': date(2022, 8, 29), 's': 1.0, 'u': 0.389},
+        ]
+
+        factors = etf_factors._sina_factor_series(raw, events, 'qfq')
+
+        self.assertAlmostEqual(factors[date(2022, 8, 29)], 6.3 / (6.3 - 0.389))
+
+    def test_existing_factor_is_preserved_and_tail_is_anchored(self):
+        day1 = date(2022, 8, 26)
+        day2 = date(2022, 8, 29)
+        raw = {day1: 7.22, day2: 6.3}
+        existing = {day1: (1.220625528317836, 0.2803324099722992)}
+        qfq_events = [
+            SENTINEL_EVENT,
+            {'date': day2, 's': 1.0, 'u': 0.389},
+        ]
+        hfq_events = [
+            SENTINEL_EVENT,
+            {'date': day2, 's': 0.3210812570337, 'u': 0.0},
+        ]
+
+        rows = etf_factors.build_factor_rows(raw, existing, qfq_events, hfq_events)
+
+        self.assertEqual(rows[0], (day1, *existing[day1]))
+        qfq_candidate = etf_factors._sina_factor_series(raw, qfq_events, 'qfq')
+        hfq_candidate = etf_factors._sina_factor_series(raw, hfq_events, 'hfq')
+        qfq_scale = existing[day1][0] / qfq_candidate[day1]
+        hfq_scale = existing[day1][1] / hfq_candidate[day1]
+        self.assertAlmostEqual(rows[1][1], qfq_candidate[day2] * qfq_scale)
+        self.assertAlmostEqual(rows[1][2], hfq_candidate[day2] * hfq_scale)
+
+    def test_code_without_existing_factor_gets_complete_series(self):
+        day = date(2026, 10, 23)
+        raw = {day: 1.0}
+
+        rows = etf_factors.build_factor_rows(
+            raw, {}, [SENTINEL_EVENT], [SENTINEL_EVENT],
+        )
+
+        self.assertEqual(rows, [(day, 1.0, 1.0)])
+
+
 class RefreshFactorsTests(SimpleTestCase):
     def setUp(self):
         etf_factors._state.update(running=False, done=0, total=0, rows=0, failed=0)
+        etf_factors._reset_fetch_circuit()
 
     def test_refresh_writes_csv_and_triggers_load(self):
         captured = {}
@@ -62,14 +146,16 @@ class RefreshFactorsTests(SimpleTestCase):
              patch.object(etf_factors, '_etf_codes', return_value=['510300']), \
              patch.object(etf_factors, '_raw_closes',
                           return_value={date(2026, 1, 5): 10.0}), \
-             patch.object(etf_factors, '_fetch_adjusted',
-                          side_effect=[{date(2026, 1, 5): 8.0},
-                                       {date(2026, 1, 5): 20.0}]), \
+             patch.object(etf_factors, '_existing_factors', return_value={}), \
+             patch.object(etf_factors, '_fetch_sina_events',
+                          side_effect=[[SENTINEL_EVENT], [SENTINEL_EVENT]]), \
+             patch.object(etf_factors, '_fetch_adjusted') as eastmoney, \
              patch('views.restore_backup.run_load_pipeline_sync',
                    return_value={'status': 'completed', 'job_id': 'j1'}) as load:
             result = etf_factors.refresh_factors()
             self.assertTrue(result['started'])
             self.assertEqual(result['rows'], 1)
+            eastmoney.assert_not_called()
             # 同步装载要被触发，且走快照型同目录模式
             load.assert_called_once_with('data/etf_factors', 'data/etf_factors', 'etf_fq_factor')
             # 因子落 CSV 快照，供恢复/重装（目录随 with 退出被清理，断言要放在里面）
@@ -78,7 +164,45 @@ class RefreshFactorsTests(SimpleTestCase):
                 captured['lines'] = f.read().splitlines()
 
         self.assertEqual(captured['lines'][0], 'code,date,qfq,hfq')
-        self.assertEqual(captured['lines'][1], '510300,2026-01-05,1.25,2.0')
+        self.assertEqual(captured['lines'][1], '510300,2026-01-05,1.0,1.0')
+
+    def test_empty_sina_events_are_success_and_do_not_use_eastmoney(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(etf_factors, 'get_conn', return_value=object()), \
+             patch.object(etf_factors, 'put_conn'), \
+             patch.object(etf_factors, '_etf_codes', return_value=['510300']), \
+             patch.object(etf_factors, '_raw_closes',
+                          return_value={date(2026, 1, 5): 10.0}), \
+             patch.object(etf_factors, '_existing_factors', return_value={}), \
+             patch.object(etf_factors, '_fetch_sina_events', side_effect=[[], []]), \
+             patch.object(etf_factors, '_fetch_adjusted') as eastmoney, \
+             patch('views.restore_backup.run_load_pipeline_sync',
+                   return_value={'status': 'completed', 'job_id': 'j1'}):
+            result = etf_factors.refresh_factors()
+
+        self.assertEqual(result['rows'], 1)
+        eastmoney.assert_not_called()
+
+    def test_sina_failure_falls_back_to_eastmoney(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(etf_factors, 'get_conn', return_value=object()), \
+             patch.object(etf_factors, 'put_conn'), \
+             patch.object(etf_factors, '_etf_codes', return_value=['510300']), \
+             patch.object(etf_factors, '_raw_closes',
+                          return_value={date(2026, 1, 5): 10.0}), \
+             patch.object(etf_factors, '_fetch_sina_events',
+                          side_effect=[None, [SENTINEL_EVENT]]), \
+             patch.object(etf_factors, '_fetch_adjusted',
+                          side_effect=[{date(2026, 1, 5): 8.0},
+                                       {date(2026, 1, 5): 20.0}]) as eastmoney, \
+             patch('views.restore_backup.run_load_pipeline_sync',
+                   return_value={'status': 'completed', 'job_id': 'j1'}):
+            result = etf_factors.refresh_factors()
+
+        self.assertEqual(result['rows'], 1)
+        self.assertEqual(eastmoney.call_count, 2)
 
     def test_refresh_without_etf_data_raises(self):
         with patch.object(etf_factors, 'get_conn', return_value=object()), \
@@ -97,9 +221,9 @@ class RefreshFactorsTests(SimpleTestCase):
              patch.object(etf_factors, '_etf_codes', return_value=['510300']), \
              patch.object(etf_factors, '_raw_closes',
                           return_value={date(2026, 1, 5): 10.0}), \
-             patch.object(etf_factors, '_fetch_adjusted',
-                          side_effect=[{date(2026, 1, 5): 8.0},
-                                       {date(2026, 1, 5): 20.0}]), \
+             patch.object(etf_factors, '_existing_factors', return_value={}), \
+             patch.object(etf_factors, '_fetch_sina_events',
+                          side_effect=[[SENTINEL_EVENT], [SENTINEL_EVENT]]), \
              patch('views.restore_backup.run_load_pipeline_sync',
                    return_value={'status': 'failed', 'error': '连接被拒绝'}):
             result = etf_factors.refresh_factors()

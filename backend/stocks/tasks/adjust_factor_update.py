@@ -135,7 +135,7 @@ class AdjustFactorTask(BaseTask):
         return success
 
     @classmethod
-    def finalize(cls, stats=None):
+    def finalize(cls, stats=None, task_ids=None):
         """队列跑空后把整个 CSV 目录装载进 ClickHouse。
 
         装载按目录批量做，放进单个任务里会重复执行 N 次；由队列在最后一个工作
@@ -144,5 +144,8 @@ class AdjustFactorTask(BaseTask):
         from views.restore_backup import trigger_load_after_download
 
         result = {}
-        trigger_load_after_download(result, 'data/adjust_factors', 'data/adjust_factors', 'fq_factor')
+        trigger_load_after_download(
+            result, 'data/adjust_factors', 'data/adjust_factors', 'fq_factor',
+            source_task_ids=task_ids,
+        )
         return result.get('load_message')

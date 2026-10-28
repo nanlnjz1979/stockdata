@@ -356,16 +356,56 @@ async function fetchDryRun(url, body = {}) {
 }
 
 // 主题切换（暗色/亮色）
+// 首屏的 data-theme 由 index.html 头部内联脚本决定（有手动选择用 localStorage，否则跟随系统），
+// 这里只接管按钮：点击=手动固定并记住；Shift+点击=清除记忆、恢复跟随系统；
+// 系统主题变化时，用户没手动选过才跟随，选过就保留手动结果。
 (function initThemeToggle(){
   const btn = qs('#themeToggle');
-  if (!btn) return;
-  let dark = false;
-  const apply = () => {
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    btn.innerHTML = dark ? '<i class="ri-sun-line"></i> 亮色' : '<i class="ri-moon-line"></i> 夜间';
+  const root = document.documentElement;
+  const KEY = 'sd-theme';
+  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  // localStorage 可能被隐私模式禁用，读不到就按「未手动选择」处理
+  const saved = () => {
+    try {
+      const v = localStorage.getItem(KEY);
+      return v === 'light' || v === 'dark' ? v : null;
+    } catch (e) { return null; }
   };
-  btn.addEventListener('click', () => { dark = !dark; apply(); });
-  apply();
+  const isDark = () => root.getAttribute('data-theme') === 'dark';
+
+  const apply = (dark) => {
+    const next = dark ? 'dark' : 'light';
+    // 值没变就不写属性：analysis-dashboard / backup-sync 用 MutationObserver 监听
+    // data-theme 重绘图表，无意义的写入会让它们白重绘一次
+    if (root.getAttribute('data-theme') !== next) root.setAttribute('data-theme', next);
+    if (!btn) return;
+    btn.innerHTML = dark ? '<i class="ri-sun-line"></i> 亮色' : '<i class="ri-moon-line"></i> 夜间';
+    btn.title = saved()
+      ? `当前固定为${dark ? '夜间' : '亮色'}主题，点击切换（Shift+点击恢复跟随系统）`
+      : `跟随系统（当前${dark ? '夜间' : '亮色'}），点击固定为${dark ? '亮色' : '夜间'}`;
+  };
+
+  apply(isDark());  // 按钮文案与首屏主题对齐（脚本在 DOMContentLoaded 后加载，此时按钮已存在）
+
+  if (btn) {
+    btn.addEventListener('click', (e) => {
+      if (e.shiftKey) {
+        try { localStorage.removeItem(KEY); } catch (err) { /* 存储不可用时只影响记忆，不影响本次切换 */ }
+        apply(media ? media.matches : false);
+        return;
+      }
+      const dark = !isDark();
+      try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (err) { /* 同上 */ }
+      apply(dark);
+    });
+  }
+
+  if (media) {
+    const onChange = (e) => { if (!saved()) apply(e.matches); };
+    if (media.addEventListener) media.addEventListener('change', onChange);
+    else if (media.addListener) media.addListener(onChange);  // 老 Safari 只有 addListener
+  }
 })();
 
 // 内存清理按钮已移除：cleanupAll 会清掉所有轮询与图表实例且不恢复，

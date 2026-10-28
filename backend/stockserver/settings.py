@@ -58,6 +58,18 @@ def _env_flag(name, default=False):
     return value.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def _env_positive_int(name, default):
+    """读取正整数环境变量；缺失、非法或非正数时使用安全默认值。"""
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        parsed = int(value.strip())
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
 # 开发时设 STOCKDATA_DEBUG=1 以保留 traceback 与静态文件服务
 DEBUG = _env_flag('STOCKDATA_DEBUG', default=False)
 
@@ -163,6 +175,18 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # qcluster 进程）。开关默认开启；测试环境可设 STOCKDATA_DISABLE_SCHEDULER=1
 # 避免后台线程干扰。
 DISABLE_SCHEDULER = os.getenv('STOCKDATA_DISABLE_SCHEDULER', '') in ('1', 'true', 'yes')
+
+# 进程内内存上限。股票 DataFrame 缓存同时按 LRU 条目数和估算字节数淘汰；
+# 装载任务另有待执行队列上限，避免短时间批量请求堆积后台线程与任务对象。
+STOCKDATA_STOCK_CACHE_MAX_ENTRIES = _env_positive_int(
+    'STOCKDATA_STOCK_CACHE_MAX_ENTRIES', 512,
+)
+STOCKDATA_STOCK_CACHE_MAX_BYTES = _env_positive_int(
+    'STOCKDATA_STOCK_CACHE_MAX_BYTES', 256 * 1024 * 1024,
+)
+STOCKDATA_MAX_PENDING_LOAD_JOBS = _env_positive_int(
+    'STOCKDATA_MAX_PENDING_LOAD_JOBS', 32,
+)
 
 LOGGING = {
     'version': 1,

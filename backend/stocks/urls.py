@@ -6,7 +6,7 @@
 """
 
 from django.urls import path
-from views.views import DataStatusView, UpdateStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView
+from views.views import DataStatusView, UpdateStatusView, IncrementalStatusView, UpdateFullView, IncrementalTaskGenerateView, IndexFullGenerateView, IndexIncrementalGenerateView, QueueUpdatePauseView, QueueUpdateResumeView, QueueUpdateStopView
 from stocks.tasks.QueueUpdateTask import QueueUpdateStartView
 from views.task_list_view import TaskListView, TaskItemView
 from views.sw_industry_api import SWIndustryDataAPI, SWIndustryClassificationAPI, SWThirdLevelIndustryCodesAPI, SWIndustryStocksSyncAPI
@@ -39,6 +39,16 @@ from views.analysis_views import (
 )
 from .data.basic import StocksSHView, StocksSZView, StocksBJView
 from views.heatmap import HeatmapDataView
+from views.delisted_api import (
+    DelistedCandidatesView,
+    DelistedConfirmView,
+    DelistedDeleteView,
+    DelistedEventsView,
+    DelistedIgnoreView,
+    DelistedListView,
+    DelistedRevokeView,
+    DelistedSummaryView,
+)
 from views.config_views import ScheduleConfigView
 from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline, PendingLoadView
 from views.adjust_factor_views import AdjustFactorGenerateView
@@ -59,6 +69,7 @@ from views.backup_api import (
 )
 from views.data_archive_api import (
     ArchiveDatasetListView,
+    ArchiveJobCleanupView,
     ArchiveJobDetailView,
     ArchiveJobListCreateView,
     ArchiveJobManifestView,
@@ -70,6 +81,7 @@ urlpatterns = [
     # 实时行情API已移除
     path('stocks/status', DataStatusView.as_view()),
     path('stocks/update/status', UpdateStatusView.as_view()),
+    path('stocks/update/incremental/status', IncrementalStatusView.as_view()),
     # UpdateRunView已移除
     path('stocks/update/full', UpdateFullView.as_view()),
     path('stocks/update/incremental/generate', IncrementalTaskGenerateView.as_view()),
@@ -119,6 +131,16 @@ urlpatterns = [
     path('stocks/data/basic/sz', StocksSZView.as_view()),# 深证基础数据
     path('stocks/data/basic/bj', StocksBJView.as_view()),# 北京基础数据
     path('stocks/data/heatmap', HeatmapDataView.as_view()),# 热力图数据
+    # 退市登记：静态路径必须放在 <str:code> 之前
+    path('stocks/delisted/summary', DelistedSummaryView.as_view(), name='delisted-summary'),
+    path('stocks/delisted/candidates/<str:code>/ignore', DelistedIgnoreView.as_view(), name='delisted-candidate-ignore'),
+    path('stocks/delisted/candidates', DelistedCandidatesView.as_view(), name='delisted-candidates'),
+    path('stocks/delisted/<str:code>/confirm', DelistedConfirmView.as_view(), name='delisted-confirm'),
+    path('stocks/delisted/<str:code>/revoke', DelistedRevokeView.as_view(), name='delisted-revoke'),
+    path('stocks/delisted/<str:code>/events', DelistedEventsView.as_view(), name='delisted-events'),
+    # 列表路径必须排在 <str:code> 之前，否则 /stocks/delisted 会被当成 code 命中详情视图
+    path('stocks/delisted', DelistedListView.as_view(), name='delisted-list'),
+    path('stocks/delisted/<str:code>', DelistedDeleteView.as_view(), name='delisted-detail'),
     path('stocks/data/freshness', DataFreshnessView.as_view()),# 各表最新日期（数据更新页卡片）
     # ETF 数据（独立表，不混入个股口径）
     path('stocks/etf/list', EtfListView.as_view()),
@@ -177,7 +199,8 @@ urlpatterns = [
     # 行情 CSV 备份与归档：与 SQLite/DDL zip 备份分开
     path('data-archives/datasets', ArchiveDatasetListView.as_view()),
     path('data-archives/jobs', ArchiveJobListCreateView.as_view()),
-    path('data-archives/jobs/<str:job_id>', ArchiveJobDetailView.as_view()),
+    path('data-archives/jobs/cleanup', ArchiveJobCleanupView.as_view()),# 清理已结束的任务记录
+    path('data-archives/jobs/<str:job_id>', ArchiveJobDetailView.as_view()),# GET 详情 / DELETE 删除
     path('data-archives/jobs/<str:job_id>/manifest', ArchiveJobManifestView.as_view()),
     path('data-archives/jobs/<str:job_id>/retry', ArchiveJobRetryView.as_view()),
 ]

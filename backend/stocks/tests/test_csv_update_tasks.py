@@ -139,7 +139,7 @@ class AdjustFactorTaskTests(SimpleTestCase):
 
     def test_finalize_loads_adjust_factor_table(self):
         # 真实实现是把 load_message 写回传入的 dict，返回什么并不重要
-        def fake_load(data, main_path, append_path, table_name):
+        def fake_load(data, main_path, append_path, table_name, *args, **kwargs):
             data["load_message"] = f"已自动启动装载（{table_name}）"
             return data
 
@@ -205,7 +205,7 @@ class FinancialDataTaskTests(SimpleTestCase):
             self.assertFalse(FinancialDataTask(_FakeOrm()).run(params_str='{"code":"000001"}'))
 
     def test_finalize_loads_stock_fin(self):
-        def fake_load(data, main_path, append_path, table_name):
+        def fake_load(data, main_path, append_path, table_name, *args, **kwargs):
             data["load_message"] = "ok"
             return data
 
@@ -288,7 +288,7 @@ class IndexComponentsTaskTests(SimpleTestCase):
         self.assertFalse(IndexComponentsTask(_FakeOrm()).run(params_str="{}"))
 
     def test_finalize_loads_stock_index(self):
-        def fake_load(data, main_path, append_path, table_name):
+        def fake_load(data, main_path, append_path, table_name, *args, **kwargs):
             data["load_message"] = "ok"
             return data
 

@@ -512,9 +512,10 @@ li { margin: .25em 0; }
   最新日期算区间，任务由 <code>POST /api/stocks/update/incremental/generate</code> 生成；配置型计划
   <code>STOCK_Update</code> 每日 16:30（默认值，可在「参数配置」页改）触发同一条路径。</li>
 </ul>
-<p>落库方式（受 <code>config.json</code> 的 <code>to_csv</code> 控制，当前部署为 <code>true</code>）：先写
-<code>backend/data/daily_append/&lt;code&gt;.csv</code>，再合并进 <code>data/daily/&lt;code&gt;.csv</code>，打包成 <code>all.csv</code> 后经
-HTTP（8123）批量导入 ClickHouse，导入成功后删除临时文件。<code>to_csv=false</code> 时改为直接写库。</p>
+<p>落库方式只有一条：数据一律先落 CSV。全量下载写 <code>backend/data/daily/&lt;code&gt;.csv</code>，增量下载写
+<code>backend/data/daily_append/&lt;code&gt;.csv</code>；队列跑空后由任务类的 <code>finalize()</code> 触发装载链路——把待装载目录合并进
+<code>data/daily</code>，打包成 <code>all.csv</code> 后经 HTTP（8123）批量导入 ClickHouse，导入成功后删除临时文件。
+装载按 delta 比对入库，与库内已有的行相同的不会重复写入。</p>
 <blockquote>
 <p>「先 CSV 后批量导入」是刻意的性能设计：4800+ 只股票 × 20 年，逐行 INSERT 远比批量导入慢，
 不要改成直插。</p>

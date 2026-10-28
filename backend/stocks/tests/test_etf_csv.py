@@ -161,7 +161,7 @@ class EtfFinalizeTests(SimpleTestCase):
     def test_finalize_triggers_load(self):
         calls = {}
 
-        def fake_load(response_data, main_path, append_path, table_name):
+        def fake_load(response_data, main_path, append_path, table_name, **kwargs):
             calls['args'] = (main_path, append_path, table_name)
             response_data['load_message'] = '已自动启动装载（etf_daily）'
             return response_data

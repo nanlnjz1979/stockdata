@@ -94,6 +94,9 @@ python manage.py prune_integrity_runs --days 90
 | `STOCKDATA_BIND` / `STOCKDATA_PORT` | `127.0.0.1` / `8000` | 监听地址与端口 |
 | `STOCKDATA_DISABLE_SCHEDULER` | 关 | 设为 `1` 不启动调度线程 |
 | `STOCKDATA_ALERT_WEBHOOK` | 空 | 告警 webhook，留空只记日志 |
+| `STOCKDATA_STOCK_CACHE_MAX_ENTRIES` | `512` | 股票 DataFrame 缓存最多保留的条目数 |
+| `STOCKDATA_STOCK_CACHE_MAX_BYTES` | `268435456`（256 MiB） | DataFrame 缓存估算字节上限，超出后按 LRU 淘汰 |
+| `STOCKDATA_MAX_PENDING_LOAD_JOBS` | `32` | 等待执行的装载任务上限，满队列返回 HTTP 429 |
 
 > 接口目前没有鉴权（`AllowAny`），不要暴露到不可信网络。
 

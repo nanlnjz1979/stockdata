@@ -26,6 +26,8 @@ class StockDataTestCase(SimpleTestCase):
         StockData.set_data_dir(None)
         StockData._stock_dfs.clear()
         StockData._stock_mtimes.clear()
+        StockData._stock_sizes.clear()
+        StockData._stock_cache_bytes = 0
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def write_csv(self, code, rows, columns=COLUMNS):
@@ -92,6 +94,69 @@ class CodeNormalizationTests(StockDataTestCase):
 
 
 class CachingTests(StockDataTestCase):
+    def test_entry_limit_evicts_least_recently_used(self):
+        old_entries = getattr(StockData, '_cache_max_entries', None)
+        old_bytes = getattr(StockData, '_cache_max_bytes', None)
+        StockData._cache_max_entries = 2
+        StockData._cache_max_bytes = 1024 * 1024 * 1024
+        self.addCleanup(setattr, StockData, '_cache_max_entries', old_entries)
+        self.addCleanup(setattr, StockData, '_cache_max_bytes', old_bytes)
+
+        for code in ('600000', '600001', '600002'):
+            self.write_csv(code, self.sample(code=code))
+
+        StockData.GetData('600000', '2026-01-02', '2026-01-06', '不复权')
+        StockData.GetData('600001', '2026-01-02', '2026-01-06', '不复权')
+        # 再次读取 600000，使它成为最近使用项；下一次写入应淘汰 600001。
+        StockData.GetData('600000', '2026-01-02', '2026-01-06', '不复权')
+        StockData.GetData('600002', '2026-01-02', '2026-01-06', '不复权')
+
+        self.assertEqual(len(StockData._stock_dfs), 2)
+        self.assertIn('600000', StockData._stock_dfs)
+        self.assertNotIn('600001', StockData._stock_dfs)
+        self.assertIn('600002', StockData._stock_dfs)
+
+    def test_byte_limit_evicts_old_entries(self):
+        old_entries = getattr(StockData, '_cache_max_entries', None)
+        old_bytes = getattr(StockData, '_cache_max_bytes', None)
+        old_size = getattr(StockData, '_stock_cache_bytes', None)
+        self.addCleanup(setattr, StockData, '_cache_max_entries', old_entries)
+        self.addCleanup(setattr, StockData, '_cache_max_bytes', old_bytes)
+        self.addCleanup(setattr, StockData, '_stock_cache_bytes', old_size)
+
+        StockData._cache_max_entries = 10
+        StockData._cache_max_bytes = 1024 * 1024 * 1024
+        self.write_csv('600000', self.sample('600000'))
+        StockData.GetData('600000', '2026-01-02', '2026-01-06', '不复权')
+        first_size = int(
+            StockData._stock_dfs['600000'].memory_usage(index=True, deep=True).sum()
+        )
+        self.assertGreater(first_size, 0)
+        StockData._cache_max_bytes = first_size + max(1, first_size // 2)
+
+        self.write_csv('600001', self.sample('600001'))
+        StockData.GetData('600001', '2026-01-02', '2026-01-06', '不复权')
+
+        self.assertNotIn('600000', StockData._stock_dfs)
+        self.assertIn('600001', StockData._stock_dfs)
+        self.assertLessEqual(StockData._stock_cache_bytes, StockData._cache_max_bytes)
+
+    def test_frame_over_budget_is_returned_but_not_cached(self):
+        old_entries = getattr(StockData, '_cache_max_entries', None)
+        old_bytes = getattr(StockData, '_cache_max_bytes', None)
+        self.addCleanup(setattr, StockData, '_cache_max_entries', old_entries)
+        self.addCleanup(setattr, StockData, '_cache_max_bytes', old_bytes)
+
+        StockData._cache_max_entries = 10
+        StockData._cache_max_bytes = 1
+        self.write_csv('600000', self.sample())
+
+        df = StockData.GetData('600000', '2026-01-02', '2026-01-06', '不复权')
+
+        self.assertEqual(len(df), 3)
+        self.assertNotIn('600000', StockData._stock_dfs)
+        self.assertEqual(StockData._stock_cache_bytes, 0)
+
     def test_second_read_uses_cache(self):
         self.write_csv("600000", self.sample())
         StockData.GetData("600000", "2026-01-02", "2026-01-06", "不复权")

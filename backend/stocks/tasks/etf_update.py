@@ -841,11 +841,14 @@ class EtfUpdateTask(BaseTask):
         return True
 
     @classmethod
-    def finalize(cls, stats: Optional[Dict] = None) -> Optional[str]:
+    def finalize(cls, stats: Optional[Dict] = None, task_ids=None) -> Optional[str]:
         """队列跑空后把 data/etf_daily_append 装载进 ClickHouse。"""
         from views.restore_backup import trigger_load_after_download
 
         ensure_etf_csv_dirs()
         result: Dict = {}
-        trigger_load_after_download(result, ETF_DAILY_DIR, ETF_DAILY_APPEND_DIR, DAILY_TABLE)
+        trigger_load_after_download(
+            result, ETF_DAILY_DIR, ETF_DAILY_APPEND_DIR, DAILY_TABLE,
+            source_task_ids=task_ids,
+        )
         return result.get('load_message') or f'已触发装载（{DAILY_TABLE}）'

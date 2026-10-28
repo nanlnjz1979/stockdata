@@ -8636,7 +8636,7 @@
         },
         {
             "code": "600017",
-            "name": "日照港",
+            "name": "XD日照港",
             "company_name": "日照港股份有限公司",
             "market": "SH",
             "listing_date": "2006-10-17"
@@ -10421,7 +10421,7 @@
         },
         {
             "code": "600360",
-            "name": "华微电子",
+            "name": "XD华微电",
             "company_name": "吉林华微电子股份有限公司",
             "market": "SH",
             "listing_date": "2001-03-16"
@@ -10953,7 +10953,7 @@
         },
         {
             "code": "600479",
-            "name": "千金药业",
+            "name": "XD千金药",
             "company_name": "株洲千金药业股份有限公司",
             "market": "SH",
             "listing_date": "2004-03-12"
@@ -14005,7 +14005,7 @@
         },
         {
             "code": "601088",
-            "name": "XD中国神",
+            "name": "中国神华",
             "company_name": "中国神华能源股份有限公司",
             "market": "SH",
             "listing_date": "2007-10-09"
@@ -14362,7 +14362,7 @@
         },
         {
             "code": "601229",
-            "name": "上海银行",
+            "name": "XD上海银",
             "company_name": "上海银行股份有限公司",
             "market": "SH",
             "listing_date": "2016-11-16"
@@ -15048,7 +15048,7 @@
         },
         {
             "code": "601866",
-            "name": "XD中远海",
+            "name": "中远海发",
             "company_name": "中远海运发展股份有限公司",
             "market": "SH",
             "listing_date": "2007-12-12"
@@ -15307,7 +15307,7 @@
         },
         {
             "code": "601990",
-            "name": "XD南京证",
+            "name": "南京证券",
             "company_name": "南京证券股份有限公司",
             "market": "SH",
             "listing_date": "2018-06-13"

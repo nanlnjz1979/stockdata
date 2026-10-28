@@ -722,137 +722,149 @@
 
 // 热力图分析模块
 (function initHeatmap() {
-  // API_BASE 使用 core.js 定义的全局常量，此处不再局部遮蔽
-  const PAGE_SIZE = 50; // 固定每页行数，与容器尺寸解耦
-  // 热力图全量数据由本模块的变量持有，不放 MemoryManager 的通用缓存：
-  // 后者在切标签页(hidden)与每 30 分钟会被 clearAllCaches 清空，导致切回来读到空。
+  const PAGE_SIZE = 50;
   let heatmapData = null;
+  let backendCounts = null;
+  let backendCoverage = null;
 
-  // 状态枚举 -> 展示样式（判定本身由后端完成，这里只做呈现映射）
   const STATUS_META = {
-    fresh:   { cls: 'health-status-fresh',  color: '#2f9e44' },
-    good:    { cls: 'health-status-good',   color: '#2f9e7d' },
-    recent:  { cls: 'health-status-recent', color: '#b78300' },
-    stale:   { cls: 'health-status-stale',  color: '#c96b20' },
-    lagged:  { cls: 'health-status-lagged', color: '#cf4f36' },
-    unknown: { cls: 'health-status-stale',  color: '#7a8d9c' }
+    fresh:               { cls: 'health-status-fresh',             color: '#2f9e44' },
+    good:                { cls: 'health-status-good',              color: '#2f9e7d' },
+    recent:              { cls: 'health-status-recent',            color: '#b78300' },
+    stale:               { cls: 'health-status-stale',             color: '#c96b20' },
+    lagged:              { cls: 'health-status-lagged',            color: '#cf4f36' },
+    gap:                 { cls: 'health-status-gap',               color: '#d9485f' },
+    suspended:           { cls: 'health-status-suspended',         color: '#2d6cdf' },
+    suspended_observed:  { cls: 'health-status-suspended-observed',color: '#b26a00' },
+    suspension_unknown:  { cls: 'health-status-suspension-unknown',color: '#9a6700' },
+    delisted:            { cls: 'health-status-delisted',          color: '#667085' },
+    unknown:             { cls: 'health-status-unknown',           color: '#7a8d9c' }
   };
 
   let currentHeatmapPage = 1;
   let heatmapTotalPages = 1;
-  let meta = null; // 后端返回的判定元信息（基准日等）
+  let meta = null;
 
   function getStatusMeta(status) {
     return STATUS_META[status] || STATUS_META.unknown;
   }
 
-  function getMarketLabel(item) {
-    if (item.market) {
-      return { SH: '沪市', SZ: '深市', BJ: '北交所' }[item.market] || item.market;
-    }
-    const code = String(item.code || '');
-    if (code.startsWith('6')) return '沪市';
-    if (code.startsWith('0') || code.startsWith('3')) return '深市';
-    if (code.startsWith('4') || code.startsWith('8')) return '北交所';
-    return '其他';
+  function inferMarket(item) {
+    const raw = String(item?.market || '').trim().toLowerCase();
+    if (['sh', 'sz', 'bj'].includes(raw)) return raw;
+    const code = String(item?.code || '');
+    if (code.startsWith('6')) return 'sh';
+    if (code.startsWith('0') || code.startsWith('3')) return 'sz';
+    if (code.startsWith('4') || code.startsWith('8') || code.startsWith('9')) return 'bj';
+    return '';
   }
 
-  // 获取健康看板数据
+  function getMarketLabel(item) {
+    return { sh: '沪市', sz: '深市', bj: '北交所' }[inferMarket(item)] || '其他';
+  }
+
   async function fetchHeatmapData() {
     const period = document.getElementById('heatmapPeriod')?.value || '10';
-    try {
-      const url = `${API_BASE}/api/stocks/data/heatmap?period=${period}&limit=50000`;
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      const backendData = await response.json();
-      const rawData = backendData.data || [];
-
-      meta = {
-        referenceDate: backendData.reference_date || null,
-        referenceIsToday: !!backendData.reference_is_today,
-        dataUpdateTime: backendData.data_update_time || '16:30',
-        laggedThreshold: backendData.lagged_threshold ?? null,
-        calendarAvailable: backendData.calendar_available !== false,
-        generatedAt: backendData.generated_at || null
-      };
-
-      heatmapData = { raw: rawData, period: parseInt(period, 10), meta };
-      return rawData;
-    } catch (error) {
-      console.error('获取健康看板数据失败:', error);
-      toast('获取健康看板数据失败，请稍后重试');
-      meta = null;
-      heatmapData = { raw: [], period: parseInt(period, 10), meta: null };
-      return [];
+    const response = await fetch(`${API_BASE}/api/stocks/data/heatmap?period=${encodeURIComponent(period)}&limit=50000`);
+    const backendData = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(backendData.error || `HTTP ${response.status}`);
     }
+
+    const rawData = Array.isArray(backendData.data) ? backendData.data : [];
+    meta = {
+      referenceDate: backendData.reference_date || null,
+      referenceIsToday: !!backendData.reference_is_today,
+      dataUpdateTime: backendData.data_update_time || '16:30',
+      laggedThreshold: backendData.lagged_threshold ?? null,
+      calendarAvailable: backendData.calendar_available !== false,
+      generatedAt: backendData.generated_at || null
+    };
+    backendCounts = backendData.counts && typeof backendData.counts === 'object'
+      ? backendData.counts
+      : null;
+    backendCoverage = backendData.coverage && typeof backendData.coverage === 'object'
+      ? backendData.coverage
+      : null;
+    heatmapData = { raw: rawData, period: parseInt(period, 10), meta };
+    return rawData;
   }
 
   function calculateStatistics(items) {
     const stats = {
       total: items.length,
-      fresh: 0, good: 0, recent: 0, stale: 0, lagged: 0, unknown: 0
+      fresh: 0, good: 0, recent: 0, stale: 0, lagged: 0, gap: 0,
+      suspended: 0, suspended_observed: 0, suspension_unknown: 0,
+      delisted: 0, unknown: 0
     };
     items.forEach(item => {
       const status = item.status || 'unknown';
-      if (stats[status] === undefined) stats.unknown++;
-      else stats[status]++;
+      if (stats[status] === undefined) stats.unknown += 1;
+      else stats[status] += 1;
     });
-    stats.timely = stats.fresh + stats.good;
-    stats.attention = stats.stale + stats.lagged;
-    stats.timelyRate = stats.total ? Math.round((stats.timely / stats.total) * 100) : 0;
-    stats.attentionRate = stats.total ? Math.round((stats.attention / stats.total) * 100) : 0;
+    const covered = stats.total;
+    const evaluable = stats.fresh + stats.good + stats.recent + stats.stale + stats.lagged + stats.gap;
+    stats.covered = covered;
+    stats.evaluable_tradable = evaluable;
+    stats.delisted_in_pool = stats.delisted;
+    stats.archived_delisted = 0;
+    stats.attention = stats.gap + stats.stale + stats.lagged;
+    stats.timely_rate = evaluable ? Number((stats.fresh * 100 / evaluable).toFixed(1)) : 0;
     return stats;
+  }
+
+  function statisticsFor(items) {
+    const calculated = calculateStatistics(items);
+    if (!backendCounts) return calculated;
+    return {
+      ...calculated,
+      ...backendCounts,
+      total: Number(backendCounts.covered ?? calculated.total),
+      timely_rate: Number(backendCounts.timely_rate ?? calculated.timely_rate),
+      attention: calculated.attention
+    };
+  }
+
+  function formatCount(value) {
+    return Number(value || 0).toLocaleString('zh-CN');
   }
 
   function renderSummaryCards(stats) {
     const summaryContainer = document.getElementById('heatmapSummaryCards');
     if (!summaryContainer) return;
-
-    const totalCount = stats.total || 0;
-    const startStock = totalCount ? (currentHeatmapPage - 1) * PAGE_SIZE + 1 : 0;
-    const endStock = totalCount ? Math.min(currentHeatmapPage * PAGE_SIZE, totalCount) : 0;
     const baseDate = meta?.referenceDate || '—';
-
-    summaryContainer.innerHTML = `
+    const suspended = Number(stats.suspended || 0) + Number(stats.suspended_observed || 0);
+    const archived = Number(stats.archived_delisted || 0);
+    const delistedDetail = archived
+      ? `池内 ${formatCount(stats.delisted_in_pool)} 只，另 ${formatCount(archived)} 只留档`
+      : '已移出及时率分子分母';
+    const cards = [
+      ['覆盖股票', formatCount(stats.covered), `判定基准交易日 ${baseDate}`],
+      ['可评估可交易', formatCount(stats.evaluable_tradable), '及时率只使用这一分母'],
+      ['停牌', formatCount(suspended), `停牌中 ${formatCount(stats.suspended)} · 观察中 ${formatCount(stats.suspended_observed)}`],
+      ['停牌待判定', formatCount(stats.suspension_unknown), '覆盖不足，不推断为停牌'],
+      ['退市', formatCount(stats.delisted_in_pool), delistedDetail],
+      ['及时率', `${Number(stats.timely_rate || 0).toFixed(1)}%`, `最新交易日 ${formatCount(stats.fresh)} 只`]
+    ];
+    summaryContainer.innerHTML = cards.map(([label, value, detail]) => `
       <div class="heatmap-kpi">
-        <span class="heatmap-kpi-label">覆盖股票</span>
-        <span class="heatmap-kpi-value">${totalCount}</span>
-        <span class="heatmap-kpi-subtext">判定基准交易日 ${baseDate}</span>
+        <span class="heatmap-kpi-label">${escapeHtml(label)}</span>
+        <span class="heatmap-kpi-value">${escapeHtml(value)}</span>
+        <span class="heatmap-kpi-subtext">${escapeHtml(detail)}</span>
       </div>
-      <div class="heatmap-kpi">
-        <span class="heatmap-kpi-label">及时更新</span>
-        <span class="heatmap-kpi-value">${stats.timelyRate}%</span>
-        <span class="heatmap-kpi-subtext">最新 ${stats.fresh} 只，滞后1日 ${stats.good} 只</span>
-      </div>
-      <div class="heatmap-kpi">
-        <span class="heatmap-kpi-label">待关注</span>
-        <span class="heatmap-kpi-value">${stats.attention}</span>
-        <span class="heatmap-kpi-subtext">占比 ${stats.attentionRate}%，列表已优先展示</span>
-      </div>
-      <div class="heatmap-kpi">
-        <span class="heatmap-kpi-label">当前页</span>
-        <span class="heatmap-kpi-value">${startStock} - ${endStock}</span>
-        <span class="heatmap-kpi-subtext">第 ${currentHeatmapPage} / ${heatmapTotalPages} 页</span>
-      </div>
-    `;
+    `).join('');
   }
 
   function renderMarketStats(items) {
     const marketContainer = document.getElementById('heatmapMarketStats');
     if (!marketContainer) return;
-
     const marketStats = {};
     items.forEach((item) => {
       const market = getMarketLabel(item);
       if (!marketStats[market]) marketStats[market] = { total: 0, attention: 0 };
       marketStats[market].total += 1;
-      if (item.status === 'stale' || item.status === 'lagged' || item.status === 'unknown') {
-        marketStats[market].attention += 1;
-      }
+      if (['gap', 'lagged', 'stale'].includes(item.status)) marketStats[market].attention += 1;
     });
-
     const rows = Object.entries(marketStats)
       .sort((a, b) => b[1].attention - a[1].attention || b[1].total - a[1].total);
 
@@ -861,11 +873,11 @@
       return `
         <div class="heatmap-stat-row">
           <div class="heatmap-stat-head">
-            <span>${market}</span>
-            <span class="heatmap-stat-value">${stat.attention}/${stat.total} (${rate}%)</span>
+            <span>${escapeHtml(market)}</span>
+            <span class="heatmap-stat-value">${formatCount(stat.attention)}/${formatCount(stat.total)} (${rate}%)</span>
           </div>
           <div class="heatmap-progress">
-            <div class="heatmap-progress-fill" style="width:${rate}%; background:#1890ff;"></div>
+            <div class="heatmap-progress-fill" style="width:${rate}%; background:var(--primary);"></div>
           </div>
         </div>
       `;
@@ -883,16 +895,23 @@
       { label: '滞后 2 个交易日', value: stats.recent, color: '#ffd166' },
       { label: '需要更新', value: stats.stale, color: '#f4a261' },
       { label: '严重滞后', value: stats.lagged, color: '#e76f51' },
+      { label: '真缺口', value: stats.gap, color: '#d9485f' },
+      { label: '停牌中', value: stats.suspended, color: '#2d6cdf' },
+      { label: '停牌观察中', value: stats.suspended_observed, color: '#d08a12' },
+      { label: '停牌待判定', value: stats.suspension_unknown, color: '#9a6700' },
+      { label: '已退市', value: stats.delisted, color: '#667085' },
       { label: '数据缺失', value: stats.unknown, color: '#7a8d9c' }
     ];
+    const denominator = Number(stats.covered || 0);
 
     statsContainer.innerHTML = rows.map(row => {
-      const rate = stats.total ? Math.round((row.value / stats.total) * 100) : 0;
+      const value = Number(row.value || 0);
+      const rate = denominator ? Math.round((value / denominator) * 100) : 0;
       return `
         <div class="heatmap-stat-row">
           <div class="heatmap-stat-head">
-            <span>${row.label}</span>
-            <span class="heatmap-stat-value">${row.value} (${rate}%)</span>
+            <span>${escapeHtml(row.label)}</span>
+            <span class="heatmap-stat-value">${formatCount(value)} (${rate}%)</span>
           </div>
           <div class="heatmap-progress">
             <div class="heatmap-progress-fill" style="width:${rate}%; background:${row.color};"></div>
@@ -904,21 +923,19 @@
     if (narrativeContainer) {
       const baseDate = meta?.referenceDate || '—';
       let healthText = '整体更新状态偏弱，需要尽快排查更新链路。';
-      if (stats.timelyRate >= 85) {
-        healthText = '整体更新状态很稳，大部分股票都保持在最新或次新的状态。';
-      } else if (stats.timelyRate >= 65) {
-        healthText = '整体更新状态不错，但已经出现一些需要持续关注的积压。';
-      } else if (stats.timelyRate >= 45) {
-        healthText = '更新覆盖一般，建议优先检查滞后股票较集中的分页与市场。';
+      if (stats.timely_rate >= 85) {
+        healthText = '整体更新状态稳定，可交易股票大多保持最新。';
+      } else if (stats.timely_rate >= 65) {
+        healthText = '整体更新状态尚可，但已有一定积压需要持续处理。';
+      } else if (stats.timely_rate >= 45) {
+        healthText = '更新覆盖一般，建议优先处理真缺口与严重滞后。';
       }
-
-      const laggedText = stats.lagged > 0
-        ? `其中有 ${stats.lagged} 只股票已严重滞后，建议优先处理。`
-        : '当前没有出现严重滞后的股票，风险相对可控。';
-
-      narrativeContainer.textContent = `以 ${baseDate} 为判定基准。${healthText}${laggedText}`;
+      const riskCount = Number(stats.gap || 0) + Number(stats.lagged || 0) + Number(stats.stale || 0);
+      const riskText = riskCount
+        ? `当前有 ${formatCount(riskCount)} 只可交易股票需要更新，其中真缺口 ${formatCount(stats.gap)} 只。`
+        : '当前没有可交易股票需要更新，风险相对可控。';
+      narrativeContainer.textContent = `以 ${baseDate} 为判定基准。${healthText}${riskText}`;
     }
-
     renderSummaryCards(stats);
   }
 
@@ -930,68 +947,98 @@
       return;
     }
     const parts = [];
-    if (meta.calendarAvailable === false) {
-      parts.push('⚠ 交易日历不可用，已降级为周历判定');
-    }
+    if (meta.calendarAvailable === false) parts.push('⚠ 交易日历不可用，已降级为周历判定');
     parts.push(`判定基准交易日 ${meta.referenceDate || '—'}`);
     parts.push(meta.referenceIsToday
       ? `（含当日，已过 ${meta.dataUpdateTime}）`
-      : `（数据本应更新至该交易日）`);
+      : '（数据本应更新至该交易日）');
+    const markets = backendCoverage?.markets && typeof backendCoverage.markets === 'object'
+      ? Object.values(backendCoverage.markets).filter(Boolean).length
+      : 0;
+    if (markets) parts.push(`无成交覆盖 ${markets} 个市场`);
     noteEl.textContent = parts.join(' · ');
   }
 
-  function renderHeatmapEmptyState(message = '当前没有可展示的数据') {
+  function currentFilter() {
+    return document.getElementById('heatmapStatusFilter')?.value || '';
+  }
+
+  function filteredItems(items) {
+    const filter = currentFilter();
+    return filter ? items.filter(item => item.status === filter) : items;
+  }
+
+  function statusDetail(item) {
+    const status = item.status || 'unknown';
+    if (status === 'delisted') return '已确认退市，不参与及时率';
+    if (status === 'suspended') {
+      return `自 ${item.observed_from || '—'} 起连续无成交 ${formatCount(item.suspended_days)} 日`;
+    }
+    if (status === 'suspended_observed') {
+      return `无成交 ${formatCount(item.suspended_days)} 日 · 覆盖未知 ${formatCount(item.unknown_days)} 日`;
+    }
+    if (status === 'suspension_unknown') {
+      return `完整覆盖不足，未知 ${formatCount(item.unknown_days)} 日`;
+    }
+    if (status === 'gap') return `确认缺口 ${formatCount(item.gap_days)} 个交易日`;
+    if (item.trading_days_diff === null || item.trading_days_diff === undefined) return '缺少可用行情日期';
+    return `距基准 ${formatCount(item.trading_days_diff)} 个交易日`;
+  }
+
+  function renderHeatmapEmptyState(message = '当前没有可展示的数据', stats = null) {
     const container = document.getElementById('heatmapContainer');
     if (!container) return;
-    renderStatistics(calculateStatistics([]));
-    renderMarketStats([]);
+    const resolved = stats || statisticsFor([]);
+    renderStatistics(resolved);
+    renderMarketStats(heatmapData?.raw || []);
     updateReferenceNote();
     container.innerHTML = `
       <div class="health-empty">
         <div class="health-empty-title">暂无数据</div>
-        <div class="health-empty-desc">${message}</div>
+        <div class="health-empty-desc">${escapeHtml(message)}</div>
       </div>
     `;
+    heatmapTotalPages = 1;
+    updatePaginationInfo(0);
   }
 
-  // 渲染当前页的更新健康列表（纯渲染，判定来自后端）
   function renderHeatmapPage() {
     const container = document.getElementById('heatmapContainer');
     if (!container) return;
-
-    const cacheData = heatmapData;
-    const allItems = cacheData?.raw || [];
-
+    const allItems = heatmapData?.raw || [];
+    const stats = statisticsFor(allItems);
     if (!allItems.length) {
-      renderHeatmapEmptyState('请尝试切换周期，或确认数据库中已有股票日线数据。');
+      renderHeatmapEmptyState('请尝试切换周期，或确认数据库中已有股票日线数据。', stats);
       return;
     }
 
-    heatmapTotalPages = Math.max(1, Math.ceil(allItems.length / PAGE_SIZE));
+    const visibleItems = filteredItems(allItems);
+    heatmapTotalPages = Math.max(1, Math.ceil(visibleItems.length / PAGE_SIZE));
     if (currentHeatmapPage > heatmapTotalPages) currentHeatmapPage = heatmapTotalPages;
-
     const startIndex = (currentHeatmapPage - 1) * PAGE_SIZE;
-    const pageItems = allItems.slice(startIndex, startIndex + PAGE_SIZE);
+    const pageItems = visibleItems.slice(startIndex, startIndex + PAGE_SIZE);
 
-    renderStatistics(calculateStatistics(allItems));
+    renderStatistics(stats);
     renderMarketStats(allItems);
     updateReferenceNote();
 
+    if (!pageItems.length) {
+      const label = document.getElementById('heatmapStatusFilter')?.selectedOptions?.[0]?.textContent || '当前筛选';
+      renderHeatmapEmptyState(`${label}没有匹配记录。`, stats);
+      return;
+    }
+
     const rows = pageItems.map((item, index) => {
       const statusMeta = getStatusMeta(item.status);
-      const rank = startIndex + index + 1;
-      const diffText = item.trading_days_diff === null || item.trading_days_diff === undefined
-        ? '—'
-        : `${item.trading_days_diff} 个交易日`;
       return `
         <tr>
-          <td>${rank}</td>
-          <td>${item.code || '-'}</td>
-          <td>${item.name || '-'}</td>
-          <td>${getMarketLabel(item)}</td>
-          <td>${item.last_update || '未知'}</td>
-          <td>${diffText}</td>
-          <td><span class="health-status-pill ${statusMeta.cls}">${item.status_label || item.status || '-'}</span></td>
+          <td>${startIndex + index + 1}</td>
+          <td class="health-code">${escapeHtml(item.code || '-')}</td>
+          <td>${escapeHtml(item.name || item.code || '-')}</td>
+          <td>${escapeHtml(getMarketLabel(item))}</td>
+          <td>${escapeHtml(item.last_update || '未知')}</td>
+          <td class="health-reason">${escapeHtml(statusDetail(item))}</td>
+          <td><span class="health-status-pill ${statusMeta.cls}">${escapeHtml(item.status_label || item.status || '-')}</span></td>
         </tr>
       `;
     }).join('');
@@ -1001,79 +1048,72 @@
         <table class="health-table">
           <thead>
             <tr>
-              <th>优先级</th>
-              <th>代码</th>
-              <th>名称</th>
-              <th>市场</th>
-              <th>最后数据日</th>
-              <th>交易日差</th>
-              <th>状态</th>
+              <th>优先级</th><th>代码</th><th>名称</th><th>市场</th>
+              <th>最后数据日</th><th>状态依据</th><th>状态</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
     `;
-
-    updatePaginationInfo();
+    updatePaginationInfo(visibleItems.length);
   }
 
-  function updatePaginationInfo() {
-    const cacheData = heatmapData;
+  function updatePaginationInfo(totalCount = 0) {
     const pageInfo = document.getElementById('heatmapPageInfo');
     const prevBtn = document.getElementById('heatmapPrevPage');
     const nextBtn = document.getElementById('heatmapNextPage');
-
-    const totalCount = cacheData?.raw?.length || 0;
     if (pageInfo) {
       const startStock = totalCount ? (currentHeatmapPage - 1) * PAGE_SIZE + 1 : 0;
       const endStock = totalCount ? Math.min(currentHeatmapPage * PAGE_SIZE, totalCount) : 0;
       pageInfo.textContent = totalCount
-        ? `第 ${currentHeatmapPage} / ${heatmapTotalPages} 页 · ${startStock}-${endStock} / ${totalCount} 只股票`
+        ? `第 ${currentHeatmapPage} / ${heatmapTotalPages} 页 · ${startStock}-${endStock} / ${totalCount} 只`
         : '当前没有可展示的数据';
     }
-
     if (prevBtn) prevBtn.disabled = currentHeatmapPage <= 1;
     if (nextBtn) nextBtn.disabled = currentHeatmapPage >= heatmapTotalPages;
   }
 
   function heatmapPrevPage() {
     if (currentHeatmapPage > 1) {
-      currentHeatmapPage--;
+      currentHeatmapPage -= 1;
       renderHeatmapPage();
     }
   }
 
   function heatmapNextPage() {
     if (currentHeatmapPage < heatmapTotalPages) {
-      currentHeatmapPage++;
+      currentHeatmapPage += 1;
       renderHeatmapPage();
     }
   }
 
-  // 刷新健康看板
-  async function refreshHeatmap() {
+  async function refreshHeatmap(options = {}) {
+    if (options instanceof Event) options = {};
+    const preservePage = !!options.preservePage;
+    const silent = !!options.silent;
     showLoading();
     try {
       await fetchHeatmapData();
-      currentHeatmapPage = 1;
+      if (!preservePage) currentHeatmapPage = 1;
       renderHeatmapPage();
+      window.DelistedRegistry?.refreshBadge?.();
     } catch (error) {
       console.error('刷新健康看板失败:', error);
+      if (!silent) toast('获取健康看板数据失败，请稍后重试', 'error');
+      if (!heatmapData) renderHeatmapEmptyState('健康数据加载失败，请稍后重试。');
     } finally {
       hideLoading();
     }
   }
 
-  // 加载动画
   function getLoadingSpinner() {
     let spinner = document.getElementById('loadingSpinner');
     if (!spinner) {
       spinner = document.createElement('div');
       spinner.id = 'loadingSpinner';
       spinner.className = 'heatmap-spinner';
-      const container = document.getElementById('heatmapContainer');
-      if (container) container.appendChild(spinner);
+      document.getElementById('heatmapContainer')?.appendChild(spinner);
     }
     return spinner;
   }
@@ -1088,23 +1128,16 @@
     if (spinner) spinner.style.display = 'none';
   }
 
-  // 导出当前列表为 CSV
   function exportHeatmapCsv() {
-    const cacheData = heatmapData;
-    const items = cacheData?.raw || [];
+    const items = filteredItems(heatmapData?.raw || []);
     if (!items.length) {
       toast('当前没有可导出的数据');
       return;
     }
-    const header = ['优先级', '代码', '名称', '市场', '最后数据日', '交易日差', '状态'];
+    const header = ['优先级', '代码', '名称', '市场', '最后数据日', '状态依据', '状态'];
     const rows = items.map((item, index) => [
-      index + 1,
-      item.code || '',
-      item.name || '',
-      getMarketLabel(item),
-      item.last_update || '',
-      item.trading_days_diff ?? '',
-      item.status_label || item.status || ''
+      index + 1, item.code || '', item.name || '', getMarketLabel(item),
+      item.last_update || '', statusDetail(item), item.status_label || item.status || ''
     ]);
     const csv = [header, ...rows]
       .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
@@ -1119,56 +1152,41 @@
   }
 
   function bindEvents() {
-    const refreshBtn = document.getElementById('heatmapRefresh');
-    if (refreshBtn) refreshBtn.addEventListener('click', refreshHeatmap);
-
-    const periodSelect = document.getElementById('heatmapPeriod');
-    if (periodSelect) periodSelect.addEventListener('change', refreshHeatmap);
-
-    const prevBtn = document.getElementById('heatmapPrevPage');
-    const nextBtn = document.getElementById('heatmapNextPage');
-    if (prevBtn) prevBtn.addEventListener('click', heatmapPrevPage);
-    if (nextBtn) nextBtn.addEventListener('click', heatmapNextPage);
-
-    // 顶栏“导出”按钮的全局处理器在 status-update.js，这里只暴露导出函数供其调用
+    document.getElementById('heatmapRefresh')?.addEventListener('click', () => refreshHeatmap());
+    document.getElementById('heatmapPeriod')?.addEventListener('change', () => refreshHeatmap());
+    document.getElementById('heatmapStatusFilter')?.addEventListener('change', () => {
+      currentHeatmapPage = 1;
+      renderHeatmapPage();
+    });
+    document.getElementById('heatmapPrevPage')?.addEventListener('click', heatmapPrevPage);
+    document.getElementById('heatmapNextPage')?.addEventListener('click', heatmapNextPage);
   }
 
-  // 供顶栏“导出”按钮在分析页时调用
   window.exportHeatmap = exportHeatmapCsv;
-  // 供「数据健康」子页：点刷新时加载（refreshHealthBoard）、未加载时显示占位（showHealthIdle）
-  window.refreshHealthBoard = refreshHeatmap;
+  window.refreshHealthBoard = (options = {}) => refreshHeatmap(options);
 
   function showHealthIdle() {
-    const cacheData = heatmapData;
-    if (cacheData && (cacheData.raw || []).length) return; // 已有数据则保留
+    if ((heatmapData?.raw || []).length) return;
     const container = document.getElementById('heatmapContainer');
     if (container) {
       container.innerHTML = '<div class="stock-analysis-placeholder"><i class="ri-refresh-line"></i><span>点击右上角 ↻ 加载更新健康数据</span></div>';
     }
     const noteEl = document.getElementById('heatmapUpdatedAt');
     if (noteEl) noteEl.textContent = '尚未加载';
-    renderStatistics(calculateStatistics([]));
+    const emptyStats = statisticsFor([]);
+    renderStatistics(emptyStats);
     renderMarketStats([]);
-    updatePaginationInfo();
+    updatePaginationInfo(0);
     const narrative = document.getElementById('heatmapNarrative');
     if (narrative) narrative.textContent = '点击右上角刷新按钮加载更新健康数据。';
   }
   window.showHealthIdle = showHealthIdle;
 
   function initialize() {
-    const finishInit = () => {
-      bindEvents();
-      // 不再自动加载：进入「数据健康」子页时由 analysis-dashboard.js 调 window.showHealthIdle
-      // 显示占位，点右上角刷新按钮才真正抓数据。
-    };
-
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', finishInit);
-    } else {
-      finishInit();
-    }
+    const finishInit = () => bindEvents();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finishInit);
+    else finishInit();
   }
-
   initialize();
 })();
 

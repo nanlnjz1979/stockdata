@@ -43,6 +43,8 @@ BUILTIN_SCHEDULES = (
     ("STOCK_INFO_SYNC", "stocks.tasks.stock_info_sync:stock_info_sync_job", "06:30:00"),
     ("DATASET_AUTO_PUBLISH", "stocks.dataset_auto_publish:auto_publish_job", "07:00:00"),
     ("INTEGRITY_SCAN", "stocks.tasks.IntegrityScanTask:integrity_scan_job", "17:00:00"),
+    # 无成交名单：收盘后采集当日全市场事实，作为停牌与真缺口的判定依据
+    ("SYNC_STOCK_NO_TRADE", "stocks.tasks.stock_no_trade:sync_stock_no_trade_job", "15:10:00"),
     ("SW_INDEX_SYNC", "stocks.tasks.sw_akshare_update:sw_akshare_job", "18:00:00"),
     # ETF 复权因子：依赖 etf_daily 的收盘价，排在 ETF 日线更新之后；同样周六为主
     ("ETF_FACTOR_SYNC", "stocks.tasks.etf_factors:etf_factor_sync_job", "19:30:00"),

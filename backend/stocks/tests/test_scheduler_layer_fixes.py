@@ -1,7 +1,7 @@
 """任务/调度层中危修复的回归测试。
 
 覆盖四类问题：
-1. 全量下载写库改用有界线程池（并发受限且仍等待全部完成）
+1. 全量/增量下载只落 CSV，由 finalize 统一批量装载进 ClickHouse
 2. 队列 worker 认领任务后崩溃/落状态失败时不再永久「处理中」
 3. generate() 去重临界区被进程内锁串行化（TOCTOU）
 4. 交易日历投影区日期在 is_trading_day 中按「不可判定」处理
@@ -9,7 +9,6 @@
 
 import json
 import threading
-import time
 from collections import deque
 from datetime import date
 from unittest.mock import MagicMock, patch
@@ -29,26 +28,15 @@ from stocks.trading_calendar import (
 )
 
 
-class DownloadDailyBoundedPoolTests(SimpleTestCase):
-    """写库不再「每股一线程」，改为有界线程池：并发受上限约束且等待全部完成。"""
+class DownloadDailyCsvSaveTests(SimpleTestCase):
+    """全量下载只落 CSV：逐只抓取写 data/daily，由 finalize 统一批量装载。"""
 
-    def test_db_save_is_bounded_and_waits_for_all(self):
-        concurrency = {"current": 0, "max": 0}
-        lock = threading.Lock()
-        processed = []
+    def test_run_writes_every_code_to_csv(self):
+        saved = []
 
-        def fake_insert(code, df, conn=None, result_dict=None):
-            with lock:
-                concurrency["current"] += 1
-                concurrency["max"] = max(concurrency["max"], concurrency["current"])
-            time.sleep(0.02)
-            with lock:
-                concurrency["current"] -= 1
-            with result_dict["lock"]:
-                result_dict["total_saved"] += 1
-                result_dict["success_codes"].append(code)
-            processed.append(code)
-            return 1
+        def fake_save(code, df, file_name=None):
+            saved.append((code, file_name))
+            return len(df)
 
         codes = [f"{i:06d}" for i in range(40)]
         frame = pd.DataFrame([{
@@ -60,17 +48,25 @@ class DownloadDailyBoundedPoolTests(SimpleTestCase):
         task.task_type = "Download_Full_Daily"
         task.params_str = json.dumps({"codes": codes})
 
-        with patch.object(download_daily, "_insert_daily_thread", side_effect=fake_insert), \
+        with patch.object(download_daily, "save_to_csv", side_effect=fake_save), \
              patch.object(download_daily.fetcher, "fetch_stock_daily", return_value=frame), \
-             patch.object(download_daily.FileConfig, "get", return_value=False):
-            ok = task.run(conn=object())
+             patch.object(download_daily, "_stock_daily_dir", side_effect=lambda d: d):
+            ok = task.run()
 
         self.assertTrue(ok)
-        # 退出线程池时已等待全部写入完成
-        self.assertEqual(sorted(processed), sorted(codes))
-        # 并发度不超过配置上限
-        self.assertLessEqual(concurrency["max"], download_daily.DB_INSERT_MAX_WORKERS)
-        self.assertGreaterEqual(concurrency["max"], 1)
+        self.assertEqual(sorted(code for code, _ in saved), sorted(codes))
+        # 落盘目录是完整目录 data/daily（增量写 data/daily_append）
+        self.assertTrue(all(dir_name == "data/daily" for _, dir_name in saved))
+
+    def test_finalize_triggers_stock_daily_load(self):
+        with patch("views.restore_backup.trigger_load_after_download") as trigger:
+            message = DownloadDailyTask.finalize(task_ids=["t1", "t2"])
+
+        self.assertTrue(message)
+        args = trigger.call_args[0]
+        self.assertEqual(args[1], "data/daily")
+        self.assertEqual(args[2], "data/daily_append")
+        self.assertEqual(args[3], "stock_daily")
 
 
 class _FakeOrm:
@@ -132,7 +128,8 @@ class QueueWorkerRecoveryTests(SimpleTestCase):
              patch.object(qut, "get_conn", return_value=object()), \
              patch.object(qut, "put_conn"), \
              patch("stocks.tasks.QtasksOrm.get_instance", return_value=orm), \
-             patch.object(DownloadDailyTask, "run", return_value=True):
+             patch.object(DownloadDailyTask, "run", return_value=True), \
+             patch.object(DownloadDailyTask, "finalize", return_value=None):
             qut._worker_thread()
 
         self.assertIn(("t1", "成功"), orm.calls)   # 首次写入尝试（抛错）
@@ -236,33 +233,33 @@ class ConfigJobAutoStartsQueueTests(SimpleTestCase):
         start.assert_not_called()
 
 
-class ThreadConnectionTests(SimpleTestCase):
-    """写库线程必须各自借还连接：ClickHouse Client 不是线程安全的。"""
+class IncrementalCsvSaveTests(SimpleTestCase):
+    """增量下载只落待装载 CSV，不再直写 ClickHouse。"""
 
-    def test_thread_borrows_and_returns_connection(self):
-        fake_conn = MagicMock()
-        result = {
-            "lock": threading.Lock(), "total_saved": 0,
-            "success_codes": [], "failed_codes": [], "zero_saved_codes": [],
-        }
-        with patch.object(download_daily, "get_conn", return_value=fake_conn) as get, \
-             patch.object(download_daily, "put_conn") as put, \
-             patch.object(download_daily, "_insert_daily", return_value=1) as insert:
-            saved = download_daily._insert_daily_thread(
-                "000001", object(), None, result
-            )
+    def test_incremental_run_saves_to_append_dir(self):
+        saved = []
 
-        self.assertEqual(saved, 1)
-        get.assert_called_once_with()
-        self.assertIs(insert.call_args[0][2], fake_conn)
-        put.assert_called_once_with(fake_conn)
-        self.assertEqual(result["success_codes"], ["000001"])
+        def fake_save(code, df, file_name=None):
+            saved.append((code, file_name))
+            return len(df)
 
-    def test_explicit_connection_is_not_returned(self):
-        fake_conn = MagicMock()
-        with patch.object(download_daily, "get_conn") as get, \
-             patch.object(download_daily, "put_conn") as put, \
-             patch.object(download_daily, "_insert_daily", return_value=0):
-            download_daily._insert_daily_thread("000001", object(), fake_conn, None)
-        get.assert_not_called()
-        put.assert_not_called()
+        frame = pd.DataFrame([{
+            "日期": "2026-09-28", "开盘": 1, "收盘": 1, "最高": 1, "最低": 1, "成交量": 1,
+        }])
+
+        task = incremental_update.IncrementalUpdateTask()
+        task.task_id = "t1"
+        params_str = json.dumps({
+            "code": "000001", "start_date": "20260928", "end_date": "20260930",
+        })
+
+        with patch.object(incremental_update, "save_to_csv", side_effect=fake_save), \
+             patch.object(incremental_update, "AkshareFetcher") as fetcher_cls, \
+             patch.object(incremental_update, "_reject_amplified_daily",
+                          side_effect=lambda f, c, s, e, df, conn: df):
+            fetcher_cls.return_value.fetch_stock_daily.return_value = frame
+            ok = task.run(params_str=params_str)
+
+        self.assertTrue(ok)
+        self.assertEqual([code for code, _ in saved], ["000001"])
+        self.assertIn("daily_append", saved[0][1])

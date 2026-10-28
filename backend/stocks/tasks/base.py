@@ -1,7 +1,7 @@
 import json
 import uuid
 import logging
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from abc import ABC, abstractmethod
 
 logger = logging.getLogger(__name__)
@@ -110,6 +110,16 @@ class BaseTask(ABC):
             logger.exception("生成任务失败: %s", e)
             raise
 
+    # 最近一次执行失败的原因。run() 返回 False 时由具体任务写入，
+    # 队列消费端会把它落到任务表的 error_message，界面上才看得到「为什么失败」。
+    last_error: str = ''
+
+    def record_error(self, message: str) -> None:
+        """记录本次执行的失败原因。"""
+        text = str(message or '').strip()
+        if text:
+            self.last_error = text[:2000]
+
     def execute(self) -> bool:
         """
         执行任务：
@@ -152,7 +162,8 @@ class BaseTask(ABC):
         raise NotImplementedError
 
     @classmethod
-    def finalize(cls, stats: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    def finalize(cls, stats: Optional[Dict[str, Any]] = None,
+                 task_ids: Optional[List[str]] = None) -> Optional[str]:
         """队列把本类型的任务跑空后调用一次，返回可读的结果说明（默认不做事）。
 
         有些链路是「逐只任务抓取 → 整目录批量装载」：装载针对整个目录，放进单个

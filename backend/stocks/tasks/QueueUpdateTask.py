@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 import threading
 import time
 import logging
+import inspect
 import os
 import random
 import uuid
@@ -95,6 +96,13 @@ _queue_ctrl = {
         'ended_at': None,
         'stopping': False,
         'message': '空闲',
+        # 熔断信息：连续失败到阈值时写入，界面据此说明「为什么停了」。
+        # 这些键必须在初始 state 里就存在，否则取状态时读不到。
+        'circuit_break_message': '',
+        'circuit_break_task_type': '',
+        'circuit_break_limit': 0,
+        'circuit_break_at': '',
+        'last_failure_error': '',
     },
     'active_threads': 0,
     # 队列启动的单调时钟，用于计算消费速度与已耗时
@@ -103,10 +111,36 @@ _queue_ctrl = {
     'completion_times': deque(maxlen=5000),
     # 本次运行里至少成功过一个的任务类型；队列跑空后据此执行收尾（如 CSV 装载）
     'completed_types': set(),
+    # 每个成功任务类型对应的任务 ID；装载完成后按这批 ID 回填闭环状态
+    'completed_task_ids': {},
     # 各任务类型的连续失败计数（成功即清零）；达到 CONSECUTIVE_FAILURE_LIMIT 触发熔断
     'consecutive_failures': {},
     'thread_lock': threading.Lock()  # 用于线程安全操作
 }
+
+
+def _last_failure_error_locked() -> str:
+    """取最近一条失败任务的错误信息。
+
+    熔断时界面上要能说清「到底错在哪」——只说「疑似数据源故障」没有用，
+    让人看到具体报错才知道是接口挂了、限流了还是代码有问题。
+    """
+    try:
+        from stocks.models import Task
+
+        task = (
+            Task.objects.filter(status="失败")
+            .exclude(error_message="")
+            .order_by("-ended_at")
+            .values("error_message")
+            .first()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[队列熔断] 读取最近失败原因失败: %s", exc)
+        return ""
+    if not task:
+        return ""
+    return str(task.get("error_message") or "")[:300]
 
 
 def _record_task_outcome(task_type: str, ok: bool) -> bool:
@@ -267,14 +301,26 @@ def _run_finalizers():
 
     with _queue_ctrl['thread_lock']:
         task_types = sorted(_queue_ctrl.get('completed_types') or [])
+        completed_ids = _queue_ctrl.get('completed_task_ids') or {}
+        task_ids_by_type = {
+            task_type: sorted(set(completed_ids.get(task_type) or []))
+            for task_type in task_types
+        }
         _queue_ctrl['completed_types'] = set()
+        _queue_ctrl['completed_task_ids'] = {}
 
     for task_type in task_types:
         task_cls = TASK_CLASSES.get(task_type)
         if task_cls is None or getattr(task_cls, 'finalize', None) is None:
             continue
         try:
-            message = task_cls.finalize()
+            finalize = task_cls.finalize
+            params = inspect.signature(finalize).parameters
+            if 'task_ids' in params:
+                message = finalize(task_ids=task_ids_by_type.get(task_type) or [])
+            else:
+                # 兼容测试替身与外部任务类尚未升级的 finalize(stats=None)
+                message = finalize()
         except Exception:
             logger.exception("[队列收尾] type=%s 执行失败", task_type)
             continue
@@ -478,6 +524,12 @@ def _worker_thread():
                 # 更新任务状态
                 try:
                     orm.update_task_status(task.task_id, "成功" if ok else "失败")
+                    # 失败时把原因落到任务表：只写日志的话，界面上只剩一句
+                    # 「队列已停止」，没人知道是接口挂了还是代码错了。
+                    if not ok:
+                        error_text = str(getattr(task, 'last_error', '') or '').strip()
+                        if error_text:
+                            orm.update_task_error(task.task_id, error_text)
                     status_finalized = True
                     elapsed = (time.perf_counter() - current_task_started_at) if current_task_started_at else 0
                     task_ended_wall = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -508,6 +560,9 @@ def _worker_thread():
                         # 记下成功过的类型，队列跑空后据此执行收尾（CSV 装载）。
                         # setdefault：测试会整体替换 _queue_ctrl，别假设键一定在。
                         _queue_ctrl.setdefault('completed_types', set()).add(taskType)
+                        _queue_ctrl.setdefault('completed_task_ids', {}).setdefault(
+                            taskType, set()
+                        ).add(task.task_id)
                     else:
                         _queue_ctrl['state']['failed_count'] += 1
                     _refresh_failure_rate_locked()
@@ -560,6 +615,16 @@ def _worker_thread():
                             f'疑似数据源故障；剩余任务保留待处理，检查数据源后可重新启动'
                         )
                         _queue_ctrl['state']['message'] = _queue_ctrl['state']['circuit_break_message']
+                        # 界面上要能说清「哪类任务、什么阈值、错在哪一条」，
+                        # 不能只有一句「已停止」。
+                        _queue_ctrl['state']['circuit_break_task_type'] = taskType
+                        _queue_ctrl['state']['circuit_break_limit'] = CONSECUTIVE_FAILURE_LIMIT
+                        _queue_ctrl['state']['circuit_break_at'] = timezone.now().isoformat()
+                        _queue_ctrl['state']['last_failure_error'] = _last_failure_error_locked()
+                        logger.error(
+                            "[队列熔断] 最近失败原因: %s",
+                            _queue_ctrl['state']['last_failure_error'] or '(任务表里没有错误信息)',
+                        )
                     break
 
                 # 短暂休眠，避免CPU占用过高
@@ -706,6 +771,7 @@ def _start_queue_update_thread():
             
         _queue_ctrl['stop_event'].clear()
         _queue_ctrl['completed_types'] = set()
+        _queue_ctrl['completed_task_ids'] = {}
         # 上次运行的熔断计数与文案不带到这次运行：重新启动意味着人工已确认环境恢复
         _queue_ctrl['consecutive_failures'] = {}
         _queue_ctrl['state'].update({

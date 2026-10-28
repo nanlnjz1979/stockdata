@@ -53,12 +53,23 @@ class Task(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)  # 认领时间
     ended_at = models.DateTimeField(null=True, blank=True)    # 终态时间
 
+    # 下载完成并不等于数据已经进入 ClickHouse。以下字段把「任务成功」继续
+    # 关联到 CSV 与装载任务，供「今日增量闭环」追踪完整链路。历史任务这些
+    # 字段为空，仍可按原方式查询，不改变既有队列状态机。
+    load_job_id = models.CharField(max_length=64, blank=True, db_index=True)
+    load_status = models.CharField(max_length=16, blank=True, db_index=True)
+    loaded_rows = models.BigIntegerField(default=0)
+    loaded_at = models.DateTimeField(null=True, blank=True)
+    csv_path = models.TextField(blank=True)
+    error_message = models.TextField(blank=True)
+
     class Meta:
         db_table = 'tasks'
         indexes = [
             # 认领用的排序键：status 在最左，等于给「按状态筛选」也建了索引
             models.Index(fields=['status', 'priority', 'created_at']),
             models.Index(fields=['-created_at']),      # 列表默认按创建时间倒序
+            models.Index(fields=['load_status', '-ended_at']),
         ]
 
     def __str__(self):
@@ -104,6 +115,56 @@ class TaskRun(models.Model):
 
     def __str__(self):
         return f"{self.name or self.func} [{self.status}]"
+
+
+class LoadJob(models.Model):
+    """CSV → ClickHouse 装载任务的可持久化状态。
+
+    ``restore_backup._merge_jobs`` 仍是执行期间的实时快照；本模型负责把同一
+    任务的排队、装载、完成/失败状态落盘，解决进程重启后历史丢失的问题，也让
+    下载任务可以通过 ``source_task_ids`` 精确关联到本次装载。
+
+    ``DataArchiveJob`` 是独立的手工 CSV 归档链路，不能与这里的日常增量装载
+    混用；两者在页面上也分别展示。
+    """
+
+    STATUS_QUEUED = 'queued'
+    STATUS_RUNNING = 'running'
+    STATUS_COMPLETED = 'completed'
+    STATUS_FAILED = 'failed'
+
+    job_id = models.CharField(max_length=64, unique=True)
+    dataset_id = models.CharField(max_length=64, db_index=True)
+    table_name = models.CharField(max_length=64, db_index=True)
+    label = models.CharField(max_length=128, blank=True)
+    status = models.CharField(max_length=16, default=STATUS_QUEUED, db_index=True)
+    stage = models.CharField(max_length=32, blank=True)
+    mode = models.CharField(max_length=32, blank=True)
+    trigger = models.CharField(max_length=16, blank=True)
+    main_path = models.TextField(blank=True)
+    append_path = models.TextField(blank=True)
+    total_files = models.IntegerField(default=0)
+    completed_files = models.IntegerField(default=0)
+    loaded_rows = models.BigIntegerField(default=0)
+    table_latest_date = models.CharField(max_length=32, blank=True)
+    source_task_ids = models.TextField(default='[]')
+    import_message = models.TextField(blank=True)
+    error_message = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    started_at = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'load_jobs'
+        indexes = [
+            models.Index(fields=['-created_at']),
+            models.Index(fields=['dataset_id', '-ended_at']),
+            models.Index(fields=['status', '-updated_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.dataset_id} {self.job_id} [{self.status}]"
 
 
 class ScheduledJob(models.Model):
@@ -307,3 +368,229 @@ class DataArchiveJob(models.Model):
 
     def __str__(self):
         return f"{self.job_id} [{self.status}]"
+
+
+class DelistedStock(models.Model):
+    """退市登记当前快照；历史迁移由 ``DelistedStockEvent`` 保存。"""
+
+    STATUS_PENDING = 'pending'
+    STATUS_CONFIRMED = 'confirmed'
+    STATUS_REVOKED = 'revoked'
+    STATUS_CHOICES = (
+        (STATUS_PENDING, '待核验'),
+        (STATUS_CONFIRMED, '已确认'),
+        (STATUS_REVOKED, '已撤销'),
+    )
+
+    MARKET_CHOICES = (
+        ('sh', '沪市'),
+        ('sz', '深市'),
+        ('bj', '北交所'),
+    )
+
+    REASON_PAR_VALUE = 'par_value'
+    REASON_MERGER = 'merger'
+    REASON_VOLUNTARY = 'voluntary'
+    REASON_OTHER = 'other'
+    REASON_CHOICES = (
+        (REASON_PAR_VALUE, '面值退市'),
+        (REASON_MERGER, '吸收合并'),
+        (REASON_VOLUNTARY, '主动退市'),
+        (REASON_OTHER, '其他'),
+    )
+
+    SOURCE_MANUAL = 'manual'
+    SOURCE_CANDIDATE = 'candidate'
+    SOURCE_CHOICES = (
+        (SOURCE_MANUAL, '人工登记'),
+        (SOURCE_CANDIDATE, '候选确认'),
+    )
+
+    code = models.CharField(max_length=16, unique=True)
+    name = models.CharField(max_length=64)
+    market = models.CharField(max_length=16, choices=MARKET_CHOICES)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    last_trade_date = models.DateField(null=True, blank=True)
+    delist_date = models.DateField(null=True, blank=True)
+    reason = models.CharField(max_length=16, choices=REASON_CHOICES, blank=True)
+    note = models.TextField(blank=True)
+    source = models.CharField(max_length=16, choices=SOURCE_CHOICES, default=SOURCE_MANUAL)
+    evidence_url = models.URLField(max_length=500, blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+    updated_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'delisted_stock'
+        indexes = [
+            models.Index(fields=['status', '-updated_at']),
+            models.Index(fields=['market', 'status']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(status__in=['pending', 'confirmed', 'revoked']),
+                name='delisted_stock_valid_status',
+            ),
+            models.CheckConstraint(
+                check=models.Q(market__in=['sh', 'sz', 'bj']),
+                name='delisted_stock_valid_market',
+            ),
+            models.CheckConstraint(
+                check=models.Q(reason__in=['', 'par_value', 'merger', 'voluntary', 'other']),
+                name='delisted_stock_valid_reason',
+            ),
+            models.CheckConstraint(
+                check=models.Q(source__in=['manual', 'candidate']),
+                name='delisted_stock_valid_source',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.code} {self.name} [{self.status}]'
+
+
+class DelistedStockEvent(models.Model):
+    """退市登记不可变审计事件；不设外键，主记录删除后仍保留。"""
+
+    ACTION_CREATED = 'created'
+    ACTION_UPDATED = 'updated'
+    ACTION_CONFIRMED = 'confirmed'
+    ACTION_REVOKED = 'revoked'
+    ACTION_DELETED = 'deleted'
+    ACTION_CHOICES = (
+        (ACTION_CREATED, '新建'),
+        (ACTION_UPDATED, '修改'),
+        (ACTION_CONFIRMED, '确认'),
+        (ACTION_REVOKED, '撤销'),
+        (ACTION_DELETED, '删除'),
+    )
+
+    code = models.CharField(max_length=16, db_index=True)
+    action = models.CharField(max_length=24, choices=ACTION_CHOICES)
+    from_status = models.CharField(max_length=16, blank=True)
+    to_status = models.CharField(max_length=16, blank=True)
+    operator = models.CharField(max_length=64)
+    note = models.TextField(blank=True)
+    evidence_url = models.URLField(max_length=500, blank=True)
+    changed_fields = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'delisted_stock_event'
+        indexes = [
+            models.Index(fields=['code', '-created_at']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(action__in=['created', 'updated', 'confirmed', 'revoked', 'deleted']),
+                name='delisted_event_valid_action',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.code} {self.action} @{self.created_at}'
+
+
+class StockNoTradeDaily(models.Model):
+    """交易日、市场维度的无成交事实（全市场补集）。"""
+
+    trade_date = models.DateField()
+    market = models.CharField(max_length=16)
+    code = models.CharField(max_length=16)
+    volume = models.BigIntegerField(default=0)
+    quote_time = models.CharField(max_length=32, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'stock_no_trade_daily'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trade_date', 'market', 'code'],
+                name='uniq_no_trade_date_market_code',
+            ),
+            models.CheckConstraint(
+                check=models.Q(market__in=['sh', 'sz', 'bj']),
+                name='no_trade_valid_market',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['code', 'trade_date']),
+            models.Index(fields=['trade_date', 'market']),
+        ]
+
+    def __str__(self):
+        return f'{self.trade_date} {self.market}{self.code}'
+
+
+class StockNoTradeSyncRun(models.Model):
+    """一次按市场执行的无成交采集覆盖记录。"""
+
+    STATUS_SUCCESS = 'success'
+    STATUS_PARTIAL = 'partial'
+    STATUS_FAILED = 'failed'
+    STATUS_SKIPPED = 'skipped'
+    STATUS_CHOICES = (
+        (STATUS_SUCCESS, '成功'),
+        (STATUS_PARTIAL, '部分成功'),
+        (STATUS_FAILED, '失败'),
+        (STATUS_SKIPPED, '跳过'),
+    )
+
+    trade_date = models.DateField()
+    market = models.CharField(max_length=16)
+    attempt_no = models.IntegerField()
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES)
+    expected_count = models.IntegerField(default=0)
+    returned_unique_count = models.IntegerField(default=0)
+    no_trade_count = models.IntegerField(default=0)
+    expected_codes = models.TextField(blank=True)
+    missing_codes = models.TextField(blank=True)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField(blank=True)
+
+    class Meta:
+        db_table = 'stock_no_trade_sync_run'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trade_date', 'market', 'attempt_no'],
+                name='uniq_no_trade_run_date_market_attempt',
+            ),
+            models.CheckConstraint(
+                check=models.Q(market__in=['sh', 'sz', 'bj']),
+                name='no_trade_run_valid_market',
+            ),
+            models.CheckConstraint(
+                check=models.Q(status__in=['success', 'partial', 'failed', 'skipped']),
+                name='no_trade_run_valid_status',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['market', 'trade_date', '-attempt_no']),
+            models.Index(fields=['status', 'trade_date']),
+        ]
+
+    def __str__(self):
+        return f'{self.trade_date} {self.market} #{self.attempt_no} [{self.status}]'
+
+
+class StockReviewDismissal(models.Model):
+    """候选忽略期；到期后候选查询自然重新出现。"""
+
+    code = models.CharField(max_length=16, unique=True)
+    dismissed_until = models.DateField()
+    note = models.TextField(blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+    updated_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'stock_review_dismissal'
+        indexes = [
+            models.Index(fields=['dismissed_until']),
+        ]
+
+    def __str__(self):
+        return f'{self.code} until {self.dismissed_until}'

@@ -7,11 +7,16 @@
 from datetime import date, datetime, time, timedelta
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase, RequestFactory
+import json
 
+from django.test import RequestFactory, SimpleTestCase, TestCase
+
+from stocks.models import StockNoTradeSyncRun
 from views.heatmap import (
     HeatmapDataView,
     MAX_HEATMAP_LIMIT,
+    build_coverage_context,
+    classify_market_status,
     classify_status,
     count_trading_days_between,
     resolve_reference_date,
@@ -24,6 +29,7 @@ class HeatmapTestCase(SimpleTestCase):
         self.stocks = [
             {"code": "600000", "name": "浦发银行", "market": "SH"},
             {"code": "000001", "name": "平安银行", "market": "SZ"},
+            {"code": "999999", "name": "", "market": ""},
         ]
         # 一段包含国庆假期的开市日序列（10-01..10-07 休市，10-08 复市）
         self.open_days = [
@@ -34,8 +40,24 @@ class HeatmapTestCase(SimpleTestCase):
             date(2026, 10, 9),
         ]
 
+    def _coverage_context(self):
+        complete = {
+            "sh": {day: {"600000"} for day in self.open_days},
+            "sz": {day: {"000001"} for day in self.open_days},
+            "bj": {day: {"999999"} for day in self.open_days},
+        }
+        return {
+            "confirmed": {},
+            "complete_by_market": complete,
+            "no_trade_by_market": {"sh": set(), "sz": set(), "bj": set()},
+            "coverage_start_by_market": {
+                "sh": self.open_days[0], "sz": self.open_days[0], "bj": self.open_days[0]
+            },
+            "run_status_by_market": {"sh": "success", "sz": "success", "bj": "success"},
+        }
+
     def _get(self, query="", rows=None, conn_error=None, stocks=None,
-             open_days=None, reference=date(2026, 10, 8)):
+             open_days=None, reference=date(2026, 10, 8), coverage=None):
         """发起 GET，返回 (status_code, payload, conn_mock)。"""
         conn = MagicMock()
         if conn_error:
@@ -49,11 +71,17 @@ class HeatmapTestCase(SimpleTestCase):
              patch("views.heatmap.load_open_days",
                    return_value=(self.open_days if open_days is None else open_days, True)), \
              patch("views.heatmap.resolve_reference_date", return_value=reference), \
+             patch("views.heatmap.build_coverage_context",
+                   return_value=self._coverage_context() if coverage is None else coverage), \
              patch("global_config.stock_info.StockInfo.get_all_stocks",
                    return_value=self.stocks if stocks is None else stocks):
             response = HeatmapDataView.as_view()(request)
         self.put_conn = put_conn
         return response.status_code, response.data, conn
+
+    @staticmethod
+    def _item(payload, code):
+        return next(item for item in payload["data"] if item["code"] == code)
 
 
 class ParameterValidationTests(HeatmapTestCase):
@@ -102,7 +130,7 @@ class QueryConstructionTests(HeatmapTestCase):
         _, _, conn = self._get()
         sql = conn.execute.call_args[0][0]
         self.assertIn("FROM stock_daily", sql)
-        self.assertIn("date >= today() - 365", sql)
+        self.assertIn("date >= today() - 1095", sql)
 
     def test_connection_is_returned(self):
         self._get()
@@ -125,52 +153,86 @@ class ReferenceMetadataTests(HeatmapTestCase):
 class ResultMappingTests(HeatmapTestCase):
     def test_maps_code_to_stock_name(self):
         _, payload, _ = self._get(rows=[("600000", date(2026, 10, 8))])
-        self.assertEqual(payload["data"][0]["name"], "浦发银行")
+        self.assertEqual(self._item(payload, "600000")["name"], "浦发银行")
 
     def test_unknown_code_falls_back_to_code(self):
         _, payload, _ = self._get(rows=[("999999", date(2026, 10, 8))])
-        self.assertEqual(payload["data"][0]["name"], "999999")
+        self.assertEqual(self._item(payload, "999999")["name"], "999999")
 
     def test_same_day_is_fresh(self):
         _, payload, _ = self._get(rows=[("600000", date(2026, 10, 8))])
-        self.assertEqual(payload["data"][0]["status"], "fresh")
-        self.assertEqual(payload["data"][0]["trading_days_diff"], 0)
+        item = self._item(payload, "600000")
+        self.assertEqual(item["status"], "fresh")
+        self.assertEqual(item["trading_days_diff"], 0)
 
-    def test_previous_open_day_is_good(self):
-        # 09-30 是 10-08 前的最后一个开市日 -> 交易日差 1
+    def test_previous_open_day_with_complete_coverage_is_gap(self):
+        # 09-30 后缺少 10-08，且完整覆盖证明当天有成交 -> 真缺口
         _, payload, _ = self._get(rows=[("600000", date(2026, 9, 30))])
-        self.assertEqual(payload["data"][0]["trading_days_diff"], 1)
-        self.assertEqual(payload["data"][0]["status"], "good")
+        item = self._item(payload, "600000")
+        self.assertEqual(item["trading_days_diff"], 1)
+        self.assertEqual(item["status"], "gap")
+        self.assertEqual(item["gap_days"], 1)
 
     def test_holiday_is_not_counted_as_trading_day(self):
-        # 09-29 -> 10-08：中间的 10-01..10-07 全为休市，只应计 09-30 与 10-08
         _, payload, _ = self._get(rows=[("600000", date(2026, 9, 29))])
-        self.assertEqual(payload["data"][0]["trading_days_diff"], 2)
+        self.assertEqual(self._item(payload, "600000")["trading_days_diff"], 2)
 
-    def test_lagged_beyond_threshold(self):
-        _, payload, _ = self._get("?period=1", rows=[("600000", date(2026, 9, 28))])
-        self.assertEqual(payload["data"][0]["status"], "lagged")
+    def test_no_coverage_is_suspension_unknown_not_gap(self):
+        empty_coverage = {
+            "confirmed": {},
+            "complete_by_market": {"sh": {}, "sz": {}, "bj": {}},
+            "no_trade_by_market": {"sh": set(), "sz": set(), "bj": set()},
+            "coverage_start_by_market": {},
+            "run_status_by_market": {},
+        }
+        _, payload, _ = self._get(
+            "?period=1",
+            rows=[("600000", date(2026, 9, 28))],
+            coverage=empty_coverage,
+        )
+        item = self._item(payload, "600000")
+        self.assertEqual(item["status"], "suspension_unknown")
+        self.assertEqual(item["gap_days"], 0)
+        self.assertGreater(item["unknown_days"], 0)
 
     def test_missing_last_update_is_unknown(self):
         _, payload, _ = self._get(rows=[("600000", None)])
-        self.assertEqual(payload["data"][0]["status"], "unknown")
-        self.assertIsNone(payload["data"][0]["trading_days_diff"])
+        item = self._item(payload, "600000")
+        self.assertEqual(item["status"], "unknown")
+        self.assertIsNone(item["trading_days_diff"])
 
-    def test_ordering_most_lagged_first(self):
+    def test_gap_orders_before_fresh(self):
         rows = [
-            ("600000", date(2026, 10, 8)),  # diff 0
-            ("000001", date(2026, 9, 28)),  # diff 4
+            ("600000", date(2026, 10, 8)),  # fresh
+            ("000001", date(2026, 9, 28)),  # gap
         ]
         _, payload, _ = self._get(rows=rows)
-        self.assertEqual([d["code"] for d in payload["data"]], ["000001", "600000"])
+        self.assertEqual(payload["data"][0]["code"], "000001")
 
     def test_accepts_string_dates_from_clickhouse(self):
         _, payload, _ = self._get(rows=[("600000", "2026-10-08")])
-        self.assertEqual(payload["data"][0]["status"], "fresh")
+        self.assertEqual(self._item(payload, "600000")["status"], "fresh")
 
     def test_total_matches_returned_count(self):
         _, payload, _ = self._get(rows=[("600000", date(2026, 10, 8))])
         self.assertEqual(payload["total"], len(payload["data"]))
+
+    def test_counts_are_reconcilable(self):
+        _, payload, _ = self._get(rows=[
+            ("600000", date(2026, 10, 8)),
+            ("000001", date(2026, 9, 28)),
+        ])
+        counts = payload["counts"]
+        statuses = (
+            "fresh", "good", "recent", "stale", "lagged", "gap",
+            "suspended", "suspended_observed", "suspension_unknown", "unknown",
+        )
+        self.assertEqual(counts["covered"], sum(counts[key] for key in statuses))
+        self.assertEqual(
+            counts["evaluable_tradable"],
+            counts["fresh"] + counts["good"] + counts["recent"]
+            + counts["stale"] + counts["lagged"] + counts["gap"],
+        )
 
 
 class DegradationTests(HeatmapTestCase):
@@ -253,3 +315,98 @@ class PureHelperTests(SimpleTestCase):
         self.assertEqual(classify_status(10, 10), "stale")
         self.assertEqual(classify_status(11, 10), "lagged")
         self.assertEqual(classify_status(None, 10), "unknown")
+
+
+class MarketClassificationTests(SimpleTestCase):
+    OPEN = [
+        date(2026, 10, 8), date(2026, 10, 9), date(2026, 10, 12),
+        date(2026, 10, 13), date(2026, 10, 14),
+    ]
+
+    def classify(self, **overrides):
+        payload = {
+            "last_update": date(2026, 10, 8),
+            "reference": date(2026, 10, 14),
+            "market": "sh",
+            "open_days": self.OPEN,
+            "calendar_available": True,
+            "complete_dates": set(self.OPEN[1:]),
+            "no_trade_dates": set(self.OPEN[1:]),
+            "lagged_threshold": 10,
+        }
+        payload.update(overrides)
+        return classify_market_status(**payload)
+
+    def test_complete_zero_trade_window_is_suspended(self):
+        result = self.classify()
+        self.assertEqual(result["status"], "suspended")
+        self.assertEqual(result["gap_days"], 0)
+        self.assertEqual(result["unknown_days"], 0)
+        self.assertEqual(result["suspended_days"], 4)
+
+    def test_confirmed_delisted_wins_over_everything(self):
+        result = self.classify(delisted=True, last_update=None)
+        self.assertEqual(result["status"], "delisted")
+        self.assertEqual(result["status_label"], "已退市")
+
+    def test_failed_coverage_never_becomes_gap(self):
+        result = self.classify(complete_dates=set(), no_trade_dates=set())
+        self.assertEqual(result["status"], "suspension_unknown")
+        self.assertEqual(result["gap_days"], 0)
+        self.assertEqual(result["unknown_days"], 4)
+
+    def test_covered_day_with_trade_is_gap(self):
+        result = self.classify(no_trade_dates={self.OPEN[1], self.OPEN[2]})
+        self.assertEqual(result["status"], "gap")
+        self.assertEqual(result["gap_days"], 2)
+        self.assertEqual(result["suspended_days"], 2)
+
+    def test_partial_coverage_after_suspension_is_observed(self):
+        result = self.classify(
+            complete_dates=set(self.OPEN[3:]),
+            no_trade_dates=set(self.OPEN[3:]),
+        )
+        self.assertEqual(result["status"], "suspended_observed")
+        self.assertEqual(result["unknown_days"], 2)
+        self.assertEqual(result["suspended_days"], 2)
+
+    def test_history_unknown_days_are_separate_from_failed_dates(self):
+        result = self.classify(
+            complete_dates=set(self.OPEN[3:]),
+            no_trade_dates=set(self.OPEN[3:]),
+            coverage_start=self.OPEN[3],
+        )
+        self.assertEqual(result["status"], "suspended_observed")
+        self.assertEqual(result["history_unknown_days"], 2)
+        self.assertEqual(result["unknown_days"], 0)
+
+
+class CoverageContextTests(TestCase):
+    def _run(
+        self, trade_date, status, *, codes=("600000",), returned=None,
+        no_trade=0, attempt_no=1,
+    ):
+        return StockNoTradeSyncRun.objects.create(
+            trade_date=trade_date,
+            market="sh",
+            attempt_no=attempt_no,
+            status=status,
+            expected_count=len(codes),
+            returned_unique_count=len(codes) if returned is None else returned,
+            no_trade_count=no_trade,
+            expected_codes=json.dumps(list(codes)),
+        )
+
+    def test_success_with_zero_no_trade_is_known_coverage(self):
+        day = date(2026, 10, 8)
+        self._run(day, "success")
+        context = build_coverage_context(day, [day])
+        self.assertIn(day, context["complete_by_market"]["sh"])
+        self.assertEqual(context["no_trade_by_market"]["sh"], set())
+
+    def test_partial_or_incomplete_run_is_not_coverage(self):
+        day = date(2026, 10, 8)
+        self._run(day, "partial")
+        self._run(day, "success", returned=0, attempt_no=2)
+        context = build_coverage_context(day, [day])
+        self.assertNotIn(day, context["complete_by_market"]["sh"])

@@ -3,7 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- 告诉浏览器本页明暗两套配色都支持：既让首帧画布底色跟随系统，也能避免浏览器「强制反色」 */
+  <meta name="color-scheme" content="light dark" />
   <title>Stock Data - 前端控制台</title>
+  <!-- 主题：优先用户手动选择（localStorage 的 sd-theme），没有选择时跟随系统 prefers-color-scheme。
+       必须同步执行且早于样式表，否则会先画一帧亮色再跳到暗色（闪白）。
+       只在这里写 data-theme 属性，切换逻辑见 js/core.js 的 initThemeToggle。 -->
+  <script>
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('sd-theme'); } catch (e) { /* 隐私模式/禁用存储时按未选择处理 */ }
+      var dark = (saved === 'dark' || saved === 'light')
+        ? saved === 'dark'
+        : !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    })();
+  </script>
   <!-- 资源缓存：每次加载给 CSS/JS 打当前时间戳，改完文件浏览器立刻生效，无需手动 bump 版本或硬刷新。
        即使 index.html 本身被缓存，这段内联脚本也会重新执行，故仍能刷新资源。 -->
   <link rel="stylesheet" href="styles.css" />
@@ -1154,6 +1169,121 @@
             </div>
           </div>
 
+          <section class="card incremental-closure" id="incrementalClosure" aria-labelledby="incrementalClosureTitle" aria-busy="true">
+            <div class="incremental-closure-head">
+              <div class="incremental-closure-heading">
+                <div class="incremental-closure-title-row">
+                  <h3 id="incrementalClosureTitle">今日增量闭环</h3>
+                  <span class="incremental-closure-date" id="incrementalClosureDate">今天</span>
+                  <span class="incremental-overall-status neutral" id="incrementalClosureStatus">读取中</span>
+                </div>
+                <p class="incremental-closure-desc">下载完成按实际完成时间、入库按实际装载时间统计；手工归档任务不计入增量。</p>
+              </div>
+              <button class="btn outline incremental-closure-refresh" id="incrementalClosureRefresh" type="button" title="刷新今日增量闭环">
+                <i class="ri-refresh-line" aria-hidden="true"></i>
+                <span>刷新</span>
+              </button>
+            </div>
+
+            <div class="incremental-closure-summary" aria-label="今日增量核心指标">
+              <div class="incremental-metric" id="incrementalMetricGenerated">
+                <span>今日任务</span>
+                <strong>—</strong>
+                <small>正在读取</small>
+              </div>
+              <div class="incremental-metric" id="incrementalMetricDownloaded">
+                <span>下载完成</span>
+                <strong>—</strong>
+                <small>按完成时间</small>
+              </div>
+              <div class="incremental-metric" id="incrementalMetricPending">
+                <span>待装载文件</span>
+                <strong>—</strong>
+                <small>当前待处理</small>
+              </div>
+              <div class="incremental-metric" id="incrementalMetricLoaded">
+                <span>已入库</span>
+                <strong>—</strong>
+                <small>正在读取</small>
+              </div>
+            </div>
+
+            <div class="incremental-closure-flow" id="incrementalClosureFlow" aria-label="增量处理流程">
+              <div class="incremental-stage is-idle" id="incrementalStageGenerated">
+                <span class="incremental-stage-node"><i class="ri-list-check-2" aria-hidden="true"></i></span>
+                <div class="incremental-stage-copy">
+                  <strong>今日任务生成</strong>
+                  <small>等待读取</small>
+                </div>
+              </div>
+              <div class="incremental-stage is-idle" id="incrementalStageDownloaded">
+                <span class="incremental-stage-node"><i class="ri-download-cloud-2-line" aria-hidden="true"></i></span>
+                <div class="incremental-stage-copy">
+                  <strong>下载完成</strong>
+                  <small>等待读取</small>
+                </div>
+              </div>
+              <div class="incremental-stage is-idle" id="incrementalStageCsv">
+                <span class="incremental-stage-node"><i class="ri-file-chart-2-line" aria-hidden="true"></i></span>
+                <div class="incremental-stage-copy">
+                  <strong>CSV 已产出</strong>
+                  <small>等待读取</small>
+                </div>
+              </div>
+              <div class="incremental-stage is-idle" id="incrementalStageLoaded">
+                <span class="incremental-stage-node"><i class="ri-database-2-line" aria-hidden="true"></i></span>
+                <div class="incremental-stage-copy">
+                  <strong>ClickHouse 已入库</strong>
+                  <small>等待读取</small>
+                </div>
+              </div>
+            </div>
+
+            <div class="incremental-closure-detail-head">
+              <div>
+                <h4>数据集明细</h4>
+                <p>只展示今天有任务、已入库或仍有待装载文件的数据集</p>
+              </div>
+              <span class="incremental-closure-updated" id="incrementalClosureUpdated">尚未刷新</span>
+            </div>
+
+            <div class="incremental-closure-error" id="incrementalClosureError" role="alert" hidden>
+              <i class="ri-error-warning-line" aria-hidden="true"></i>
+              <span id="incrementalClosureErrorText">读取失败</span>
+              <button class="incremental-inline-action" id="incrementalClosureRetry" type="button">重试</button>
+            </div>
+
+            <div class="incremental-closure-table-wrap" id="incrementalClosureTableWrap" tabindex="0" aria-label="今日增量数据集明细，可横向滚动">
+              <table class="incremental-closure-table">
+                <thead>
+                  <tr>
+                    <th scope="col">数据集</th>
+                    <th scope="col">今日任务</th>
+                    <th scope="col">下载完成</th>
+                    <th scope="col">待装载</th>
+                    <th scope="col">已入库</th>
+                    <th scope="col">最新交易日</th>
+                    <th scope="col">当前状态</th>
+                  </tr>
+                </thead>
+                <tbody id="incrementalClosureDatasets">
+                  <tr class="incremental-loading-row">
+                    <td colspan="7">
+                      <span class="incremental-loading-bar"></span>
+                      <span class="incremental-loading-bar short"></span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="incremental-closure-empty" id="incrementalClosureEmpty" hidden>
+              <i class="ri-inbox-archive-line" aria-hidden="true"></i>
+              <strong>今天还没有增量任务</strong>
+              <span>当前也没有待装载文件。任务生成后会在这里显示完整闭环。</span>
+            </div>
+          </section>
+
           <div class="card db-strip">
             <div class="db-strip-head">
               <span class="db-status-label">数据库连接</span>
@@ -1180,29 +1310,109 @@
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head queue-head">
-              <h3>任务队列更新</h3>
+          <div class="card queue-console" id="queueUpdateConsole" data-queue-state="idle">
+            <div class="queue-console-head">
+              <div class="queue-console-heading">
+                <div class="queue-console-title-row">
+                  <h3>任务队列更新</h3>
+                  <span class="queue-console-state is-idle" id="queueUpdateState" aria-live="polite">
+                    <i class="ri-stop-circle-line" id="queueUpdateStateIcon" aria-hidden="true"></i>
+                    <span id="queueUpdateStateText">空闲</span>
+                  </span>
+                </div>
+                <p>按顺序执行下方分组生成的下载任务；队列跑空后自动装载 CSV。</p>
+              </div>
+              <div class="queue-console-actions" role="group" aria-label="任务队列控制">
+                <button class="btn queue-console-action queue-console-start" id="queueUpdateStart" type="button">
+                  <i class="ri-play-fill" aria-hidden="true"></i>
+                  <span data-queue-action-label>启动</span>
+                </button>
+                <button class="btn outline queue-console-action" id="queueUpdateToggle" type="button" disabled>
+                  <i class="ri-pause-line" aria-hidden="true"></i>
+                  <span data-queue-action-label>暂停</span>
+                </button>
+                <button class="btn outline danger queue-console-action" id="queueUpdateStop" type="button" disabled>
+                  <i class="ri-stop-circle-line" aria-hidden="true"></i>
+                  <span data-queue-action-label>结束</span>
+                </button>
+              </div>
             </div>
-            <div class="status">只负责执行：按顺序跑完下面两个分组生成的队列任务</div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-              <button class="btn" id="queueUpdateStart">启动</button>
-              <button class="btn outline" id="queueUpdateToggle" disabled>暂停</button>
-              <button class="btn outline danger" id="queueUpdateStop" disabled>结束</button>
+
+            <div class="queue-console-progress">
+              <div class="queue-console-progress-head">
+                <div class="queue-console-progress-value">
+                  <span>总进度</span>
+                  <strong><span id="queueUpdateProgressValue">0</span><small>%</small></strong>
+                </div>
+                <div class="queue-console-progress-meta">
+                  <strong id="queueUpdateProgressCount">0 / 0 个任务</strong>
+                  <span id="queueUpdateProgressCaption">等待任务启动</span>
+                </div>
+              </div>
+              <div class="queue-console-progress-track" id="queueUpdateProgressTrack" role="progressbar"
+                   aria-label="任务队列总进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="queue-console-progress-bar" id="queueUpdateProgressBar"></span>
+                <span class="queue-console-progress-active" id="queueUpdateProgressActive"></span>
+              </div>
+              <div class="queue-console-metrics" aria-label="任务队列计数">
+                <div class="queue-console-metric is-done">
+                  <span><i class="ri-checkbox-circle-fill" aria-hidden="true"></i>已完成</span>
+                  <strong id="queueUpdateDoneCount">0</strong>
+                </div>
+                <div class="queue-console-metric is-processing">
+                  <span><i class="ri-loader-4-line" aria-hidden="true"></i>处理中</span>
+                  <strong id="queueUpdateProcessingCount">0</strong>
+                </div>
+                <div class="queue-console-metric is-pending">
+                  <span><i class="ri-time-line" aria-hidden="true"></i>待处理</span>
+                  <strong id="queueUpdatePendingCount">0</strong>
+                </div>
+              </div>
             </div>
-            <div id="queueUpdateStatus" class="status" style="margin-top:8px;">空闲</div>
-            <div id="queueUpdateSummary" class="queue-visual-summary" style="margin-top: 10px;">等待任务启动</div>
-            <div id="queueUpdateEstimate" class="queue-estimate" aria-live="polite">
+
+            <div id="queueUpdateStatus" class="queue-console-message" role="status" aria-live="polite">等待任务启动</div>
+
+            <!-- 熔断告警：队列因数据源持续故障自动停止时，这里说清「哪类任务、
+                 什么阈值、错在哪一条」，并给出下一步动作。只靠状态行的一句话
+                 看不出原因。 -->
+            <div id="queueUpdateAlert" class="queue-console-alert" role="alert" hidden>
+              <div class="queue-console-alert-head">
+                <i class="ri-error-warning-line" aria-hidden="true"></i>
+                <strong id="queueUpdateAlertTitle">队列已熔断停止</strong>
+              </div>
+              <p id="queueUpdateAlertMessage" class="queue-console-alert-message"></p>
+              <dl id="queueUpdateAlertFacts" class="queue-console-alert-facts"></dl>
+              <p id="queueUpdateAlertError" class="queue-console-alert-error"></p>
+              <p class="queue-console-alert-hint">
+                剩余任务已保留在待处理。确认数据源恢复后，点击「启动」重新执行即可，无需重新生成任务。
+              </p>
+            </div>
+
+            <div id="queueUpdateEstimate" class="queue-estimate queue-console-estimate" aria-live="polite">
               <span><small>当前速度</small><strong id="queueUpdateSpeed">--</strong></span>
               <span><small>预计剩余</small><strong id="queueUpdateEta">--</strong></span>
               <span><small>预计完成</small><strong id="queueUpdateFinish">--</strong></span>
             </div>
-            <div id="queueUpdateCurrentCodes" class="queue-current-codes"></div>
-            <div id="queueUpdateBlocks" class="queue-blocks" aria-label="任务下载进度小方块"></div>
-            <div class="queue-legend">
-              <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
-              <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
-              <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
+
+            <div class="queue-console-activity">
+              <div class="queue-console-section-head">
+                <span>当前处理</span>
+                <span id="queueUpdateSummary">当前无下载任务</span>
+              </div>
+              <div id="queueUpdateCurrentCodes" class="queue-current-codes"></div>
+            </div>
+
+            <div class="queue-console-distribution">
+              <div class="queue-console-section-head">
+                <span>任务分布</span>
+                <span>每格代表一个或一批任务</span>
+              </div>
+              <div id="queueUpdateBlocks" class="queue-blocks" aria-label="任务下载进度小方块"></div>
+              <div class="queue-legend">
+                <span class="queue-legend-item"><i class="queue-block done"></i>已完成</span>
+                <span class="queue-legend-item"><i class="queue-block active"></i>处理中</span>
+                <span class="queue-legend-item"><i class="queue-block pending"></i>待处理</span>
+              </div>
             </div>
 
             <hr class="manual-job-divider" />
@@ -1223,7 +1433,7 @@
 
           <div class="section-subhead">增量更新<span class="subhint">按缺口生成任务 · 由上面启动的队列执行</span></div>
           <div class="grid grid-3">
-            <div class="card">
+            <div class="card" id="updateStockDailyCard">
               <h3>股票日线更新<i class="ri-information-line card-info" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
               <div class="freshness" data-freshness="stock_daily">数据最新：--</div>
               <div class="pending-load" data-pending="stock_daily"></div>
@@ -1235,7 +1445,7 @@
               </div>
               <div id="updateStockDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
-            <div class="card">
+            <div class="card" id="updateIndexDailyCard">
               <h3>指数日线更新<i class="ri-information-line card-info" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
               <div class="freshness" data-freshness="index_daily">数据最新：--</div>
               <div class="pending-load" data-pending="index_daily"></div>
@@ -1247,7 +1457,7 @@
               </div>
               <div id="updateIndexDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
-            <div class="card">
+            <div class="card" id="updateEtfCard">
               <h3>ETF 日线更新<i class="ri-information-line card-info" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
               <div class="freshness" data-freshness="etf_daily">数据最新：--</div>
               <div class="freshness" id="etfCoverage">历史覆盖：--</div>
@@ -1272,7 +1482,7 @@
               </div>
               <div id="etfBackfillStatus" class="status" style="margin-top:8px;">历史缺失时用；与增量互不影响</div>
             </div>
-            <div class="card">
+            <div class="card" id="updateFactorCard">
               <h3>复权因子更新<i class="ri-information-line card-info" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
               <div class="freshness" data-freshness="fq_factor">股票因子：--</div>
               <div class="pending-load" data-pending="fq_factor"></div>
@@ -1290,7 +1500,7 @@
               <div id="etfFactorsStatus" class="status" style="margin-top:4px;"></div>
               <div id="etfFactorsProgress" class="manual-job-progress"></div>
             </div>
-            <div class="card">
+            <div class="card" id="updateFinancialDataCard">
               <h3>金融数据更新<i class="ri-information-line card-info" title="逐只抓取财务数据写 CSV，队列跑空后自动装载进 stock_fin。默认只补本地缺失的股票；勾选强制刷新则重下全部"></i></h3>
               <div class="freshness" data-freshness="stock_fin">数据最新：--</div>
               <div class="pending-load" data-pending="stock_fin"></div>
@@ -1306,7 +1516,7 @@
               </div>
               <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
-            <div class="card">
+            <div class="card" id="updateIndexComponentsCard">
               <h3>指数成份更新<i class="ri-information-line card-info" title="逐指数抓取成份股写 CSV，队列跑空后自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
               <div class="freshness" data-freshness="stock_index">数据最新：--</div>
               <div class="pending-load" data-pending="stock_index"></div>
@@ -1763,7 +1973,7 @@
               <div class="stock-detail-table-wrap">
                 <table class="table">
                   <thead>
-                    <tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量</th><th>成交额</th><th>换手率</th></tr>
+                    <tr><th class="sortable" id="stockDetailDateSort" aria-sort="descending" title="点击切换日期排序">日期<i class="ri-arrow-down-s-line sort-caret"></i></th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量</th><th>成交额</th><th>换手率</th></tr>
                   </thead>
                   <tbody id="stockDetailTable"></tbody>
                 </table>
@@ -1796,40 +2006,42 @@
                     </div>
                   </div>
                   <div class="heatmap-controls">
-                    <div style="display:flex; align-items:center; gap:6px;">
-                      <span>滞后阈值：</span>
+                    <label class="heatmap-control-field" for="heatmapStatusFilter">
+                      <span>状态</span>
+                      <select id="heatmapStatusFilter" class="input">
+                        <option value="">全部状态</option>
+                        <option value="gap">只看真缺口</option>
+                        <option value="suspended">只看停牌</option>
+                        <option value="suspended_observed">只看停牌观察中</option>
+                        <option value="suspension_unknown">只看停牌待判定</option>
+                        <option value="delisted">只看退市</option>
+                      </select>
+                    </label>
+                    <label class="heatmap-control-field" for="heatmapPeriod">
+                      <span>滞后阈值</span>
                       <select id="heatmapPeriod" class="input">
                         <option value="5">5 个交易日</option>
                         <option value="10" selected>10 个交易日</option>
                         <option value="20">20 个交易日</option>
                         <option value="60">60 个交易日</option>
                       </select>
-                    </div>
+                    </label>
+                    <button id="delistedRegistryOpen" class="btn outline delisted-entry-btn" type="button">
+                      <i class="ri-book-2-line" aria-hidden="true"></i>
+                      退市登记
+                      <span id="delistedCandidateBadge" class="delisted-entry-badge" hidden aria-label="待处理候选">0</span>
+                    </button>
                     <button id="heatmapRefresh" class="btn outline stock-analysis-icon-btn" title="刷新" aria-label="刷新"><i class="ri-refresh-line"></i></button>
                   </div>
                 </div>
 
                 <div id="heatmapSummaryCards" class="heatmap-insights">
-                  <div class="heatmap-kpi">
-                    <span class="heatmap-kpi-label">覆盖股票</span>
-                    <span class="heatmap-kpi-value">0</span>
-                    <span class="heatmap-kpi-subtext">等待数据加载</span>
-                  </div>
-                  <div class="heatmap-kpi">
-                    <span class="heatmap-kpi-label">及时更新</span>
-                    <span class="heatmap-kpi-value">0%</span>
-                    <span class="heatmap-kpi-subtext">最新与滞后1日占比</span>
-                  </div>
-                  <div class="heatmap-kpi">
-                    <span class="heatmap-kpi-label">待关注</span>
-                    <span class="heatmap-kpi-value">0</span>
-                    <span class="heatmap-kpi-subtext">需要更新与严重滞后</span>
-                  </div>
-                  <div class="heatmap-kpi">
-                    <span class="heatmap-kpi-label">当前页</span>
-                    <span class="heatmap-kpi-value">0 / 0</span>
-                    <span class="heatmap-kpi-subtext">按滞后优先排序</span>
-                  </div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">覆盖股票</span><span class="heatmap-kpi-value">0</span><span class="heatmap-kpi-subtext">等待数据加载</span></div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">可评估可交易</span><span class="heatmap-kpi-value">0</span><span class="heatmap-kpi-subtext">及时率分母</span></div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">停牌</span><span class="heatmap-kpi-value">0</span><span class="heatmap-kpi-subtext">含停牌观察中</span></div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">停牌待判定</span><span class="heatmap-kpi-value">0</span><span class="heatmap-kpi-subtext">覆盖不足，不能判定</span></div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">退市</span><span class="heatmap-kpi-value">0</span><span class="heatmap-kpi-subtext">已移出及时率</span></div>
+                  <div class="heatmap-kpi"><span class="heatmap-kpi-label">及时率</span><span class="heatmap-kpi-value">0%</span><span class="heatmap-kpi-subtext">最新交易日 / 可评估</span></div>
                 </div>
 
                 <div class="heatmap-main">
@@ -1871,6 +2083,39 @@
                     </div>
                   </aside>
                 </div>
+              </div>
+            </div>
+
+            <div class="stock-analysis-panel delisted-registry" id="stockAnalysisPanelDelisted" data-analysis-panel="delisted" role="tabpanel" aria-label="退市证券登记簿" hidden>
+              <div class="delisted-registry-shell">
+                <header class="delisted-registry-header">
+                  <div class="delisted-registry-heading">
+                    <button id="delistedRegistryBack" class="btn outline delisted-back-btn" type="button">
+                      <i class="ri-arrow-left-line" aria-hidden="true"></i>
+                      返回数据健康
+                    </button>
+                    <div>
+                      <h3>退市证券登记簿</h3>
+                      <p>人工核验退市状态，保留公告依据与完整操作时间线。</p>
+                    </div>
+                  </div>
+                  <button id="delistedRegistryNew" class="btn delisted-primary-action" type="button">
+                    <i class="ri-add-line" aria-hidden="true"></i>
+                    新建登记
+                  </button>
+                </header>
+                <div id="delistedRegistryNotice" class="delisted-registry-notice" aria-live="polite" hidden></div>
+                <div id="delistedRegistrySummary" class="delisted-registry-summary" aria-label="登记摘要"></div>
+                <div class="delisted-registry-tabs" role="tablist" aria-label="退市登记内容">
+                  <button id="delistedCandidatesTab" class="delisted-registry-tab" type="button" role="tab" aria-selected="true" aria-controls="delistedRegistryContent" data-delisted-tab="candidates">
+                    待处理候选 <span id="delistedCandidatesTabCount" class="delisted-tab-count">0</span>
+                  </button>
+                  <button id="delistedRecordsTab" class="delisted-registry-tab" type="button" role="tab" aria-selected="false" aria-controls="delistedRegistryContent" data-delisted-tab="records" tabindex="-1">
+                    登记簿 <span id="delistedRecordsTabCount" class="delisted-tab-count">0</span>
+                  </button>
+                </div>
+                <div id="delistedRegistryError" class="delisted-registry-error" role="alert" hidden></div>
+                <div id="delistedRegistryContent" class="delisted-registry-content" role="tabpanel" aria-live="polite"></div>
               </div>
             </div>
           </div>
@@ -1990,6 +2235,7 @@
                 <h3>归档任务</h3>
                 <div id="archiveJobsStatus" class="status">持久化任务记录</div>
               </div>
+              <button id="archiveCleanupBtn" class="link-btn" type="button" title="删除已结束的任务记录及其工作目录">清理已结束</button>
             </div>
             <div class="table-wrap archive-table-wrap">
               <table class="table archive-job-table">
@@ -2011,6 +2257,7 @@
               <!-- 数据源选择：默认只显示一个区块，其余隐藏（见 .restore-panel） -->
               <div class="restore-picker" role="tablist" aria-label="选择要恢复的数据源">
                 <button class="restore-chip active" data-source="stock" role="tab" aria-selected="true">股票数据</button>
+                <button class="restore-chip" data-source="etf" role="tab" aria-selected="false">ETF 日线</button>
                 <button class="restore-chip" data-source="adjustFactor" role="tab" aria-selected="false">复权因子</button>
                 <button class="restore-chip" data-source="financial" role="tab" aria-selected="false">财务数据</button>
                 <button class="restore-chip" data-source="indexComponents" role="tab" aria-selected="false">指数成份</button>
@@ -2092,6 +2339,71 @@
                   </div>
                 </div>
                 
+                <!-- ETF 日线恢复：按代码落盘（data/etf_daily/<code>.csv 完整 + data/etf_daily_append 增量），
+                     与股票/申万共用三条链路：合并后导入 / 整目录导入 / 逐文件。 -->
+                <div class="restore-panel" data-source="etf">
+                  <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">ETF 日线恢复</h4>
+                  <div class="status" style="margin-bottom:12px;">从备份目录恢复 ETF 日线行情到 etf_daily</div>
+
+                  <div class="restore-modes" role="radiogroup" aria-label="恢复方式">
+                    <label class="restore-mode" data-mode-type="incremental">
+                      <input type="radio" name="etfMode" value="pipeline" checked />
+                      <span class="mode-name">合并后导入<em class="mode-tag">推荐</em></span>
+                      <span class="mode-desc">合并完整目录与待装载目录，打包 all.csv 后导入。日常增量装载用这个。</span>
+                    </label>
+                    <label class="restore-mode" data-mode-type="full">
+                      <input type="radio" name="etfMode" value="all" />
+                      <span class="mode-name">整目录导入</span>
+                      <span class="mode-desc">把完整目录下所有 ETF CSV 合并成 all.csv 再整体导入。首次全量恢复用这个。</span>
+                    </label>
+                    <label class="restore-mode" data-mode-type="debug">
+                      <input type="radio" name="etfMode" value="perFile" />
+                      <span class="mode-name">逐文件恢复</span>
+                      <span class="mode-desc">逐个 ETF CSV 单独导入，进度最细但最慢。仅排查个别代码时用。</span>
+                    </label>
+                  </div>
+
+                  <details class="restore-advanced">
+                    <summary>高级选项</summary>
+                    <div class="restore-adv-body">
+                      <label class="adv-label">数据目录</label>
+                      <input id="etfFileName" type="text" class="input" style="width: 300px;" value="data/etf_daily" placeholder="data/etf_daily" />
+                    </div>
+                  </details>
+
+                  <div class="restore-hidden-actions" aria-hidden="true">
+                    <button id="etfRestoreBtn" class="btn" type="button">执行恢复</button>
+                    <button id="etfRestoreAllBtn" class="btn outline" type="button">全量恢复</button>
+                    <button id="etfPipelineBtn" class="btn" type="button">一键装载</button>
+                  </div>
+
+                  <div class="restore-actions">
+                    <button id="etfRestoreRun" class="btn" type="button"><i class="ri-play-line" style="margin-right: 6px;"></i>开始恢复</button>
+                    <span id="etfRestoreStatus" style="color: var(--muted);">就绪</span>
+                  </div>
+
+                  <div id="etfPipelineProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                      <span id="etfPipelineStageText">准备中…</span>
+                      <span id="etfPipelineProgressText">0%</span>
+                    </div>
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
+                      <div id="etfPipelineProgressBar" style="width: 0%; height: 20px; background-color: #52c41a; transition: width 0.3s ease;"></div>
+                    </div>
+                    <div id="etfPipelineLog" style="margin-top: 8px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.6; color: var(--muted);"></div>
+                  </div>
+
+                  <div id="etfRestoreProgressContainer" style="display: none; width: 100%; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                      <span>恢复进度：</span>
+                      <span id="etfRestoreProgressText">0%</span>
+                    </div>
+                    <div class="progress-container" style="width: 100%; background-color: var(--panel-2); border-radius: 4px; overflow: hidden; position: relative;">
+                      <div id="etfRestoreProgressBar" style="width: 0%; height: 20px; background-color: #2196F3; transition: width 0.3s ease;"></div>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- 复权因子数据恢复 -->
                 <div class="restore-panel" data-source="adjustFactor">
                   <h4 style="margin-top: 0; margin-bottom: 4px; font-weight: 500;">复权因子数据恢复</h4>
@@ -2450,6 +2762,7 @@
       var files = [
         'js/core.js',
         'js/market-data.js',
+        'js/delisted-registry.js',
         'js/analysis-dashboard.js',
         'js/status-update.js',
         'js/tasks-config.js',

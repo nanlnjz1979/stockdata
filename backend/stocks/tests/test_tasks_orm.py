@@ -91,6 +91,31 @@ class UpdateStatusTests(OrmTestCase):
         self.assertFalse(Task.objects.filter(task_id="ghost").exists())
 
 
+class UpdateTaskLoadStateTests(OrmTestCase):
+    def test_batch_updates_only_supplied_fields(self):
+        self.make_task("a")
+        self.make_task("b")
+        self.make_task("untouched")
+
+        updated = self.orm.update_task_load_state(
+            ["a", "b"], load_job_id="job-1", load_status="loading",
+            csv_path="data/daily_append",
+        )
+
+        self.assertEqual(updated, 2)
+        for task_id in ("a", "b"):
+            task = Task.objects.get(task_id=task_id)
+            self.assertEqual(task.load_job_id, "job-1")
+            self.assertEqual(task.load_status, "loading")
+            self.assertEqual(task.csv_path, "data/daily_append")
+            self.assertEqual(task.loaded_rows, 0)
+            self.assertIsNone(task.loaded_at)
+        self.assertEqual(Task.objects.get(task_id="untouched").load_job_id, "")
+
+    def test_empty_ids_are_a_noop(self):
+        self.assertEqual(self.orm.update_task_load_state([], load_status="completed"), 0)
+
+
 class QueryTests(OrmTestCase):
     def setUp(self):
         super().setUp()
@@ -126,7 +151,9 @@ class QueryTests(OrmTestCase):
         task = self.orm.get_task("a")
         self.assertEqual(
             set(task), {"task_id", "task_type", "task_desc", "task_params",
-                        "priority", "status", "attempt", "created_at", "started_at", "ended_at"}
+                        "priority", "status", "attempt", "created_at", "started_at", "ended_at",
+                        "load_job_id", "load_status", "loaded_rows", "loaded_at",
+                        "csv_path", "error_message"}
         )
         self.assertIsNone(self.orm.get_task("missing"))
 

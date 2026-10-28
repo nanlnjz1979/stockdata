@@ -10,11 +10,17 @@
 
 import logging
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from stocks.etf_listing_dates import (
+    cached_listing_dates,
+    collection_status,
+    start_collection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,15 +138,23 @@ _coverage_cache = {'at': 0.0, 'data': None}
 
 
 def collect_etf_coverage(force=False):
-    """ETF 历史覆盖统计：库里有多少只 ETF 的数据真正覆盖到 2015 年至今。
+    """ETF 历史覆盖统计：有多少只 ETF 的历史从上市日一直连续到今天。
 
     为什么要有这个：2026-10-24 发现 etf_daily 里 1581 只 ETF 中 1570 只只有
     最近几天数据（全量回填从未跑成过），而「新鲜度」只查 max(date)，数据
-    停在昨天它显示 ok——发现不了「历史缺失」。这里用一条聚合查询统计：
-    - total：库里出现过的 ETF 只数；
-    - covered：min(date) <= 2015-02-01 且 max(date) 够新的只数（真正有历史的）；
-    - partial：其余（只有最近数据的）。
-    covered 占比过低时 state=stale，提示去点「生成全量回填任务」。
+    停在昨天它显示 ok——发现不了「历史缺失」。
+
+    判定口径（2026-10-27 修正）：拿「ETF 的首个交易日」当基准，而不是固定
+    日期。旧口径用 ``min(date) <= 2015-02-01`` 判「有历史」，于是 1714 只
+    ETF 报「仅 0 只有历史」——但真实情况是全库最早数据就在 2016-10-10（回填
+    批次的统一起点），而且 337 只是 2026 年才上市的新 ETF，本来就没有更早的
+    数据。固定阈值把「上市晚」和「数据缺失」混在一起，结论是错的。
+
+    现在按三态统计：
+    - covered：库里起点不晚于上市日（留 5 个交易日容差，容忍上市首日的
+      行情缺失），历史完整；
+    - missing：上市早于库里起点，中间那段历史是空的，需要回填；
+    - young：查不到上市日或上市日晚于库里起点，无法判定，单独列出。
     """
     now = time.monotonic()
     if not force and _coverage_cache['data'] is not None and now - _coverage_cache['at'] < CACHE_TTL_SECONDS:
@@ -148,8 +162,17 @@ def collect_etf_coverage(force=False):
 
     from db.db_pool import get_conn, put_conn
 
-    result = {'total': 0, 'covered': 0, 'partial': 0, 'state': 'unknown',
-              'earliest': None, 'reference_date': '2015-01-01'}
+    result = {
+        'total': 0,
+        'covered': 0,
+        'missing': 0,
+        'young': 0,
+        'partial': 0,
+        'state': 'unknown',
+        'earliest': None,
+        'latest': None,
+        'reference_date': '上市日',
+    }
     conn = None
     try:
         conn = get_conn()
@@ -159,23 +182,70 @@ def collect_etf_coverage(force=False):
     if conn is not None:
         try:
             rows = conn.execute(
-                "SELECT count(), countIf(min_date <= '2015-02-01'), min(min_date) "
-                "FROM (SELECT code, min(date) AS min_date, max(date) AS max_date "
-                "      FROM etf_daily GROUP BY code)"
+                "SELECT code, min(date) AS min_date, max(date) AS max_date "
+                "FROM etf_daily GROUP BY code"
             )
-            if rows and rows[0]:
-                total, covered, earliest = rows[0]
-                result['total'] = int(total or 0)
-                result['covered'] = int(covered or 0)
-                result['partial'] = result['total'] - result['covered']
-                earliest_date = _as_date(earliest)
-                result['earliest'] = earliest_date.isoformat() if earliest_date else None
-                if result['total'] == 0:
-                    result['state'] = 'empty'
-                elif result['covered'] >= result['total'] * 0.5:
+            spans = {
+                str(row[0]): (_as_date(row[1]), _as_date(row[2]))
+                for row in rows
+                if row and row[0]
+            }
+            result['total'] = len(spans)
+            if spans:
+                earliest = min(start for start, _end in spans.values() if start)
+                latest = max(end for _start, end in spans.values() if end)
+                result['earliest'] = earliest.isoformat() if earliest else None
+                result['latest'] = latest.isoformat() if latest else None
+
+            if not spans:
+                result['state'] = 'empty'
+            else:
+                # 上市日来自新浪日线的第一根 K 线。查不到（接口挂了、代码不在
+                # 现货列表）的单独算 young，不混进 missing。
+                # 把库里的起点传下去，采集器可以早停（不必每次拉满 8000 根）
+                known_starts = {
+                    code: start.isoformat()
+                    for code, (start, _end) in spans.items()
+                    if start
+                }
+                # 上市日要查 1714 次网络请求，放进接口会把页面卡住近一分半。
+                # 接口只读缓存；没有缓存时启动后台采集，先返回「统计中」。
+                listing = cached_listing_dates()
+                if len(listing) < result['total']:
+                    start_collection(list(spans), known_starts=known_starts)
+                covered = 0
+                missing = 0
+                young = 0
+                for code, (start, _end) in spans.items():
+                    if start is None:
+                        young += 1
+                        continue
+                    first_day = listing.get(code)
+                    if not first_day:
+                        young += 1
+                        continue
+                    listed = _as_date(first_day)
+                    if listed is None:
+                        young += 1
+                        continue
+                    # 容忍上市首日行情缺失：给 5 个交易日容差
+                    if start <= listed + timedelta(days=7):
+                        covered += 1
+                    else:
+                        missing += 1
+                result['covered'] = covered
+                result['missing'] = missing
+                result['young'] = young
+                result['partial'] = missing
+                result['listing_known'] = len(listing)
+                if covered and covered >= result['total'] * 0.5:
                     result['state'] = 'ok'
-                else:
+                elif missing:
                     result['state'] = 'stale'
+                else:
+                    # 上市日还没查全，先不下结论
+                    result['state'] = 'partial'
+                result['collecting'] = collection_status()
         except Exception as exc:
             logger.warning("[ETF覆盖] 查询失败: %s", exc)
             result['state'] = 'error'

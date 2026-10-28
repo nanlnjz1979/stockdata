@@ -43,11 +43,64 @@ SUMMARY_CACHE_TTL = 5.0
 # 读操作不参与，WAL 模式下读不会被写阻塞。
 _WRITE_LOCK = threading.RLock()
 
+
+def _delisted_code_set() -> set:
+    """已确认退市的证券代码集合。
+
+    退市股不再交易，行情接口不再返回数据：它们的增量任务永远抓不到，只会
+    反复失败、反复重试，把队列拖到熔断（2026-10-27 就发生过）。
+
+    只认 ``confirmed``：``pending``（待核验）说明退市状态还没核实，可能是
+    误登记，误取消会漏掉真实缺口。
+    """
+    try:
+        from stocks.models import DelistedStock
+
+        return {
+            item.code
+            for item in DelistedStock.objects.filter(
+                status=DelistedStock.STATUS_CONFIRMED
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("读取退市登记表失败，退市任务过滤未生效: %s", exc)
+        return set()
+
+
+def _cancel_delisted_tasks(queryset) -> int:
+    """把 queryset 里属于已确认退市股票的任务标记为「已取消」。
+
+    返回取消条数。退市表读不出来时不动任何任务（宁可留重复任务，也不误取消）。
+    """
+    import json as _json
+
+    codes = _delisted_code_set()
+    if not codes:
+        return 0
+
+    target_ids = []
+    for task in queryset.only('task_id', 'task_params'):
+        try:
+            params = _json.loads(task.task_params or '{}')
+        except (TypeError, ValueError):
+            continue
+        code = str(params.get('code') or '').strip()
+        if code in codes:
+            target_ids.append(task.task_id)
+
+    if not target_ids:
+        return 0
+    return int(
+        Task.objects.filter(task_id__in=target_ids).update(status='已取消') or 0
+    )
+
 # 列表 / 单条查询统一返回的字段，与 Mongo 时代的文档结构保持一致，
 # 前端与调用方无需改动。
 _FIELDS = (
     'task_id', 'task_type', 'task_desc', 'task_params',
     'priority', 'status', 'attempt', 'created_at', 'started_at', 'ended_at',
+    'load_job_id', 'load_status', 'loaded_rows', 'loaded_at', 'csv_path',
+    'error_message',
 )
 
 
@@ -199,6 +252,59 @@ class QtasksOrm:
                 logging.exception("更新任务 %s 状态时出错: %s", task_id, exc)
                 raise
 
+    def update_task_error(self, task_id: str, error_message: str) -> None:
+        """记录任务失败原因。
+
+        失败原因以前只进日志，界面上看不到「为什么失败」。写进任务表后，
+        熔断提示能直接给出最近一条真实报错。
+        """
+        text = str(error_message or '').strip()
+        if not text:
+            return
+        with _WRITE_LOCK:
+            try:
+                updated = Task.objects.filter(task_id=task_id).update(
+                    error_message=text[:2000]
+                )
+                if not updated:
+                    logging.warning("未找到任务 %s 或更新失败", task_id)
+                self._invalidate_caches()
+            except Exception as exc:
+                logging.exception("更新任务 %s 错误信息时出错: %s", task_id, exc)
+
+    def update_task_load_state(self, task_ids, *, load_job_id=None, load_status=None,
+                               loaded_rows=None, loaded_at=None, csv_path=None,
+                               error_message=None) -> int:
+        """批量更新任务的 CSV → ClickHouse 链路字段。
+
+        装载按数据集批量执行，一行任务只记录状态与关联 job，不重复记录整批
+        入库行数；``loaded_rows`` 仅保留给确需写单任务行数的调用方。
+        """
+        ids = [str(task_id) for task_id in (task_ids or []) if str(task_id or '').strip()]
+        if not ids:
+            return 0
+
+        fields: Dict[str, Any] = {}
+        if load_job_id is not None:
+            fields['load_job_id'] = load_job_id
+        if load_status is not None:
+            fields['load_status'] = load_status
+        if loaded_rows is not None:
+            fields['loaded_rows'] = int(loaded_rows or 0)
+        if loaded_at is not None:
+            fields['loaded_at'] = loaded_at
+        if csv_path is not None:
+            fields['csv_path'] = csv_path
+        if error_message is not None:
+            fields['error_message'] = error_message
+        if not fields:
+            return 0
+
+        with _WRITE_LOCK:
+            updated = Task.objects.filter(task_id__in=ids).update(**fields)
+            self._invalidate_caches()
+            return int(updated or 0)
+
     def update_task(self, task_id: str, task_desc: Optional[str] = None, task_params: Optional[str] = None,
                     priority: Optional[int] = None, status: Optional[str] = None) -> None:
         """按字段更新任务；未提供任何字段时直接返回。"""
@@ -286,6 +392,9 @@ class QtasksOrm:
 
         进程重启或队列异常退出后，数据库里可能留着没人认领的「处理中」；回收后
         下一次启动队列能继续消费。
+
+        已确认退市的股票会被单独标记为「已取消」而不是回收：退市股不再交易，
+        数据源永远抓不到，回收回来只会反复失败、反复重试，把队列拖到熔断。
         """
         qs = Task.objects.filter(status='处理中')
         if task_type:
@@ -293,9 +402,14 @@ class QtasksOrm:
 
         with _WRITE_LOCK:
             try:
-                updated = qs.update(status='待处理', started_at=None, ended_at=None)
-                if updated:
+                cancelled = _cancel_delisted_tasks(qs)
+                updated = qs.filter(status='处理中').update(
+                    status='待处理', started_at=None, ended_at=None
+                )
+                if updated or cancelled:
                     self._invalidate_caches()
+                if cancelled:
+                    logging.info("回收处理中任务时取消了 %s 条退市股任务", cancelled)
                 return int(updated or 0)
             except Exception as exc:
                 logging.error("回收处理中任务失败: error=%s", exc)

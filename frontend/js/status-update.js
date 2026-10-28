@@ -1116,6 +1116,24 @@
   const queueToggleBtn = document.getElementById('queueUpdateToggle');
   const queueStopBtn = document.getElementById('queueUpdateStop');
   const queueStatusEl = document.getElementById('queueUpdateStatus');
+  const queueAlertEl = document.getElementById('queueUpdateAlert');
+  const queueAlertTitleEl = document.getElementById('queueUpdateAlertTitle');
+  const queueAlertMessageEl = document.getElementById('queueUpdateAlertMessage');
+  const queueAlertFactsEl = document.getElementById('queueUpdateAlertFacts');
+  const queueAlertErrorEl = document.getElementById('queueUpdateAlertError');
+  const queueConsoleEl = document.getElementById('queueUpdateConsole');
+  const queueStateEl = document.getElementById('queueUpdateState');
+  const queueStateIconEl = document.getElementById('queueUpdateStateIcon');
+  const queueStateTextEl = document.getElementById('queueUpdateStateText');
+  const queueProgressValueEl = document.getElementById('queueUpdateProgressValue');
+  const queueProgressCountEl = document.getElementById('queueUpdateProgressCount');
+  const queueProgressCaptionEl = document.getElementById('queueUpdateProgressCaption');
+  const queueProgressTrackEl = document.getElementById('queueUpdateProgressTrack');
+  const queueProgressBarEl = document.getElementById('queueUpdateProgressBar');
+  const queueProgressActiveEl = document.getElementById('queueUpdateProgressActive');
+  const queueDoneCountEl = document.getElementById('queueUpdateDoneCount');
+  const queueProcessingCountEl = document.getElementById('queueUpdateProcessingCount');
+  const queuePendingCountEl = document.getElementById('queueUpdatePendingCount');
   const queueLoadStatusEl = document.getElementById('queueLoadStatus');
   const loadRetryBtn = document.getElementById('queueLoadRetry');
   const loadNowBtn = document.getElementById('queueLoadNow');
@@ -1130,6 +1148,87 @@
 	  const queueBlocksEl = document.getElementById('queueUpdateBlocks');
   const queueCurrentCodesEl = document.getElementById('queueUpdateCurrentCodes');
   let queuePaused = false;
+
+  const QUEUE_STATE_ICONS = {
+    idle: 'ri-stop-circle-line',
+    running: 'ri-loader-4-line',
+    paused: 'ri-pause-circle-line',
+    stopping: 'ri-loader-4-line',
+    stopped: 'ri-stop-circle-line',
+    completed: 'ri-checkbox-circle-fill',
+    error: 'ri-error-warning-line',
+    // 熔断：数据源持续故障导致队列自动停止
+    'circuit-break': 'ri-error-warning-line',
+  };
+
+  function setQueueButtonLabel(button, label) {
+    if (!button) return;
+    const labelEl = button.querySelector('[data-queue-action-label]');
+    if (labelEl) labelEl.textContent = label;
+    else button.textContent = label;
+  }
+
+  function setQueueState(state, label) {
+    const normalized = QUEUE_STATE_ICONS[state] ? state : 'idle';
+    if (queueConsoleEl) queueConsoleEl.dataset.queueState = normalized;
+    if (queueStateTextEl) queueStateTextEl.textContent = label || '空闲';
+    if (queueStateEl) {
+      queueStateEl.classList.remove('is-idle', 'is-running', 'is-paused', 'is-stopping', 'is-stopped', 'is-error', 'is-circuit-break');
+      queueStateEl.classList.add(`is-${normalized}`);
+      queueStateEl.setAttribute('aria-label', `任务队列状态：${label || '空闲'}`);
+    }
+    if (queueStateIconEl) {
+      queueStateIconEl.className = QUEUE_STATE_ICONS[normalized];
+    }
+  }
+
+  function setQueueButtonState(button, label, iconClass, busy = false) {
+    if (!button) return;
+    setQueueButtonLabel(button, label);
+    const icon = button.querySelector('i');
+    if (icon) icon.className = iconClass;
+    button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  }
+
+  function updateQueueToggleButton(stopping = false) {
+    setQueueButtonState(
+      queueToggleBtn,
+      stopping ? '结束中' : (queuePaused ? '继续' : '暂停'),
+      stopping ? 'ri-loader-4-line' : (queuePaused ? 'ri-play-line' : 'ri-pause-line'),
+      stopping
+    );
+  }
+
+  function applyQueueControls(qctrl = {}) {
+    const pendingCount = Number(qctrl.pending_count) || 0;
+    const processingCount = Number(qctrl.processing_count) || 0;
+    const stopping = !!qctrl.stopping;
+    // 保留后端的自愈判断：运行标记残留但没有处理中任务时，允许重新启动。
+    const queueLooksStale = !!qctrl.running
+      && !qctrl.paused
+      && !stopping
+      && processingCount === 0
+      && pendingCount > 0;
+    const running = !!qctrl.running && !queueLooksStale;
+    queuePaused = !!qctrl.paused;
+
+    updateQueueToggleButton(stopping);
+    setQueueButtonState(
+      queueStartBtn,
+      '启动',
+      'ri-play-fill'
+    );
+    setQueueButtonState(
+      queueStopBtn,
+      stopping ? '结束中' : '结束',
+      stopping ? 'ri-loader-4-line' : 'ri-stop-circle-line',
+      stopping
+    );
+
+    if (queueToggleBtn) queueToggleBtn.disabled = !running || stopping;
+    if (queueStartBtn) queueStartBtn.disabled = running || stopping;
+    if (queueStopBtn) queueStopBtn.disabled = !running || stopping;
+  }
 
   function normalizeCurrentItems(value) {
     if (Array.isArray(value)) {
@@ -1224,17 +1323,66 @@
     const pendingCount = state.pending_count ?? Math.max(0, totalCodes - updatedCount - activeItems.length);
     const processingCount = state.processing_count ?? activeItems.length;
     const remaining = Math.max(0, pendingCount);
+    const ratio = totalCodes > 0 ? Math.min(100, updatedCount / totalCodes * 100) : 0;
+    const activeRatio = totalCodes > 0
+      ? Math.min(Math.max(0, 100 - ratio), processingCount / totalCodes * 100)
+      : 0;
+    const displayPercent = totalCodes > 0 && (updatedCount < totalCodes || processingCount > 0)
+      ? Math.min(99, Math.round(ratio))
+      : Math.round(ratio);
+    const numberText = value => Number(value || 0).toLocaleString('zh-CN');
 
     renderProgressBlocks(targets.blocksEl, totalCodes, updatedCount, processingCount);
     renderCurrentItems(targets.currentEl, activeItems, options.idleText || '当前无任务');
 
+    if (queueProgressValueEl) queueProgressValueEl.textContent = totalCodes > 0
+      ? (updatedCount / totalCodes * 100).toFixed(1)
+      : '0';
+    if (queueProgressCountEl) {
+      queueProgressCountEl.textContent = `${numberText(updatedCount)} / ${numberText(totalCodes)} 个任务`;
+    }
+    if (queueProgressBarEl) queueProgressBarEl.style.width = `${ratio}%`;
+    if (queueProgressActiveEl) {
+      queueProgressActiveEl.style.left = `${ratio}%`;
+      queueProgressActiveEl.style.width = `${activeRatio}%`;
+      queueProgressActiveEl.style.minWidth = activeRatio > 0 ? '3px' : '0';
+    }
+    if (queueProgressTrackEl) {
+      queueProgressTrackEl.setAttribute('aria-valuenow', String(displayPercent));
+      queueProgressTrackEl.setAttribute(
+        'aria-valuetext',
+        `${numberText(updatedCount)} / ${numberText(totalCodes)} 个任务，${displayPercent}%`
+      );
+    }
+    if (queueDoneCountEl) queueDoneCountEl.textContent = numberText(updatedCount);
+    if (queueProcessingCountEl) queueProcessingCountEl.textContent = numberText(processingCount);
+    if (queuePendingCountEl) queuePendingCountEl.textContent = numberText(remaining);
+
+    if (queueProgressCaptionEl) {
+      if (totalCodes === 0) queueProgressCaptionEl.textContent = '等待任务启动';
+      else if (state.stopping) queueProgressCaptionEl.textContent = '正在结束队列';
+      else if (state.paused) queueProgressCaptionEl.textContent = '队列已暂停';
+      else if (!state.running && state.stopped && remaining > 0) queueProgressCaptionEl.textContent = '队列已停止';
+      else if (updatedCount >= totalCodes && processingCount === 0) queueProgressCaptionEl.textContent = '本轮任务已完成';
+      else if (state.running) queueProgressCaptionEl.textContent = '任务执行中';
+      else queueProgressCaptionEl.textContent = '等待继续';
+    }
+
     if (targets.summaryEl) {
-      if (!state.running && totalCodes === 0 && updatedCount === 0) {
-        targets.summaryEl.textContent = state.message || '等待任务启动';
+      if (totalCodes === 0) {
+        targets.summaryEl.textContent = '当前无下载任务';
+      } else if (state.stopping) {
+        targets.summaryEl.textContent = '正在等待处理中的任务收尾';
+      } else if (state.paused) {
+        targets.summaryEl.textContent = '队列已暂停，可点击“继续”恢复';
       } else if (!state.running && state.stopped && remaining > 0) {
-        targets.summaryEl.textContent = `已停止：已完成 ${updatedCount} 个，剩余 ${remaining} 个，点击“启动”继续`;
+        targets.summaryEl.textContent = `剩余 ${numberText(remaining)} 个，点击“启动”继续`;
+      } else if (activeItems.length > 0) {
+        targets.summaryEl.textContent = `正在处理 ${numberText(activeItems.length)} 个代码`;
+      } else if (updatedCount >= totalCodes && processingCount === 0) {
+        targets.summaryEl.textContent = '本轮任务已全部完成';
       } else {
-        targets.summaryEl.textContent = `已完成 ${updatedCount} 个，处理中 ${processingCount} 个，待处理 ${remaining} 个`;
+        targets.summaryEl.textContent = '等待下载任务';
       }
     }
   }
@@ -1252,28 +1400,141 @@
 	    updateQueueEstimate(qctrl);
 	  }
 
+	  // 熔断告警：队列因数据源持续故障自动停止时，把原因、阈值、影响范围和
+	  // 最近一次真实报错摆在最显眼的位置。状态行只有一句「队列已停止」，
+	  // 没人知道是接口挂了、限流了还是代码有问题。
+	  const QUEUE_TASK_TYPE_LABELS = {
+	    STOCK_Update: '股票日线',
+	    INDEX_Update: '指数日线',
+	    ETF_Update: 'ETF 日线',
+	    SW_INDEX_Update: '申万指数',
+	  };
+
+	  function queueTaskTypeLabel(taskType) {
+	    if (!taskType) return '';
+	    return QUEUE_TASK_TYPE_LABELS[taskType] || taskType;
+	  }
+
+	  function renderQueueAlert(qctrl = {}) {
+	    if (!queueAlertEl) return;
+	    const alert = qctrl.circuit_break || {};
+	    const message = alert.message || qctrl.circuit_break_message || '';
+	    if (!alert.active && !message) {
+	      queueAlertEl.hidden = true;
+	      queueAlertEl.removeAttribute('data-severity');
+	      return;
+	    }
+
+	    queueAlertEl.hidden = false;
+	    queueAlertEl.setAttribute('data-severity', 'error');
+
+	    const taskLabel = queueTaskTypeLabel(alert.task_type);
+	    if (queueAlertTitleEl) {
+	      queueAlertTitleEl.textContent = taskLabel
+	        ? `队列已熔断停止：${taskLabel}数据源异常`
+	        : '队列已熔断停止';
+	    }
+	    if (queueAlertMessageEl) {
+	      queueAlertMessageEl.textContent = message || '连续失败达到阈值，队列已自动停止。';
+	    }
+
+	    const facts = [];
+	    if (alert.task_type) {
+	      facts.push(['任务类型', `${taskLabel}（${alert.task_type}）`]);
+	    }
+	    if (alert.limit) {
+	      facts.push(['熔断阈值', `连续失败 ${alert.limit} 条且零成功`]);
+	    }
+	    if (typeof alert.failed_count === 'number') {
+	      facts.push(['本轮失败', `${alert.failed_count} 条`]);
+	    }
+	    if (typeof alert.success_count === 'number') {
+	      facts.push(['本轮成功', `${alert.success_count} 条`]);
+	    }
+	    if (typeof alert.pending_count === 'number') {
+	      facts.push(['保留待处理', `${alert.pending_count.toLocaleString('zh-CN')} 条`]);
+	    }
+	    if (alert.occurred_at) {
+	      facts.push(['发生时间', String(alert.occurred_at).replace('T', ' ').slice(0, 19)]);
+	    }
+	    if (queueAlertFactsEl) {
+	      queueAlertFactsEl.innerHTML = facts
+	        .map(([label, value]) =>
+	          `<div class="queue-console-alert-fact"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(String(value))}</dd></div>`
+	        )
+	        .join('');
+	    }
+
+	    if (queueAlertErrorEl) {
+	      const lastError = String(alert.last_error || '').trim();
+	      if (lastError) {
+	        queueAlertErrorEl.textContent = `最近一次失败原因：${lastError}`;
+	        queueAlertErrorEl.hidden = false;
+	      } else {
+	        queueAlertErrorEl.textContent = '';
+	        queueAlertErrorEl.hidden = true;
+	      }
+	    }
+	  }
+
 	  function updateQueueStatusText(qctrl = {}) {
 	    if (!queueStatusEl) return;
 	    const currentCodes = normalizeCurrentItems(qctrl.current_codes);
-	    const runFlag = qctrl.running ? '运行中' : (qctrl.stopped ? '已停止' : '空闲');
 	    const updatedCount = Number(qctrl.updated_count) || 0;
 	    const totalCodes = Number(qctrl.total_codes) || 0;
+	    const processingCount = Number(qctrl.processing_count) || 0;
 	    const pendingCount = qctrl.pending_count ?? Math.max(0, totalCodes - updatedCount - currentCodes.length);
-	    const ratio = totalCodes > 0 ? Math.min(100, Math.round(updatedCount / totalCodes * 100)) : 0;
-	    const progress = totalCodes > 0 ? `${updatedCount}/${totalCodes} (${ratio}%)` : '0/0 (0%)';
-	    const message = qctrl.message || '';
-	    // 失败自动重试的次数：不为 0 时提示一句，否则用户只看到失败数偏高
 	    const retried = Number(qctrl.retry_count) || 0;
-	    const retryHint = retried > 0 ? ` | 已自动重试 ${retried} 次` : '';
+	    const retryHint = retried > 0 ? `；已自动重试 ${retried} 次` : '';
+	    let state = 'idle';
+	    let stateLabel = '空闲';
+	    let message = '等待任务启动';
 
-	    if (!qctrl.running && qctrl.stopped && pendingCount > 0) {
-	      queueStatusEl.textContent = `状态：已停止 | 已完成 ${progress}，剩余 ${pendingCount} 个，点击“启动”继续${retryHint}`;
-	    } else if (!qctrl.running && totalCodes === 0 && message) {
-	      queueStatusEl.textContent = `状态：${runFlag} | ${message}`;
-	    } else {
-	      // 处理中/待处理已在下方 summary 展示，这里只留状态与总进度，避免重复
-	      queueStatusEl.textContent = `状态：${runFlag} | 进度：${progress}${retryHint}`;
+	    if (qctrl.stopping) {
+	      state = 'stopping';
+	      stateLabel = '结束中';
+	      message = '正在结束队列，处理中的任务会先完成收尾';
+	    } else if (qctrl.paused) {
+	      state = 'paused';
+	      stateLabel = '已暂停';
+	      message = '队列已暂停，点击“继续”恢复执行';
+	    } else if (qctrl.running) {
+	      state = 'running';
+	      stateLabel = '运行中';
+	      message = qctrl.message && !/队列运行中/.test(qctrl.message)
+	        ? qctrl.message
+	        : '队列正在按顺序执行下载任务';
+	    } else if (qctrl.stopped) {
+	      state = 'stopped';
+	      stateLabel = '已停止';
+	      // 熔断停止时用熔断文案，普通的停止才说「剩余 N 个任务」——
+	      // 「已停止」不说是谁停的、为什么停，剩下的话只能看告警块。
+	      const circuitBreak = qctrl.circuit_break || {};
+	      if (circuitBreak.active && circuitBreak.message) {
+	        state = 'circuit-break';
+	        stateLabel = '已熔断';
+	        message = circuitBreak.message;
+	      } else {
+	        message = pendingCount > 0
+	          ? `队列已停止，剩余 ${pendingCount.toLocaleString('zh-CN')} 个任务，点击“启动”继续`
+	          : '队列已停止';
+	      }
+	    } else if (
+	      totalCodes > 0
+	      && updatedCount >= totalCodes
+	      && processingCount === 0
+	      && pendingCount === 0
+	    ) {
+	      state = 'completed';
+	      stateLabel = '已完成';
+	      message = '本轮任务已全部完成';
+	    } else if (totalCodes === 0 && qctrl.message) {
+	      message = qctrl.message;
 	    }
+
+	    setQueueState(state, stateLabel);
+	    queueStatusEl.textContent = `${message}${retryHint}`;
+	    renderQueueAlert(qctrl);
 	  }
 
 	  // 装载状态：队列跑空后 CSV 才真正进 ClickHouse，任务「成功」不代表数据已入库。
@@ -1387,7 +1648,7 @@
 	    if (job.status === 'running') {
 	      const stage = LOAD_STAGE_LABELS[job.stage] || '处理中';
 	      const percent = Number(job.percent) || 0;
-	      queueLoadStatusEl.textContent = `装载：${stage} ${percent}%${table}`;
+	      queueLoadStatusEl.textContent = `装载：${stage} ${percent}%${table}${Number(job.queued_count) > 0 ? `，另有 ${job.queued_count} 个排队` : ''}`;
 	      queueLoadStatusEl.classList.add('busy');
 	      return;
 	    }
@@ -1500,7 +1761,18 @@
 	          coverageEl.textContent = '历史覆盖：查询失败';
 	          coverageEl.classList.add('error');
 	        } else if (coverage.state === 'stale') {
-	          coverageEl.append(`${coverage.total} 只里仅 ${coverage.covered} 只有 2015 年以来的历史 `);
+	          // 按上市日判定：只有「上市早于库里起点」的才算真缺历史。
+	          // 用固定日期（如 2015-02-01）会把上市晚的新 ETF 也算成缺失，
+	          // 报出「1714 只里仅 0 只有历史」这种吓人且错误的结论。
+	          const missing = coverage.missing ?? coverage.partial ?? 0;
+	          const covered = coverage.covered ?? 0;
+	          const total = coverage.total ?? 0;
+	          coverageEl.append(`${total} 只中 ${covered} 只历史完整`);
+	          if (missing > 0) {
+	            coverageEl.append(`，${missing} 只缺上市以来的历史 `);
+	          } else {
+	            coverageEl.append(' ');
+	          }
 	          const fillBtn = document.createElement('button');
 	          fillBtn.className = 'mini-load-link';
 	          fillBtn.type = 'button';
@@ -1528,9 +1800,26 @@
 	          });
 	          coverageEl.append(fillBtn);
 	          coverageEl.classList.add('stale');
+	        } else if (coverage.state === 'partial') {
+	          // 上市日还在后台采集，先说明白，别给出半截结论
+	          const known = coverage.listing_known ?? 0;
+	          coverageEl.textContent = `历史覆盖：正在统计上市日（${known}/${coverage.total}）`;
+	          coverageEl.classList.add('late');
 	        } else {
-	          coverageEl.textContent = `历史覆盖：${coverage.covered}/${coverage.total} 只有完整历史`;
-	          coverageEl.classList.add('ok');
+	          // 覆盖率高不等于没有缺口：93% 也意味着上百只缺历史，要说清楚。
+	          const young = coverage.young ?? 0;
+	          const missing = coverage.missing ?? 0;
+	          let text = `历史覆盖：${coverage.covered}/${coverage.total} 只有完整历史`;
+	          if (missing > 0) {
+	            text += `，${missing} 只缺上市以来的历史`;
+	            coverageEl.classList.add('late');
+	          } else {
+	            coverageEl.classList.add('ok');
+	          }
+	          if (young > 0) {
+	            text += `（${young} 只上市日待确认）`;
+	          }
+	          coverageEl.textContent = text;
 	        }
 	      }
 	    } catch (e) {
@@ -1617,11 +1906,10 @@
       updateDatabaseStatus(d.questdb, d.connection_pool);
       basicEl.textContent = d.stock_basic_count || 0;
 
-      // 初始化按钮文案
-	      if (queueToggleBtn) queueToggleBtn.textContent = queuePaused ? '继续' : '暂停';
-	      updateQueueVisualState(qctrl);
-	      updateQueueStatusText(qctrl);
-	    })
+      updateQueueVisualState(qctrl);
+      updateQueueStatusText(qctrl);
+      applyQueueControls(qctrl);
+    })
     .catch(err => {
       qdbEl.textContent = '异常';
       paramsEl.textContent = String(err);
@@ -1740,6 +2028,11 @@
   // 任务队列：启动 + 暂停/继续
   queueStartBtn?.addEventListener('click', async () => {
     try {
+      if (queueStartBtn) queueStartBtn.disabled = true;
+      if (queueToggleBtn) queueToggleBtn.disabled = true;
+      if (queueStopBtn) queueStopBtn.disabled = true;
+      setQueueButtonState(queueStartBtn, '启动中', 'ri-loader-4-line', true);
+      setQueueState('running', '启动中');
       queueStatusEl.textContent = '启动任务队列中...';
       const r = await fetch(`${API_BASE}/api/stocks/update/queue/start`, { method: 'POST' });
       let d = {};
@@ -1749,64 +2042,71 @@
         const displayMsg = d.message || msg;
         if (d.already_running) {
           queueStatusEl.textContent = displayMsg;
-          updateQueueVisualState({
+          const activeState = {
             running: true,
+            stopping: !!d.stopping,
+            paused: !!d.paused,
             total_codes: d.total_codes || 0,
             pending_count: d.pending_count || 0,
             processing_count: d.processing_count || 0,
             message: displayMsg
-          });
-          if (queueToggleBtn) {
-            queueToggleBtn.disabled = !!d.stopping;
-            queueToggleBtn.textContent = d.stopping ? '结束中' : '暂停';
-          }
-          if (queueStopBtn) queueStopBtn.disabled = !!d.stopping;
+          };
+          setQueueState(d.stopping ? 'stopping' : (d.paused ? 'paused' : 'running'), d.stopping ? '结束中' : (d.paused ? '已暂停' : '运行中'));
+          applyQueueControls(activeState);
           toast(displayMsg);
+          setTimeout(() => pollProgress(), 300);
           return;
         }
         queueStatusEl.textContent = d.no_pending ? displayMsg : `启动失败：${displayMsg}`;
-        updateQueueVisualState({
+        const inactiveState = {
           running: false,
+          stopped: !!d.no_pending,
+          paused: false,
           total_codes: d.total_codes || 0,
           pending_count: d.pending_count || 0,
           processing_count: d.processing_count || 0,
           message: displayMsg
-        });
-        if (queueToggleBtn) queueToggleBtn.disabled = true;
-        if (queueStopBtn) queueStopBtn.disabled = true;
+        };
+        setQueueState(d.no_pending ? 'stopped' : 'error', d.no_pending ? '已停止' : '启动失败');
+        applyQueueControls(inactiveState);
         toast(d.no_pending ? displayMsg : `任务队列启动失败：${displayMsg}`);
         return;
       }
       const delayText = (d.request_delay_min != null && d.request_delay_max != null)
         ? (Number(d.request_delay_max) > 0 ? `，每只后休息 ${d.request_delay_min}-${d.request_delay_max} 秒` : '，不额外休息')
         : '';
-      queueStatusEl.textContent = `已启动，待处理 ${d.pending_count ?? d.total_codes ?? 0} 个任务，并发 ${d.max_workers || '-'}${delayText}`;
-      updateQueueVisualState({
+      const startedState = {
         running: true,
+        stopped: false,
+        paused: false,
+        stopping: false,
         total_codes: d.total_codes || 0,
         updated_count: 0,
         pending_count: d.pending_count ?? d.total_codes ?? 0,
         processing_count: d.processing_count || 0,
         current_codes: [],
-        message: d.message || '队列运行中'
-      });
-      if (queueToggleBtn) {
-        queueToggleBtn.disabled = false;
-        queueToggleBtn.textContent = '暂停';
-      }
-      if (queueStopBtn) queueStopBtn.disabled = false;
-      queuePaused = false;
+        message: `已启动，待处理 ${d.pending_count ?? d.total_codes ?? 0} 个任务，并发 ${d.max_workers || '-'}${delayText}`
+      };
+      updateQueueVisualState(startedState);
+      updateQueueStatusText(startedState);
+      applyQueueControls(startedState);
       setTimeout(() => {
         pollProgress();
       }, 1000);
     } catch(e) {
+      setQueueState('error', '启动失败');
       queueStatusEl.textContent = `异常：${e.message || e}`;
+      applyQueueControls({ running: false, stopped: true, paused: false });
+      toast(`任务队列启动失败：${e.message || e}`);
     }
   });
 
   queueStopBtn?.addEventListener('click', async () => {
     try {
       queueStopBtn.disabled = true;
+      if (queueToggleBtn) queueToggleBtn.disabled = true;
+      setQueueButtonState(queueStopBtn, '结束中', 'ri-loader-4-line', true);
+      setQueueState('stopping', '结束中');
       queueStatusEl.textContent = '正在结束任务队列...';
       const r = await fetch(`${API_BASE}/api/stocks/update/queue/stop`, { method: 'POST' });
       let d = {};
@@ -1817,37 +2117,877 @@
 
       if (d.stopped) {
         queueStatusEl.textContent = d.message || '正在结束任务队列...';
-        if (queueToggleBtn) queueToggleBtn.disabled = true;
+        applyQueueControls({
+          running: true,
+          paused: false,
+          stopping: true,
+          pending_count: d.pending_count || 0,
+          processing_count: d.processing_count || 0
+        });
         toast(d.message || '已请求结束任务队列');
         setTimeout(() => pollProgress(), 300);
       } else {
         queueStatusEl.textContent = d.message || '任务队列当前未运行';
-        if (queueToggleBtn) queueToggleBtn.disabled = true;
-        queueStopBtn.disabled = true;
+        setQueueState('stopped', '已停止');
+        applyQueueControls({ running: false, stopped: true, paused: false });
         toast(d.message || '任务队列当前未运行');
       }
     } catch (e) {
-      queueStopBtn.disabled = false;
+      setQueueState('error', '结束失败');
       queueStatusEl.textContent = `结束失败：${e.message || e}`;
+      applyQueueControls({ running: true, paused: queuePaused, pending_count: 1, processing_count: 1 });
       toast(`结束任务队列失败：${e.message || e}`);
     }
   });
 
   queueToggleBtn?.addEventListener('click', async () => {
+    const previousPaused = queuePaused;
+    const targetPaused = !previousPaused;
     try {
-      const url = queuePaused ? `${API_BASE}/api/stocks/update/queue/resume` : `${API_BASE}/api/stocks/update/queue/pause`;
+      queueToggleBtn.disabled = true;
+      queuePaused = targetPaused;
+      updateQueueToggleButton();
+      setQueueState(targetPaused ? 'paused' : 'running', targetPaused ? '暂停中' : '继续中');
+      queueStatusEl.textContent = targetPaused ? '正在暂停任务队列...' : '正在继续任务队列...';
+      const url = targetPaused ? `${API_BASE}/api/stocks/update/queue/pause` : `${API_BASE}/api/stocks/update/queue/resume`;
       const r = await fetch(url, { method: 'POST' });
       let d = {};
-      try { d = await r.json(); } catch {}      queuePaused = !!d.paused;
-      if (queueToggleBtn) queueToggleBtn.textContent = queuePaused ? '继续' : '暂停';
-      queueStatusEl.textContent = queuePaused ? '已暂停队列' : '已继续队列';
+      try { d = await r.json(); } catch {}
+      if (!r.ok) throw new Error(d.error || d.detail || `HTTP ${r.status}`);
+      queuePaused = !!d.paused;
+      updateQueueToggleButton();
+      if (!d.running) {
+        setQueueState('stopped', '已停止');
+        queueStatusEl.textContent = '任务队列当前未运行';
+        applyQueueControls({ running: false, stopped: true, paused: false });
+      } else {
+        setQueueState(queuePaused ? 'paused' : 'running', queuePaused ? '已暂停' : '运行中');
+        queueStatusEl.textContent = queuePaused ? '队列已暂停，点击“继续”恢复执行' : '队列已继续执行';
+        if (queueToggleBtn) queueToggleBtn.disabled = false;
+      }
       toast(queuePaused ? '已暂停任务队列' : '已继续任务队列');
     } catch(e) {
-      toast('操作失败');
+      queuePaused = previousPaused;
+      updateQueueToggleButton();
+      setQueueState(queuePaused ? 'paused' : 'running', queuePaused ? '已暂停' : '运行中');
+      queueStatusEl.textContent = `操作失败：${e.message || e}`;
+      if (queueToggleBtn) queueToggleBtn.disabled = false;
+      toast(`任务队列操作失败：${e.message || e}`);
+    }
+  });
+
+  // 今日增量闭环：把「生成 → 下载 → CSV → ClickHouse」四个阶段放在同一张卡片里。
+  // 这块接口失败不能影响原有更新状态；总览与代码明细各自维护请求序号，避免慢响应覆盖新数据。
+  const incrementalClosureEl = document.getElementById('incrementalClosure');
+  const incrementalClosureDateEl = document.getElementById('incrementalClosureDate');
+  const incrementalClosureStatusEl = document.getElementById('incrementalClosureStatus');
+  const incrementalClosureRefreshBtn = document.getElementById('incrementalClosureRefresh');
+  const incrementalClosureUpdatedEl = document.getElementById('incrementalClosureUpdated');
+  const incrementalClosureErrorEl = document.getElementById('incrementalClosureError');
+  const incrementalClosureErrorTextEl = document.getElementById('incrementalClosureErrorText');
+  const incrementalClosureRetryBtn = document.getElementById('incrementalClosureRetry');
+  const incrementalClosureTableWrapEl = document.getElementById('incrementalClosureTableWrap');
+  const incrementalClosureDatasetsEl = document.getElementById('incrementalClosureDatasets');
+  const incrementalClosureEmptyEl = document.getElementById('incrementalClosureEmpty');
+  const incrementalMetricEls = {
+    generated: document.getElementById('incrementalMetricGenerated'),
+    downloaded: document.getElementById('incrementalMetricDownloaded'),
+    pending: document.getElementById('incrementalMetricPending'),
+    loaded: document.getElementById('incrementalMetricLoaded'),
+  };
+  const incrementalStageEls = {
+    generated: document.getElementById('incrementalStageGenerated'),
+    downloaded: document.getElementById('incrementalStageDownloaded'),
+    csv: document.getElementById('incrementalStageCsv'),
+    loaded: document.getElementById('incrementalStageLoaded'),
+  };
+  const INCREMENTAL_CLOSURE_POLL_MS = 10000;
+  const INCREMENTAL_DETAIL_PAGE_SIZE = 100;
+  let incrementalClosureSnapshot = null;
+  let incrementalClosureRequestSeq = 0;
+  let incrementalClosureLoading = false;
+  let incrementalClosureLoadedOnce = false;
+  let incrementalClosureLastAttemptAt = 0;
+  const incrementalClosureExpanded = new Set();
+  const incrementalClosureDetails = new Map();
+  const incrementalClosureDetailErrors = new Map();
+  const incrementalClosureDetailLoading = new Map();
+  const incrementalClosureDetailSeq = new Map();
+
+  function incrementalCount(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(0, number).toLocaleString('zh-CN') : '0';
+  }
+
+  function incrementalDateLabel(value) {
+    if (!value) return '今天';
+    const text = String(value);
+    const parts = text.split('-');
+    const date = new Date(`${text}T00:00:00`);
+    if (parts.length !== 3 || Number.isNaN(date.getTime())) return text;
+    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    return `${Number(parts[1])}月${Number(parts[2])}日 · ${weekdays[date.getDay()]}`;
+  }
+
+  function setIncrementalOverallStatus(label, tone) {
+    if (!incrementalClosureStatusEl) return;
+    incrementalClosureStatusEl.textContent = label;
+    incrementalClosureStatusEl.className = `incremental-overall-status ${tone || 'neutral'}`;
+  }
+
+  function setIncrementalMetric(key, value, note, tone) {
+    const el = incrementalMetricEls[key];
+    if (!el) return;
+    const strong = el.querySelector('strong');
+    const small = el.querySelector('small');
+    if (strong) strong.textContent = incrementalCount(value);
+    if (small) small.textContent = note;
+    el.classList.remove('is-active', 'is-success', 'is-warning', 'is-danger');
+    if (tone) el.classList.add(`is-${tone}`);
+  }
+
+  function setIncrementalStage(key, state, note) {
+    const el = incrementalStageEls[key];
+    if (!el) return;
+    const small = el.querySelector('small');
+    el.classList.remove('is-idle', 'is-complete', 'is-active', 'is-warning', 'is-error');
+    el.classList.add(`is-${state || 'idle'}`);
+    if (small) small.textContent = note;
+  }
+
+  function incrementalStatusTone(value) {
+    const text = String(value || '');
+    // 退市股的任务是「已取消」而不是失败：股票不再交易，本来就抓不到，
+    // 不该用危险色让人以为数据源又出问题了。
+    if (/已退市|已取消/.test(text)) return 'muted';
+    if (/失败|未产出|错误/.test(text)) return 'error';
+    if (/已入库|下载成功|已产出|完成/.test(text)) return 'success';
+    if (/下载中|装载中|生成中|处理中/.test(text)) return 'running';
+    if (/待|排队|未开始/.test(text)) return 'warning';
+    return 'neutral';
+  }
+
+  function createIncrementalStatusPill(text, tone, className = 'incremental-status-pill') {
+    const pill = document.createElement('span');
+    pill.className = `${className} tone-${tone || 'neutral'}`;
+    pill.textContent = text || '—';
+    return pill;
+  }
+
+  // 状态胶囊也是可分享的深链。下载、装载和失败分别落到实际操作区；
+  // 其余状态落到该数据集对应的更新卡片，避免所有状态都只能回到表格顶部。
+  const INCREMENTAL_DATASET_TARGETS = Object.freeze({
+    stock_daily: { tab: 'update', targetId: 'updateStockDailyCard', hint: '跳到股票日线更新' },
+    index_daily: { tab: 'update', targetId: 'updateIndexDailyCard', hint: '跳到指数日线更新' },
+    etf_daily: { tab: 'update', targetId: 'updateEtfCard', hint: '跳到 ETF 日线更新' },
+    fq_factor: { tab: 'update', targetId: 'updateFactorCard', hint: '跳到复权因子更新' },
+    etf_fq_factor: { tab: 'update', targetId: 'updateFactorCard', hint: '跳到 ETF 复权因子更新' },
+    stock_fin: { tab: 'update', targetId: 'updateFinancialDataCard', hint: '跳到金融数据更新' },
+    stock_index: { tab: 'update', targetId: 'updateIndexComponentsCard', hint: '跳到指数成份更新' },
+    sw_index: { tab: 'sw_data', targetId: 'sw_update', subTab: 'sw_update', hint: '跳到申万指数行情' },
+  });
+  let incrementalDeepLinkHighlightTimer = null;
+
+  function datasetNavigation(datasetId, status) {
+    const text = String(status || '');
+    if (text.includes('下载失败')) {
+      return {
+        kind: 'task-failed',
+        tab: 'task-monitor',
+        targetId: 'recentTasksTable',
+        filter: 'failed',
+        hash: '#task-monitor/failed',
+        title: '跳到失败任务',
+      };
+    }
+    // 「待入库」不跳走：它是「下载完成」与「已入库」之间的记账差，答案就在本表的代码明细里
+    // （哪几条任务没进库、卡在哪个状态）。跳到装载区没有可执行动作，跳到更新卡片更是死路。
+    if (text.includes('待入库')) {
+      return {
+        kind: 'expand',
+        datasetId,
+        title: '展开查看未入库的代码明细',
+      };
+    }
+    if (/装载失败|待装载|装载排队|装载中/.test(text)) {
+      return {
+        kind: 'load',
+        tab: 'update',
+        targetId: 'queueLoadStatus',
+        hash: '#update/load',
+        title: '跳到数据装载区',
+      };
+    }
+    if (/下载中|待下载/.test(text)) {
+      return {
+        kind: 'queue',
+        tab: 'update',
+        targetId: 'queueUpdateConsole',
+        hash: '#update/queue',
+        title: '跳到任务队列下载区',
+      };
+    }
+
+    const config = INCREMENTAL_DATASET_TARGETS[datasetId] || {
+      tab: 'update',
+      targetId: 'incrementalClosure',
+      hint: '跳到今日增量闭环',
+    };
+    return {
+      kind: 'dataset',
+      datasetId,
+      hash: `#update/dataset/${encodeURIComponent(datasetId)}`,
+      title: config.hint,
+      ...config,
+    };
+  }
+
+  function highlightIncrementalDeepLinkTarget(target) {
+    if (!(target instanceof HTMLElement)) return;
+    if (incrementalDeepLinkHighlightTimer) clearTimeout(incrementalDeepLinkHighlightTimer);
+    document.querySelectorAll('.incremental-deep-link-target').forEach(el => {
+      el.classList.remove('incremental-deep-link-target');
+    });
+    target.classList.add('incremental-deep-link-target');
+    incrementalDeepLinkHighlightTimer = setTimeout(() => {
+      target.classList.remove('incremental-deep-link-target');
+      incrementalDeepLinkHighlightTimer = null;
+    }, 1800);
+  }
+
+  function applyIncrementalNavigation(navigation) {
+    if (!navigation) return;
+    const tab = document.querySelector(`.sidebar .tab[data-target="${navigation.tab}"]`);
+    if (!tab) return;
+    if (!tab.classList.contains('active')) tab.click();
+
+    if (navigation.subTab) {
+      const subTab = document.querySelector(`#${navigation.tab} .tab-btn[data-tab="${navigation.subTab}"]`);
+      if (subTab && !subTab.classList.contains('active')) subTab.click();
+    }
+
+    if (navigation.filter === 'failed') {
+      const failedFilter = document.querySelector('#taskMonitorStats .stat-filter[data-filter="failed"]');
+      if (failedFilter && !failedFilter.classList.contains('active')) failedFilter.click();
+    }
+
+    const target = document.getElementById(navigation.targetId) || document.getElementById(navigation.tab);
+    if (!target) return;
+    const highlightTarget = target.closest('.card') || target;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+      if (highlightTarget instanceof HTMLElement) {
+        if (!highlightTarget.hasAttribute('tabindex')) highlightTarget.setAttribute('tabindex', '-1');
+        highlightTarget.focus({ preventScroll: true });
+      }
+      highlightIncrementalDeepLinkTarget(highlightTarget);
+    }));
+  }
+
+  function navigateIncrementalStatus(datasetId, status, options = {}) {
+    const navigation = datasetNavigation(datasetId, status);
+    if (options.syncHash !== false && window.location.hash !== navigation.hash) {
+      const method = options.replaceHistory ? 'replaceState' : 'pushState';
+      window.history[method](null, '', navigation.hash);
+    }
+    applyIncrementalNavigation(navigation);
+    return navigation;
+  }
+
+  function createIncrementalStatusLink(dataset) {
+    const datasetId = dataset.dataset_id;
+    const status = dataset.status || '—';
+    const navigation = datasetNavigation(datasetId, status);
+    // kind=expand 的状态（待入库）渲染成按钮：直接展开本行代码明细，不换页
+    const isExpand = navigation.kind === 'expand';
+    const link = document.createElement(isExpand ? 'button' : 'a');
+    link.className = isExpand
+      ? 'incremental-status-link is-expand'
+      : 'incremental-status-link';
+    link.dataset.datasetId = datasetId;
+    link.dataset.status = status;
+    link.setAttribute('aria-label', `${dataset.label || datasetId}：${status}，${navigation.title}`);
+    if (isExpand) {
+      // 复用表格已有的展开逻辑（data-action 委托），按钮本身就是那个切换器
+      link.type = 'button';
+      link.dataset.action = 'incremental-toggle-dataset';
+      link.dataset.datasetLabel = dataset.label || datasetId;
+      link.setAttribute(
+        'aria-expanded',
+        incrementalClosureExpanded.has(datasetId) ? 'true' : 'false',
+      );
+      link.title = incrementalClosureExpanded.has(datasetId)
+        ? '收起代码明细'
+        : navigation.title;
+    } else {
+      link.href = navigation.hash;
+      link.title = navigation.title;
+    }
+    link.appendChild(createIncrementalStatusPill(
+      status,
+      dataset.status_tone || incrementalStatusTone(status),
+    ));
+    const arrow = document.createElement('i');
+    arrow.className = isExpand ? 'ri-arrow-down-s-line' : 'ri-arrow-right-up-line';
+    arrow.setAttribute('aria-hidden', 'true');
+    link.appendChild(arrow);
+    return link;
+  }
+
+  function incrementalNavigationFromHash(hash) {
+    const value = String(hash || '').replace(/^#/, '');
+    if (value === 'update/queue') {
+      return { kind: 'queue', tab: 'update', targetId: 'queueUpdateConsole' };
+    }
+    if (value === 'update/load') {
+      return { kind: 'load', tab: 'update', targetId: 'queueLoadStatus' };
+    }
+    if (value === 'task-monitor/failed') {
+      return {
+        kind: 'task-failed',
+        tab: 'task-monitor',
+        targetId: 'recentTasksTable',
+        filter: 'failed',
+      };
+    }
+    const datasetMatch = value.match(/^update\/dataset\/([^/]+)$/);
+    if (datasetMatch) {
+      try {
+        return datasetNavigation(decodeURIComponent(datasetMatch[1]), '');
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function handleIncrementalHashNavigation() {
+    const navigation = incrementalNavigationFromHash(window.location.hash);
+    if (navigation) applyIncrementalNavigation(navigation);
+  }
+
+  function showIncrementalClosureError(message) {
+    if (!incrementalClosureErrorEl || !incrementalClosureErrorTextEl) return;
+    incrementalClosureErrorEl.hidden = false;
+    incrementalClosureErrorTextEl.textContent = message || '读取失败';
+  }
+
+  function clearIncrementalClosureError() {
+    if (incrementalClosureErrorEl) incrementalClosureErrorEl.hidden = true;
+  }
+
+  function setIncrementalClosureBusy(isBusy, quiet) {
+    if (incrementalClosureEl) incrementalClosureEl.setAttribute('aria-busy', isBusy ? 'true' : 'false');
+    if (incrementalClosureRefreshBtn) {
+      incrementalClosureRefreshBtn.disabled = isBusy;
+      incrementalClosureRefreshBtn.classList.toggle('is-loading', isBusy && !quiet);
+      const label = incrementalClosureRefreshBtn.querySelector('span');
+      if (label && !quiet) label.textContent = isBusy ? '刷新中' : '刷新';
+    }
+    if (incrementalClosureRetryBtn) incrementalClosureRetryBtn.disabled = isBusy;
+  }
+
+  function appendIncrementalCell(row, value, note, noteTone) {
+    const cell = document.createElement('td');
+    const valueEl = document.createElement('span');
+    valueEl.className = 'incremental-number';
+    if (noteTone === 'pending') valueEl.classList.add('is-pending');
+    if (noteTone === 'success') valueEl.classList.add('is-success');
+    valueEl.textContent = value;
+    cell.appendChild(valueEl);
+    if (note) {
+      const noteEl = document.createElement('span');
+      noteEl.className = `incremental-cell-note${noteTone === 'error' ? ' is-error' : ''}`;
+      noteEl.textContent = note;
+      cell.appendChild(noteEl);
+    }
+    row.appendChild(cell);
+    return cell;
+  }
+
+  function findIncrementalDataset(datasetId) {
+    return (incrementalClosureSnapshot?.datasets || []).find(item => item.dataset_id === datasetId) || null;
+  }
+
+  function buildIncrementalDetailRow(datasetId, label) {
+    const dataset = findIncrementalDataset(datasetId);
+    if (!dataset || !incrementalClosureExpanded.has(datasetId)) return null;
+
+    const row = document.createElement('tr');
+    row.className = 'incremental-detail-row';
+    row.dataset.detailFor = datasetId;
+    const outerCell = document.createElement('td');
+    outerCell.colSpan = 7;
+    const panel = document.createElement('div');
+    panel.className = 'incremental-code-panel';
+
+    const head = document.createElement('div');
+    head.className = 'incremental-code-panel-head';
+    const title = document.createElement('strong');
+    title.textContent = `${label || dataset.label || datasetId} · 代码明细`;
+    const meta = document.createElement('span');
+    const detail = incrementalClosureDetails.get(datasetId);
+    const total = Number(detail?.pagination?.total) || 0;
+    const shown = detail?.items?.length || 0;
+    meta.textContent = detail ? `显示 ${incrementalCount(shown)} / ${incrementalCount(total)} 条任务` : '正在读取';
+    head.append(title, meta);
+    panel.appendChild(head);
+
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'incremental-code-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'incremental-code-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    ['代码', '日期范围', '下载', 'CSV', '装载', '错误'].forEach(text => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = text;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    const detailError = incrementalClosureDetailErrors.get(datasetId);
+    const isLoading = incrementalClosureDetailLoading.has(datasetId);
+
+    if (!detail && isLoading) {
+      const loadingRow = document.createElement('tr');
+      const loadingCell = document.createElement('td');
+      loadingCell.colSpan = 6;
+      loadingCell.className = 'incremental-code-message';
+      loadingCell.textContent = '正在读取代码明细…';
+      loadingRow.appendChild(loadingCell);
+      tbody.appendChild(loadingRow);
+    } else if (!detail && detailError) {
+      const errorRow = document.createElement('tr');
+      const errorCell = document.createElement('td');
+      errorCell.colSpan = 6;
+      errorCell.className = 'incremental-code-message is-error';
+      errorCell.textContent = `代码明细读取失败：${detailError}`;
+      errorRow.appendChild(errorCell);
+      tbody.appendChild(errorRow);
+    } else if (!detail?.items?.length) {
+      const emptyRow = document.createElement('tr');
+      const emptyCell = document.createElement('td');
+      emptyCell.colSpan = 6;
+      emptyCell.className = 'incremental-code-message';
+      emptyCell.textContent = '该数据集今天没有代码明细';
+      emptyRow.appendChild(emptyCell);
+      tbody.appendChild(emptyRow);
+    } else {
+      detail.items.forEach(item => {
+        const itemRow = document.createElement('tr');
+        const codeCell = document.createElement('td');
+        const code = document.createElement('span');
+        code.className = 'incremental-code';
+        code.textContent = item.code || '—';
+        codeCell.appendChild(code);
+        itemRow.appendChild(codeCell);
+
+        const dateCell = document.createElement('td');
+        dateCell.textContent = item.date_range || '—';
+        itemRow.appendChild(dateCell);
+
+        [item.download_status, item.csv_status, item.load_status].forEach(status => {
+          const statusCell = document.createElement('td');
+          statusCell.appendChild(createIncrementalStatusPill(
+            status || '—',
+            incrementalStatusTone(status),
+            'incremental-code-status',
+          ));
+          itemRow.appendChild(statusCell);
+        });
+
+        const errorCell = document.createElement('td');
+        const error = item.error || '';
+        errorCell.className = error ? 'incremental-code-error' : '';
+        errorCell.textContent = error || '—';
+        errorCell.title = error;
+        itemRow.appendChild(errorCell);
+        tbody.appendChild(itemRow);
+      });
+    }
+
+    if (detailError && detail?.items?.length) {
+      const errorRow = document.createElement('tr');
+      const errorCell = document.createElement('td');
+      errorCell.colSpan = 6;
+      errorCell.className = 'incremental-code-message is-error';
+      errorCell.textContent = `刷新失败，正在显示上次结果：${detailError}`;
+      errorRow.appendChild(errorCell);
+      tbody.appendChild(errorRow);
+    }
+
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    panel.appendChild(tableWrap);
+
+    if (detail?.pagination?.has_more) {
+      const more = document.createElement('div');
+      more.className = 'incremental-code-more';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'btn outline';
+      moreBtn.dataset.action = 'incremental-load-more';
+      moreBtn.dataset.datasetId = datasetId;
+      moreBtn.disabled = isLoading;
+      moreBtn.textContent = isLoading ? '加载中…' : '加载更多';
+      more.appendChild(moreBtn);
+      panel.appendChild(more);
+    }
+
+    outerCell.appendChild(panel);
+    row.appendChild(outerCell);
+    return row;
+  }
+
+  function replaceIncrementalDetailRow(datasetId, label) {
+    if (!incrementalClosureDatasetsEl || !incrementalClosureExpanded.has(datasetId)) return;
+    const oldRow = Array.from(
+      incrementalClosureDatasetsEl.querySelectorAll('.incremental-detail-row')
+    ).find(row => row.dataset.detailFor === datasetId);
+    const nextRow = buildIncrementalDetailRow(datasetId, label);
+    if (oldRow && nextRow) oldRow.replaceWith(nextRow);
+    else if (oldRow) oldRow.remove();
+  }
+
+  async function loadIncrementalDatasetDetails(datasetId, label, options = {}) {
+    const { page = 1, append = false, force = false } = options;
+    if (!datasetId || incrementalClosureDetailLoading.has(datasetId)) return;
+    const cached = incrementalClosureDetails.get(datasetId);
+    if (!force && !append && cached) {
+      replaceIncrementalDetailRow(datasetId, label);
+      return;
+    }
+    if (append && !cached?.pagination?.has_more) return;
+
+    const requestSeq = (incrementalClosureDetailSeq.get(datasetId) || 0) + 1;
+    incrementalClosureDetailSeq.set(datasetId, requestSeq);
+    incrementalClosureDetailLoading.set(datasetId, requestSeq);
+    incrementalClosureDetailErrors.delete(datasetId);
+    replaceIncrementalDetailRow(datasetId, label);
+
+    try {
+      const query = new URLSearchParams({
+        dataset_id: datasetId,
+        page: String(page),
+        page_size: String(INCREMENTAL_DETAIL_PAGE_SIZE),
+      });
+      const res = await fetch(`${API_BASE}/api/stocks/update/incremental/status?${query}`);
+      let data = {};
+      try { data = await res.json(); } catch {}
+      if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+      if (incrementalClosureDetailSeq.get(datasetId) !== requestSeq) return;
+
+      const previousItems = append ? (incrementalClosureDetails.get(datasetId)?.items || []) : [];
+      incrementalClosureDetails.set(datasetId, {
+        items: previousItems.concat(Array.isArray(data.items) ? data.items : []),
+        pagination: data.pagination || null,
+      });
+    } catch (error) {
+      if (incrementalClosureDetailSeq.get(datasetId) === requestSeq) {
+        incrementalClosureDetailErrors.set(datasetId, error.message || String(error));
+      }
+    } finally {
+      if (incrementalClosureDetailLoading.get(datasetId) === requestSeq) {
+        incrementalClosureDetailLoading.delete(datasetId);
+      }
+      replaceIncrementalDetailRow(datasetId, label);
+    }
+  }
+
+  function renderIncrementalClosure(data) {
+    const summary = data.summary || {};
+    const datasets = Array.isArray(data.datasets) ? data.datasets : [];
+    const firstLoad = !incrementalClosureLoadedOnce;
+    const generated = Number(summary.generated) || 0;
+    const downloadCompleted = Number(summary.download_completed) || 0;
+    const downloadFailed = Number(summary.download_failed) || 0;
+    const csvProduced = Number(summary.csv_produced) || 0;
+    const pendingLoadFiles = Number(summary.pending_load_files) || 0;
+    const loadedRows = Number(summary.loaded_rows) || 0;
+    const loadedCodes = Number(summary.loaded_codes) || 0;
+
+    incrementalClosureSnapshot = data;
+    incrementalClosureLoadedOnce = true;
+    clearIncrementalClosureError();
+    if (incrementalClosureDateEl) {
+      incrementalClosureDateEl.textContent = incrementalDateLabel(data.date);
+      incrementalClosureDateEl.title = data.date || '';
+    }
+
+    const tones = datasets.map(item => item.status_tone);
+    let overallLabel = '暂无任务';
+    let overallTone = 'neutral';
+    if (tones.includes('error') || downloadFailed > 0) {
+      overallLabel = '有异常';
+      overallTone = 'error';
+    } else if (tones.includes('running')) {
+      overallLabel = '处理中';
+      overallTone = 'running';
+    } else if (pendingLoadFiles > 0) {
+      overallLabel = '待装载';
+      overallTone = 'warning';
+    } else if (downloadCompleted > loadedCodes) {
+      overallLabel = '待入库';
+      overallTone = 'warning';
+    } else if (tones.includes('warning')) {
+      overallLabel = '待处理';
+      overallTone = 'warning';
+    } else if (generated > 0 || downloadCompleted > 0 || loadedCodes > 0) {
+      overallLabel = '已闭环';
+      overallTone = 'success';
+    }
+    setIncrementalOverallStatus(overallLabel, overallTone);
+
+    setIncrementalMetric(
+      'generated', generated,
+      generated > 0 ? `${datasets.length} 个数据集有任务` : '今天暂无新任务',
+      generated > 0 ? 'active' : '',
+    );
+    setIncrementalMetric(
+      'downloaded', downloadCompleted,
+      downloadFailed > 0 ? `${incrementalCount(downloadFailed)} 个失败` : '按实际完成时间',
+      downloadFailed > 0 ? 'danger' : (downloadCompleted > 0 ? 'success' : ''),
+    );
+    setIncrementalMetric(
+      'pending', pendingLoadFiles,
+      pendingLoadFiles > 0 ? '当前待处理文件' : '当前没有待装载文件',
+      pendingLoadFiles > 0 ? 'warning' : '',
+    );
+    setIncrementalMetric(
+      'loaded', loadedCodes,
+      `${incrementalCount(loadedRows)} 行已写入 ClickHouse`,
+      loadedCodes > 0 ? 'success' : '',
+    );
+
+    const hasDownloadActivity = tones.includes('running') || tones.includes('warning');
+    setIncrementalStage(
+      'generated', generated > 0 ? 'complete' : 'idle',
+      generated > 0 ? `${incrementalCount(generated)} 个任务` : '今日无新任务',
+    );
+    setIncrementalStage(
+      'downloaded',
+      downloadCompleted > 0 ? 'complete' : (downloadFailed > 0 ? 'error' : (hasDownloadActivity ? 'active' : 'idle')),
+      downloadFailed > 0
+        ? `${incrementalCount(downloadCompleted)} 完成 · ${incrementalCount(downloadFailed)} 失败`
+        : `${incrementalCount(downloadCompleted)} 个完成`,
+    );
+    setIncrementalStage(
+      'csv', csvProduced > 0 ? 'complete' : (downloadCompleted > 0 ? 'active' : 'idle'),
+      `${incrementalCount(csvProduced)} 个 CSV`,
+    );
+    setIncrementalStage(
+      'loaded',
+      pendingLoadFiles > 0 ? 'warning' : (loadedCodes > 0 ? 'complete' : (downloadCompleted > 0 ? 'active' : 'idle')),
+      `${incrementalCount(loadedCodes)} 只 · ${incrementalCount(loadedRows)} 行`,
+    );
+
+    const visibleIds = new Set(datasets.map(item => item.dataset_id));
+    Array.from(incrementalClosureExpanded).forEach(datasetId => {
+      if (!visibleIds.has(datasetId)) incrementalClosureExpanded.delete(datasetId);
+    });
+    if (firstLoad) {
+      const defaultDataset = datasets.find(item => item.dataset_id === 'stock_daily');
+      if (defaultDataset) incrementalClosureExpanded.add('stock_daily');
+    }
+
+    if (incrementalClosureDatasetsEl) {
+      incrementalClosureDatasetsEl.replaceChildren();
+      const detailLoads = [];
+      datasets.forEach(dataset => {
+        const datasetId = dataset.dataset_id;
+        const label = dataset.label || datasetId;
+        const row = document.createElement('tr');
+        row.dataset.datasetId = datasetId;
+
+        const nameCell = document.createElement('td');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'incremental-dataset-toggle';
+        toggle.dataset.action = 'incremental-toggle-dataset';
+        toggle.dataset.datasetId = datasetId;
+        toggle.dataset.datasetLabel = label;
+        toggle.setAttribute('aria-expanded', incrementalClosureExpanded.has(datasetId) ? 'true' : 'false');
+        toggle.setAttribute('aria-controls', `incrementalDetail-${datasetId}`);
+        toggle.title = incrementalClosureExpanded.has(datasetId) ? '收起代码明细' : '展开代码明细';
+        const nameCopy = document.createElement('span');
+        const name = document.createElement('strong');
+        name.textContent = label;
+        const id = document.createElement('small');
+        id.textContent = datasetId;
+        nameCopy.append(name, id);
+        const chevron = document.createElement('i');
+        chevron.className = 'ri-arrow-down-s-line';
+        chevron.setAttribute('aria-hidden', 'true');
+        toggle.append(nameCopy, chevron);
+        nameCell.appendChild(toggle);
+        row.appendChild(nameCell);
+
+        appendIncrementalCell(row, incrementalCount(dataset.generated), '', '');
+        appendIncrementalCell(
+          row,
+          incrementalCount(dataset.download_completed),
+          Number(dataset.download_failed) > 0 ? `${incrementalCount(dataset.download_failed)} 失败` : '',
+          Number(dataset.download_failed) > 0 ? 'error' : 'success',
+        );
+        appendIncrementalCell(
+          row,
+          incrementalCount(dataset.pending_load_files),
+          Number(dataset.pending_load_files) > 0 ? '文件' : '',
+          Number(dataset.pending_load_files) > 0 ? 'pending' : '',
+        );
+        appendIncrementalCell(
+          row,
+          incrementalCount(dataset.loaded_codes),
+          Number(dataset.loaded_rows) > 0 ? `${incrementalCount(dataset.loaded_rows)} 行` : '',
+          Number(dataset.loaded_codes) > 0 ? 'success' : '',
+        );
+        const latestCell = document.createElement('td');
+        latestCell.textContent = dataset.table_latest_date || '—';
+        row.appendChild(latestCell);
+        const statusCell = document.createElement('td');
+        statusCell.className = 'incremental-status-cell';
+        statusCell.appendChild(createIncrementalStatusLink(dataset));
+        row.appendChild(statusCell);
+        incrementalClosureDatasetsEl.appendChild(row);
+
+        if (incrementalClosureExpanded.has(datasetId)) {
+          const detailRow = buildIncrementalDetailRow(datasetId, label);
+          if (detailRow) {
+            detailRow.id = `incrementalDetail-${datasetId}`;
+            incrementalClosureDatasetsEl.appendChild(detailRow);
+          }
+          if (!incrementalClosureDetails.has(datasetId) && !incrementalClosureDetailLoading.has(datasetId)) {
+            detailLoads.push({ datasetId, label });
+          }
+        }
+      });
+      detailLoads.forEach(({ datasetId, label }) => {
+        loadIncrementalDatasetDetails(datasetId, label);
+      });
+    }
+
+    const isEmpty = datasets.length === 0 && generated === 0;
+    if (incrementalClosureTableWrapEl) incrementalClosureTableWrapEl.hidden = isEmpty;
+    if (incrementalClosureEmptyEl) incrementalClosureEmptyEl.hidden = !isEmpty;
+    if (incrementalClosureUpdatedEl) {
+      const updatedAt = new Date();
+      incrementalClosureUpdatedEl.textContent = `更新于 ${updatedAt.toLocaleTimeString('zh-CN', {
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      })}`;
+    }
+  }
+
+  async function loadIncrementalClosure(options = {}) {
+    if (!incrementalClosureEl) return;
+    const { quiet = false, throttle = false, forceDetails = false } = options;
+    const now = Date.now();
+    if (throttle && now - incrementalClosureLastAttemptAt < INCREMENTAL_CLOSURE_POLL_MS) return;
+    if (incrementalClosureLoading) return;
+
+    incrementalClosureLoading = true;
+    incrementalClosureLastAttemptAt = now;
+    const requestSeq = ++incrementalClosureRequestSeq;
+    setIncrementalClosureBusy(true, quiet);
+    if (!quiet && !incrementalClosureSnapshot) setIncrementalOverallStatus('读取中', 'neutral');
+
+    try {
+      const res = await fetch(`${API_BASE}/api/stocks/update/incremental/status?page=1&page_size=20`);
+      let data = {};
+      try { data = await res.json(); } catch {}
+      if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+      if (requestSeq !== incrementalClosureRequestSeq) return;
+      renderIncrementalClosure(data);
+
+      Array.from(incrementalClosureExpanded).forEach(datasetId => {
+        const dataset = findIncrementalDataset(datasetId);
+        if (dataset) loadIncrementalDatasetDetails(datasetId, dataset.label, { force: forceDetails });
+      });
+    } catch (error) {
+      if (requestSeq !== incrementalClosureRequestSeq) return;
+      const message = error.message || String(error);
+      showIncrementalClosureError(`今日增量闭环读取失败：${message}`);
+      if (!incrementalClosureSnapshot) {
+        setIncrementalOverallStatus('读取失败', 'error');
+        if (incrementalClosureTableWrapEl) incrementalClosureTableWrapEl.hidden = true;
+        if (incrementalClosureEmptyEl) incrementalClosureEmptyEl.hidden = true;
+        if (incrementalClosureUpdatedEl) incrementalClosureUpdatedEl.textContent = '刷新失败';
+        Object.entries(incrementalMetricEls).forEach(([key, el]) => {
+          const small = el?.querySelector('small');
+          if (small) small.textContent = key === 'pending' ? '当前待处理' : '读取失败';
+        });
+        Object.values(incrementalStageEls).forEach(el => {
+          const small = el?.querySelector('small');
+          if (small) small.textContent = '读取失败';
+        });
+      }
+    } finally {
+      if (requestSeq === incrementalClosureRequestSeq) {
+        incrementalClosureLoading = false;
+        setIncrementalClosureBusy(false, quiet);
+      }
+    }
+  }
+
+  incrementalClosureRefreshBtn?.addEventListener('click', () => {
+    loadIncrementalClosure({ forceDetails: true });
+  });
+  incrementalClosureRetryBtn?.addEventListener('click', () => {
+    loadIncrementalClosure({ forceDetails: true });
+  });
+  incrementalClosureDatasetsEl?.addEventListener('click', event => {
+    const statusLink = event.target.closest('.incremental-status-link');
+    // is-expand 的状态胶囊是「就地展开」按钮，交给下面的 data-action 分支处理，不走跳转
+    if (statusLink && !statusLink.classList.contains('is-expand')
+        && incrementalClosureDatasetsEl.contains(statusLink)) {
+      event.preventDefault();
+      const datasetId = statusLink.dataset.datasetId;
+      const dataset = findIncrementalDataset(datasetId);
+      navigateIncrementalStatus(datasetId, dataset?.status || statusLink.dataset.status);
+      return;
+    }
+    const actionEl = event.target.closest('[data-action]');
+    if (!actionEl || !incrementalClosureDatasetsEl.contains(actionEl)) return;
+    const datasetId = actionEl.dataset.datasetId;
+    const label = actionEl.dataset.datasetLabel || findIncrementalDataset(datasetId)?.label || datasetId;
+    if (actionEl.dataset.action === 'incremental-toggle-dataset') {
+      if (incrementalClosureExpanded.has(datasetId)) {
+        incrementalClosureExpanded.delete(datasetId);
+        const detailRow = Array.from(
+          incrementalClosureDatasetsEl.querySelectorAll('.incremental-detail-row')
+        ).find(row => row.dataset.detailFor === datasetId);
+        detailRow?.remove();
+        actionEl.setAttribute('aria-expanded', 'false');
+        actionEl.title = '展开代码明细';
+      } else {
+        incrementalClosureExpanded.add(datasetId);
+        actionEl.setAttribute('aria-expanded', 'true');
+        actionEl.title = '收起代码明细';
+        const mainRow = actionEl.closest('tr');
+        const detailRow = buildIncrementalDetailRow(datasetId, label);
+        if (mainRow && detailRow) {
+          detailRow.id = `incrementalDetail-${datasetId}`;
+          mainRow.after(detailRow);
+        }
+        loadIncrementalDatasetDetails(datasetId, label);
+      }
+      return;
+    }
+    if (actionEl.dataset.action === 'incremental-load-more') {
+      const page = (Number(incrementalClosureDetails.get(datasetId)?.pagination?.page) || 1) + 1;
+      loadIncrementalDatasetDetails(datasetId, label, { page, append: true });
     }
   });
 
   const updateTab = document.querySelector('.sidebar .tab[data-target="update"]');
+
+  window.addEventListener('hashchange', handleIncrementalHashNavigation);
+  if (/^#(?:update\/|task-monitor\/failed$)/.test(window.location.hash)) {
+    requestAnimationFrame(handleIncrementalHashNavigation);
+  }
 
   async function loadStatus(){
     try {
@@ -1855,15 +2995,15 @@
       const data = await res.json();
       const qdb = data.questdb || {};
       const qctrl = data.queue_controller || {};
-      queuePaused = !!qctrl.paused;
-      if (queueToggleBtn) queueToggleBtn.textContent = queuePaused ? '继续' : '暂停';
-	      updateDatabaseStatus(qdb, data.connection_pool);
-	      basicEl.textContent = data.stock_basic_count ?? 0;
-	      updateQueueVisualState(qctrl);
-	      updateQueueStatusText(qctrl);
-	      renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
-	      loadFreshness();
-	    } catch(e) {
+      updateDatabaseStatus(qdb, data.connection_pool);
+      basicEl.textContent = data.stock_basic_count ?? 0;
+      updateQueueVisualState(qctrl);
+      updateQueueStatusText(qctrl);
+      applyQueueControls(qctrl);
+      renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
+      loadFreshness();
+      loadIncrementalClosure();
+    } catch(e) {
       qdbEl.textContent = '加载失败';
       paramsEl.textContent = '-';
       paramsEl.classList.remove('ok');
@@ -1888,27 +3028,12 @@
       // 原有全量状态
       fullStatusEl.textContent = `状态：${runFlag} | 当前：${cur}`;
       // 新增任务队列状态（从 queue_controller 取状态）
-	      updateQueueStatusText(data.queue_controller || {});
-      updateQueueVisualState(data.queue_controller || {});
+      const qctrl = data.queue_controller || {};
+      updateQueueStatusText(qctrl);
+      updateQueueVisualState(qctrl);
+      applyQueueControls(qctrl);
       renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
-      // 切换按钮可用性与文案
-      const qctrlForButtons = data.queue_controller || {};
-      const buttonPendingCount = qctrlForButtons.pending_count || 0;
-      const buttonProcessingCount = qctrlForButtons.processing_count || 0;
-      const queueLooksStale = !!qctrlForButtons.running && buttonProcessingCount === 0 && buttonPendingCount > 0;
-      const stopping = !!qctrlForButtons.stopping;
-      const running = !!qctrlForButtons.running && !queueLooksStale;
-      queuePaused = !!(data.queue_controller?.paused);
-      if (queueToggleBtn) {
-        queueToggleBtn.disabled = !running || stopping;
-        queueToggleBtn.textContent = stopping ? '结束中' : (queuePaused ? '继续' : '暂停');
-      }
-      if (queueStartBtn) {
-        queueStartBtn.disabled = running || stopping; // 真正运行中或结束中不可再次启动
-      }
-      if (queueStopBtn) {
-        queueStopBtn.disabled = !running || stopping;
-      }
+      loadIncrementalClosure({ quiet: true, throttle: true });
     } catch(e) {}
   }
 
@@ -1983,6 +3108,7 @@
   manualRefreshBtn?.addEventListener('click', function() {
     pollProgress();
     loadFreshness(true);
+    loadIncrementalClosure({ forceDetails: true });
   });
   
   // 初始化设置
@@ -2239,6 +3365,7 @@
               <li>跳过·无新增区间：${preview.skipped_no_range ?? 0}</li>
               <li>跳过·均为非交易日：${preview.skipped_non_trading ?? 0}</li>
               <li>跳过·已存在相同任务：${preview.skipped_duplicate ?? 0}</li>
+              <li>跳过·已确认退市：${preview.skipped_delisted ?? 0}</li>
             </ul>
             <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只入队，由「任务队列更新」实际执行下载。</p>
           `,

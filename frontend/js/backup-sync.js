@@ -794,9 +794,144 @@
     });
   }
 
+  // ETF 日线恢复：按代码落盘（data/etf_daily/<code>.csv 完整 + data/etf_daily_append 增量），
+  // 与股票/申万共用三条链路：合并后导入（runLoadPipeline）/ 整目录导入（process_all）/ 逐文件（process）。
+  // 日常增量入库不需要来这里——队列跑空会自动装载，装载区的「立即装载」也覆盖 etf_daily；
+  // 这个入口是给「从备份目录重建 ETF 历史」用的。
+  const etfFileName = qs('#etfFileName');
+  const etfRestoreStatus = qs('#etfRestoreStatus');
+  const etfRestoreBtn = qs('#etfRestoreBtn');
+  const etfRestoreAllBtn = qs('#etfRestoreAllBtn');
+  const etfPipelineBtn = qs('#etfPipelineBtn');
+  const etfRestoreProgressContainer = qs('#etfRestoreProgressContainer');
+  const etfRestoreProgressBar = qs('#etfRestoreProgressBar');
+  const etfRestoreProgressText = qs('#etfRestoreProgressText');
+  const etfPipelineProgressContainer = qs('#etfPipelineProgressContainer');
+  const etfPipelineProgressBar = qs('#etfPipelineProgressBar');
+  const etfPipelineProgressText = qs('#etfPipelineProgressText');
+  const etfPipelineStageText = qs('#etfPipelineStageText');
+  const etfPipelineLog = qs('#etfPipelineLog');
+
+  function etfDataDir() {
+    return (etfFileName?.value.trim() || 'data/etf_daily').replace(/[\\/]+$/, '');
+  }
+
+  if (etfPipelineBtn) {
+    etfPipelineBtn.addEventListener('click', () => {
+      const mainPath = etfDataDir();
+      // 与股票一致：只有 ..._daily 目录有 append 暂存目录，其他备份目录按「无增量」处理
+      runLoadPipeline({
+        mainPath,
+        appendPath: mainPath.endsWith('daily') ? `${mainPath}_append` : mainPath,
+        tableName: 'etf_daily',
+        button: etfPipelineBtn,
+        statusEl: etfRestoreStatus,
+        progressContainer: etfPipelineProgressContainer,
+        progressBar: etfPipelineProgressBar,
+        progressText: etfPipelineProgressText,
+        stageText: etfPipelineStageText,
+        logEl: etfPipelineLog,
+        logSource: 'ETF',
+      });
+    });
+  }
+
+  if (etfRestoreAllBtn) {
+    etfRestoreAllBtn.addEventListener('click', () => {
+      runRestoreAllTask({
+        path: etfDataDir(),
+        tableName: 'etf_daily',
+        dataType: 'ETF 日线',
+        statusElement: etfRestoreStatus,
+        progressContainer: etfRestoreProgressContainer,
+        progressBar: etfRestoreProgressBar,
+        progressText: etfRestoreProgressText,
+        buttons: [etfRestoreBtn, etfRestoreAllBtn, etfPipelineBtn],
+        initialMessage: '正在合并目录下的 ETF 日线 CSV 为 all.csv ...',
+        showMergedFile: true,
+      });
+    });
+  }
+
+  if (etfRestoreBtn) {
+    etfRestoreBtn.addEventListener('click', async () => {
+      const path = etfDataDir();
+      try {
+        etfRestoreBtn.disabled = true;
+        etfRestoreStatus.textContent = '正在执行恢复...';
+        addLogEntry('', `开始恢复 ETF 日线，路径: ${path}`, 'info', null, null, 'ETF');
+        addLogEntry('', '正在查询路径下的 ETF 文件...', 'info', null, null, 'ETF');
+
+        const response = await fetch(`${API_BASE}/api/restore/get_stock_files/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        });
+        if (!response.ok) {
+          throw new Error(`API请求失败: ${response.status}`);
+        }
+        const data = await response.json();
+
+        if (data.success && data.stock_codes && data.stock_codes.length > 0) {
+          addLogEntry('', `成功获取 ${data.stock_codes.length} 个 ETF 代码`, 'info', null, null, 'ETF');
+          displayStockList(data.stock_codes);
+          etfRestoreProgressContainer.style.display = 'block';
+
+          const total = data.stock_codes.length;
+          let successCount = 0;
+          let failCount = 0;
+          for (let i = 0; i < total; i++) {
+            const code = data.stock_codes[i];
+            const logEntry = addLogEntry(code, '开始恢复数据...', 'info', null, null, 'ETF');
+            try {
+              const res = await fetch(`${API_BASE}/api/restore/process/`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code, path, table_name: 'etf_daily' }),
+              });
+              if (res.ok) {
+                const result = await res.json();
+                updateLogEntry(logEntry, result.message || '恢复成功', 'success');
+                successCount++;
+              } else {
+                updateLogEntry(logEntry, `恢复可能有问题，状态码: ${res.status}`, 'warning');
+                failCount++;
+              }
+            } catch (err) {
+              updateLogEntry(logEntry, `恢复失败: ${err.message}`, 'error');
+              failCount++;
+            }
+            const progress = Math.round(((i + 1) / total) * 100);
+            etfRestoreProgressBar.style.width = `${progress}%`;
+            etfRestoreProgressText.textContent = `${progress}% (${i + 1}/${total})`;
+          }
+
+          etfRestoreStatus.textContent = '恢复完成！';
+          const summary = `所有 ETF 处理完成。成功: ${successCount}, 失败: ${failCount}, 总数: ${total}`;
+          addLogEntry('', summary, failCount > 0 ? 'warning' : 'success', null, null, 'ETF');
+          setTimeout(() => { etfRestoreProgressContainer.style.display = 'none'; }, 1000);
+          toast(summary);
+        } else {
+          addLogEntry('', '未找到 ETF 文件或路径不存在', 'warning', null, null, 'ETF');
+          etfRestoreStatus.textContent = '恢复完成';
+        }
+      } catch (error) {
+        console.error('ETF 日线恢复失败:', error);
+        etfRestoreStatus.textContent = '恢复失败！';
+        addLogEntry('', `恢复过程中发生错误: ${error.message}`, 'error', null, null, 'ETF');
+        toast(`ETF 日线恢复失败: ${error.message}`);
+      } finally {
+        setTimeout(() => {
+          etfRestoreBtn.disabled = false;
+          etfRestoreStatus.textContent = '就绪';
+        }, 3000);
+      }
+    });
+  }
+
   // 一键装载：把「合并追加目录 -> 生成 all.csv -> 导入 ClickHouse」串成一次操作。
   // 原先这三步要在页面上分别手工触发，增量数据会一直堆在 append 目录里。
-  // 股票与申万共用同一套流程，只是路径/表名/元素不同。
+  // 股票、申万与 ETF 共用同一套流程，只是路径/表名/元素不同。
   // 入口先经统一确认弹窗（core.js showConfirmDialog）二次确认；取消/关闭时不触发
   // onConfirm，后续逻辑不会执行（与原生 confirm() 的「取消即返回」等价）。
   async function runLoadPipeline(options) {
@@ -1330,6 +1465,11 @@
       modeInput: 'input[name="stockMode"]',
       actions: { pipeline: '#pipelineBtn', all: '#restoreAllBtn', perFile: '#restoreBtn' },
     },
+    etf: {
+      run: '#etfRestoreRun',
+      modeInput: 'input[name="etfMode"]',
+      actions: { pipeline: '#etfPipelineBtn', all: '#etfRestoreAllBtn', perFile: '#etfRestoreBtn' },
+    },
     adjustFactor: {
       run: '#adjustFactorRestoreRun',
       modeInput: 'input[name="adjustFactorMode"]',
@@ -1417,6 +1557,7 @@
   const datasetToggle = qs('#archiveDatasetToggle');
   const createBtn = qs('#archiveCreateBtn');
   const refreshBtn = qs('#archiveRefreshBtn');
+  const cleanupBtn = qs('#archiveCleanupBtn');
   const formStatus = qs('#archiveFormStatus');
   const datasetMessage = qs('#archiveDatasetMessage');
   const jobsStatus = qs('#archiveJobsStatus');
@@ -1444,6 +1585,13 @@
 
   function time(value) {
     return value ? String(value).replace('T', ' ').slice(0, 19) : '-';
+  }
+
+  // 后端已把连接类异常压成一句话，这里再兜一层：历史任务里仍存着上万字符的
+  // 原始异常（整条 ClickHouse 查询在 URL 里），直接渲染会糊满一屏。
+  function brief(text, limit = 220) {
+    const value = String(text || '').replace(/\s+/g, ' ').trim();
+    return value.length > limit ? `${value.slice(0, limit)}…` : value;
   }
 
   function duration(seconds) {
@@ -1544,12 +1692,15 @@
     activeProgressBar.setAttribute('aria-valuenow', String(percent));
     activeProgressText.textContent = `${percent}%`;
     activePhase.textContent = `${PHASE_LABELS[job.phase] || statusLabel(job.phase)} · ${MODE_LABELS[job.mode] || job.mode || '-'}`;
+    const running = ACTIVE_STATUSES.has(job.status);
     const dataset = datasetNames([job.current_dataset_id]);
     const currentFile = job.current_file || '-';
     const itemIndex = Number(job.current_item_index) || 0;
     const itemTotal = Number(job.current_item_total) || 0;
     const itemText = itemTotal ? `${count(itemIndex)} / ${count(itemTotal)}` : count(itemIndex);
-    activeDetail.textContent = `当前：${dataset} · ${currentFile} · ${itemText}${job.phase_rate_unit === 'rows' ? ' 行' : ''}`;
+    activeDetail.textContent = running
+      ? `当前：${dataset} · ${currentFile} · ${itemText}${job.phase_rate_unit === 'rows' ? ' 行' : ''}`
+      : `数据集：${datasetNames(job.dataset_ids)}`;
     activeMetrics.innerHTML = [
       ['文件', `${count(job.completed_files)} / ${count(job.total_files)}`],
       ['输入行', count(job.input_rows)],
@@ -1559,23 +1710,67 @@
       ['冲突', count(job.conflict_rows)],
     ].map(([label, value]) => `<span><small>${label}</small><strong>${value}</strong></span>`).join('');
     const started = job.started_at ? Date.parse(job.started_at) : Date.parse(job.created_at);
-    const elapsed = Number.isFinite(started) ? Math.max(0, (Date.now() - started) / 1000) : null;
+    const heartbeat = job.last_heartbeat_at ? Date.parse(job.last_heartbeat_at) : NaN;
+    const ended = job.ended_at ? Date.parse(job.ended_at) : NaN;
+    // 待恢复任务没有 ended_at，用最后一次心跳定格，否则“用时”会一直涨。
+    const clockEnd = running
+      ? Date.now()
+      : (Number.isFinite(ended) ? ended : (Number.isFinite(heartbeat) ? heartbeat : Date.now()));
+    const elapsed = Number.isFinite(started) ? Math.max(0, (clockEnd - started) / 1000) : null;
     const etaState = state.eta.get(job.job_id);
     const liveEta = etaState ? Math.max(0, etaState.seconds - (Date.now() - etaState.receivedAt) / 1000) : job.eta_seconds;
-    const heartbeat = job.last_heartbeat_at ? Date.parse(job.last_heartbeat_at) : NaN;
     const heartbeatAge = Number.isFinite(heartbeat) ? Math.max(0, (Date.now() - heartbeat) / 1000) : null;
-    const heartbeatText = heartbeatAge === null ? '未收到' : `${Math.round(heartbeatAge)}秒前`;
-    const stale = heartbeatAge !== null && heartbeatAge > 120;
+    const stale = running && heartbeatAge !== null && heartbeatAge > 120;
     activeRuntime.className = `archive-active-runtime${stale ? ' stale' : ''}`;
-    activeRuntime.textContent = `已运行 ${duration(elapsed)} · 速度 ${Number.isFinite(Number(job.progress_rate)) ? `${Number(job.progress_rate).toFixed(1)} 文件/分` : '统计中'} · 预计剩余 ${job.status === 'completed' ? '-' : duration(liveEta)} · 最后心跳 ${heartbeatText}${stale ? ' · 超过 2 分钟未收到后端心跳，请检查日志' : ''}`;
+    if (running) {
+      // 空值要显示“统计中”：Number(null) 是 0，会把未知速率/ETA 显示成 0.0 文件/分、0 秒。
+      const rateText = job.progress_rate === null || job.progress_rate === undefined
+        ? '统计中'
+        : `${Number(job.progress_rate).toFixed(1)} 文件/分`;
+      const etaText = liveEta === null || liveEta === undefined || !Number.isFinite(Number(liveEta))
+        ? '统计中'
+        : duration(liveEta);
+      const heartbeatText = heartbeatAge === null ? '未收到' : `${Math.round(heartbeatAge)}秒前`;
+      activeRuntime.textContent = `已运行 ${duration(elapsed)} · 速度 ${rateText} · 预计剩余 ${etaText} · 最后心跳 ${heartbeatText}${stale ? ' · 超过 2 分钟未收到后端心跳，请检查日志' : ''}`;
+    } else {
+      // 已结束的任务没有“心跳”可言，用时按结束时间（待恢复按最后心跳）定格。
+      activeRuntime.textContent = `用时 ${duration(elapsed)} · 结束于 ${time(job.ended_at || job.last_heartbeat_at)}`;
+    }
     const message = job.error_message || (Number(job.conflict_rows) ? `发现 ${count(job.conflict_rows)} 条冲突，请查看 manifest。` : '');
     activeError.hidden = !message;
-    activeError.textContent = message;
+    activeError.textContent = errorSummary(message, 220);
+    activeError.title = brief(message, 500);
   }
 
   function datasetNames(ids) {
     const labels = new Map(state.datasets.map((item) => [item.dataset_id, item.label || item.dataset_id]));
     return (ids || []).map((id) => labels.get(id) || id).join('、') || '-';
+  }
+
+  // 八个数据集的全名竖排会把每行撑到五六行，列表里只给数量和前两个，全量放 title。
+  function datasetSummary(ids) {
+    const names = (ids || []).map((id) => {
+      const item = state.datasets.find((entry) => entry.dataset_id === id);
+      return (item && (item.label || item.dataset_id)) || id;
+    });
+    if (!names.length) return '-';
+    if (names.length <= 2) return names.join('、');
+    return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`;
+  }
+
+  const CONNECTION_HINTS = [
+    'max retries exceeded', 'connection reset', 'connection refused',
+    'connection aborted', 'failed to connect', 'code: 210', 'timed out',
+  ];
+
+  // 修复前落库的失败信息里带着整条 ClickHouse 查询（上万字符），按关键字还原成一句结论。
+  function errorSummary(text, limit = 80) {
+    const value = String(text || '');
+    const lowered = value.toLowerCase();
+    if (CONNECTION_HINTS.some((hint) => lowered.includes(hint))) {
+      return '无法连接 ClickHouse，请检查服务是否运行';
+    }
+    return brief(value, limit);
   }
 
   function renderJobs() {
@@ -1592,20 +1787,23 @@
       const hasManifest = !!job.manifest_path || job.status === 'completed' || job.status === 'partial';
       const issue = Number(job.conflict_rows)
         ? `<span class="archive-conflict-count">冲突 ${count(job.conflict_rows)}</span>` : '';
-      const error = job.error_message ? `<span class="archive-job-error" title="${escapeHtml(job.error_message)}">${escapeHtml(job.error_message)}</span>` : '';
+      const error = job.error_message ? `<span class="archive-job-error" title="${escapeHtml(brief(job.error_message, 500))}">${escapeHtml(errorSummary(job.error_message))}</span>` : '';
       const manifestButtons = hasManifest
         ? `<button class="link-btn archive-manifest" type="button" data-job-id="${escapeHtml(job.job_id)}">查看</button><button class="link-btn archive-download" type="button" data-job-id="${escapeHtml(job.job_id)}">下载</button>`
         : '';
       const retryButton = RETRYABLE_STATUSES.has(job.status)
         ? `<button class="link-btn archive-retry" type="button" data-job-id="${escapeHtml(job.job_id)}">重试</button>` : '';
+      const deleteButton = ACTIVE_STATUSES.has(job.status)
+        ? ''
+        : `<button class="link-btn danger archive-delete" type="button" data-job-id="${escapeHtml(job.job_id)}">删除</button>`;
       return `<tr>
         <td class="archive-job-id" title="${escapeHtml(job.job_id)}">${escapeHtml(String(job.job_id || '').slice(0, 12))}</td>
-        <td>${escapeHtml(datasetNames(job.dataset_ids))}</td>
+        <td title="${escapeHtml(datasetNames(job.dataset_ids))}">${escapeHtml(datasetSummary(job.dataset_ids))}</td>
         <td><span class="archive-status-badge ${statusClass(job.status)}">${escapeHtml(statusLabel(job.status))}</span></td>
         <td><div class="archive-mini-progress"><div style="width:${percent}%"></div></div><span>${percent}% · ${count(job.completed_files)}/${count(job.total_files)} 文件</span></td>
         <td>${issue}${error || (!issue ? '<span class="muted">-</span>' : '')}</td>
         <td class="nowrap muted">${escapeHtml(time(job.created_at))}</td>
-        <td class="archive-row-actions">${manifestButtons}${retryButton || ''}</td>
+        <td class="archive-row-actions">${manifestButtons}${retryButton || ''}${deleteButton}</td>
       </tr>`;
     }).join('');
   }
@@ -1755,6 +1953,65 @@
     }
   }
 
+  // 删除单条记录：连同 backup_exports/<job_id> 工作目录一起清掉。
+  // 已归档的正式 CSV 和 ClickHouse 数据不受影响，删的只是任务记录与中间产物。
+  function deleteJob(jobId) {
+    const shortId = String(jobId || '').slice(0, 12);
+    const run = async () => {
+      try {
+        await requestJson(`${API_PATH}/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+        state.jobs.delete(jobId);
+        state.eta.delete(jobId);
+        renderJobs();
+        syncPolling();
+        toast('已删除归档任务记录');
+      } catch (error) {
+        toast(`删除失败：${error.message || error}`);
+      }
+    };
+    if (window.showConfirmDialog) {
+      window.showConfirmDialog({
+        title: '删除归档任务',
+        bodyHtml: `确定删除任务 <strong>${escapeHtml(shortId)}</strong>？<br>任务记录和它的工作目录会一起删除，已归档的 CSV 与 ClickHouse 数据不受影响。`,
+        confirmText: '删除',
+        onConfirm: run,
+      });
+    } else if (confirm(`确定删除任务 ${shortId}？任务记录和工作目录会一起删除。`)) {
+      run();
+    }
+  }
+
+  // 清理已结束的记录：列表长期堆积时用，运行中和待恢复的任务保留。
+  function cleanupJobs() {
+    const finished = Array.from(state.jobs.values()).filter(
+      (job) => !ACTIVE_STATUSES.has(job.status) && job.status !== 'needs_recovery',
+    );
+    if (!finished.length) {
+      toast('没有可清理的任务记录');
+      return;
+    }
+    const run = async () => {
+      try {
+        const data = await requestJson(`${API_PATH}/jobs/cleanup`, { method: 'POST' });
+        state.eta.clear();
+        toast(`已清理 ${data.deleted || 0} 条任务记录`);
+        await loadJobs();
+      } catch (error) {
+        toast(`清理失败：${error.message || error}`);
+      }
+    };
+    if (window.showConfirmDialog) {
+      window.showConfirmDialog({
+        title: '清理已结束任务',
+        bodyHtml: `将删除 <strong>${finished.length}</strong> 条已结束的任务记录及其工作目录，运行中和待恢复的任务保留。`,
+        confirmText: '清理',
+        onConfirm: run,
+      });
+    } else if (confirm(`将删除 ${finished.length} 条已结束的任务记录，继续？`)) {
+      run();
+    }
+  }
+
   datasetToggle.addEventListener('click', () => {
     const inputs = Array.from(section.querySelectorAll('.archive-dataset-checkbox'));
     const shouldSelect = !inputs.length || !inputs.every((input) => input.checked);
@@ -1763,6 +2020,7 @@
   });
   datasetOptions.addEventListener('change', updateDatasetToggle);
   createBtn.addEventListener('click', createJob);
+  cleanupBtn?.addEventListener('click', cleanupJobs);
   refreshBtn.addEventListener('click', async () => {
     refreshBtn.disabled = true;
     await Promise.all([loadDatasets(), loadJobs()]);
@@ -1775,6 +2033,7 @@
     if (action.classList.contains('archive-manifest')) openManifest(jobId);
     if (action.classList.contains('archive-download')) downloadManifest(jobId);
     if (action.classList.contains('archive-retry')) retryJob(jobId);
+    if (action.classList.contains('archive-delete')) deleteJob(jobId);
   });
   [qs('#archiveManifestClose'), qs('#archiveManifestCloseBottom')].forEach((button) => {
     button?.addEventListener('click', () => { manifestDialog.hidden = true; });

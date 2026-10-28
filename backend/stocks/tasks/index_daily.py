@@ -390,13 +390,16 @@ class _IndexTask(BaseTask):
         return saved > 0
 
     @classmethod
-    def finalize(cls, stats: Optional[Dict] = None) -> Optional[str]:
+    def finalize(cls, stats: Optional[Dict] = None, task_ids=None) -> Optional[str]:
         """队列跑空后把 data/index_daily_append 装载进 ClickHouse。"""
         from views.restore_backup import trigger_load_after_download
 
         ensure_index_csv_dirs()
         result: Dict = {}
-        trigger_load_after_download(result, INDEX_DAILY_DIR, INDEX_DAILY_APPEND_DIR, 'index_daily')
+        trigger_load_after_download(
+            result, INDEX_DAILY_DIR, INDEX_DAILY_APPEND_DIR, 'index_daily',
+            source_task_ids=task_ids,
+        )
         return result.get('load_message') or '已触发装载（index_daily）'
 
 

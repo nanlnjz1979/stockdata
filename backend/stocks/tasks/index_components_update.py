@@ -130,10 +130,13 @@ class IndexComponentsTask(BaseTask):
         return success
 
     @classmethod
-    def finalize(cls, stats=None):
+    def finalize(cls, stats=None, task_ids=None):
         """队列跑空后把整个 CSV 目录装载进 ClickHouse（stock_index）。"""
         from views.restore_backup import trigger_load_after_download
 
         result = {}
-        trigger_load_after_download(result, 'data/index_components', 'data/index_components', 'stock_index')
+        trigger_load_after_download(
+            result, 'data/index_components', 'data/index_components', 'stock_index',
+            source_task_ids=task_ids,
+        )
         return result.get('load_message')

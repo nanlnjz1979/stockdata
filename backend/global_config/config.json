@@ -10,8 +10,6 @@
         "comment_3": "HTTP服务端口配置"
     },
     "sw_index": "https://legulegu.com/api/stockdata/sw-industry-2021?industryCode={sw_code}&token=0b8b7ab709bee8cea2965e31e20bec12",
-    "to_csv": true,
-    "comment_1": "更新数据到csv文件中",
     "data_source": "csv",
     "comment_2": "数据源，可选值：database, csv",
     "trading_dates": [

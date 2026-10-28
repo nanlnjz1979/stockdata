@@ -1,8 +1,11 @@
 """股票日线增量更新任务。
 
-对每只股票，从 stock_daily 已有数据的次日增量抓到「最近交易日」，写入 ClickHouse
-（仅不复权；复权由 fq_factor 视图计算）。生成阶段按参数指纹去重：相同
-(code, start_date, end_date) 已在待处理/处理中队列中的不再重复入队。
+对每只股票，从 stock_daily 已有数据的次日增量抓到「最近交易日」，写入
+``data/daily_append/<code>.csv``（仅不复权；复权由 fq_factor 视图计算）。
+队列跑空后由 ``finalize()`` 把它合并进 ``data/daily`` 并批量装载进 ClickHouse。
+
+生成阶段按参数指纹去重：相同 (code, start_date, end_date) 已在待处理/处理中
+队列中的不再重复入队。
 """
 import os
 import json
@@ -12,8 +15,12 @@ from typing import Any, Dict, Optional
 from datetime import datetime, timedelta
 
 from .base import BaseTask
-# 复用现有的数据处理和写入函数
-from .download_daily import _insert_daily
+# 复用全量下载的 CSV 落盘目录常量与建目录逻辑
+from .download_daily import (
+    STOCK_DAILY_APPEND_DIR,
+    STOCK_DAILY_DIR,
+    ensure_stock_daily_csv_dirs,
+)
 from stocks.price_scale import frame_first_close, is_amplified, select_unadjusted_frame
 from global_config.utils import is_all_holiday, norm_date, save_to_csv
 from global_config.file_config import FileConfig
@@ -159,26 +166,31 @@ def _get_last_update_date(code: str, conn=None) -> Optional[datetime]:
     return None
 
 
-def _save_to_database(code: str, df, conn=None):
+def _delisted_codes() -> Dict[str, str]:
+    """返回已确认退市的代码集合（含名称，便于日志排查）。
+
+    退市股不再交易，东财/腾讯都不再返回它们的行情。ClickHouse 的
+    ``stock_daily`` 里还留着这些代码的历史行，所以按它生成增量任务时，
+    退市股会被反复入队、反复失败、反复重试——2026-10-27 就是这样把队列
+    拖到熔断的。生成前必须过滤掉。
+
+    只认 ``confirmed``：``pending``（待核验）说明退市状态还没核实，可能是
+    误登记，过滤掉会漏掉真实缺口。
     """
-    封装数据库保存逻辑
-    
-    Args:
-        code: 股票代码
-        df: 日线数据DataFrame
-        conn: 数据库连接对象
-        
-    Returns:
-        bool: 是否保存成功
-    """
+    from stocks.models import DelistedStock
+
     try:
-        # 调用现有的插入函数
-        _insert_daily(code, df, conn=conn)
-        logger.debug("成功将股票 %s 的日线数据插入数据库", code)
-        return True
-    except Exception as e:
-        logger.exception("插入日线数据时发生异常: %s, 错误: %s", code, e)
-        return False
+        return {
+            item.code: item.name
+            for item in DelistedStock.objects.filter(
+                status=DelistedStock.STATUS_CONFIRMED
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        # 查不到退市表时不能静默放行：宁可多生成任务，也不能漏掉过滤。
+        # 这里记录告警并返回空集合，行为退回到过滤功能上线前的样子。
+        logger.warning("[增量任务生成] 读取退市登记表失败，退市股过滤未生效: %s", exc)
+        return {}
 
 
 def _get_all_stocks_last_date(conn=None) -> Dict[str, datetime]:
@@ -408,7 +420,13 @@ class IncrementalUpdateTask(BaseTask):
                     except Exception as e:
                         logger.warning("查询已有增量更新任务失败: status=%s, error=%s", task_status, e)
 
-            logger.info("[增量任务生成] 开始生成 task_type=%s code_count=%d", task_type, len(last_dates))
+            # 已确认退市的股票不再交易，不该有增量任务：数据源永远抓不到，
+            # 只会把队列拖到熔断。退市表里 status=pending 的不排除——那还没核实，
+            # 排除会漏掉真实缺口。
+            delisted = _delisted_codes()
+
+            logger.info("[增量任务生成] 开始生成 task_type=%s code_count=%d delisted=%d",
+                        task_type, len(last_dates), len(delisted))
 
             # 结束日期取「最近交易日」（交易日 16:30 前取上一交易日，节假日/周末取最近
             # 交易日），而不是日历当天。否则假期会变成区间终点，且 end_date 逐日漂移会
@@ -420,7 +438,14 @@ class IncrementalUpdateTask(BaseTask):
             skip_no_range = 0
             skip_non_trading = 0
             skip_duplicate = 0
+            skip_delisted = 0
             for code, last_date in last_dates.items():
+
+                # 已确认退市：跳过，不生成增量任务
+                if code in delisted:
+                    skip_delisted += 1
+                    logger.debug("股票 %s 已确认退市（%s），跳过生成任务", code, delisted[code])
+                    continue
 
                 # 计算起始日期（最后交易日的次日）
                 if last_date:
@@ -478,12 +503,14 @@ class IncrementalUpdateTask(BaseTask):
                 logger.debug("[增量任务生成] 入队 code=%s task_id=%s range=%s~%s", code, task_id, start_date, end_date)
 
             logger.info(
-                "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d skipped_duplicate=%d total=%d",
+                "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d "
+                "skipped_duplicate=%d skipped_delisted=%d total=%d",
                 "(预览)" if dry_run else "",
                 len(task_ids),
                 skip_no_range,
                 skip_non_trading,
                 skip_duplicate,
+                skip_delisted,
                 len(last_dates),
             )
             return {
@@ -491,6 +518,7 @@ class IncrementalUpdateTask(BaseTask):
                 "skipped_no_range": skip_no_range,
                 "skipped_non_trading": skip_non_trading,
                 "skipped_duplicate": skip_duplicate,
+                "skipped_delisted": skip_delisted,
                 "total": len(last_dates),
                 "dry_run": dry_run,
             }
@@ -516,8 +544,6 @@ class IncrementalUpdateTask(BaseTask):
             self.params_str = params_str
         params = self._parse_params()
         
-        # 读取是否保存到文件的配置
-        to_csv = FileConfig.get("to_csv", False)
         code = params.get('code')
         start_date = params.get('start_date')
         end_date = params.get('end_date')
@@ -525,8 +551,7 @@ class IncrementalUpdateTask(BaseTask):
         # 兼容已经入队的旧任务，避免 adjust=all 再展开为三次请求。
         adjust = ''
 
-        save_type = "CSV文件" if to_csv else "数据库"
-        logger.debug("[增量任务执行] 开始 code=%s range=%s~%s adjust=%s save_to=%s", code, start_date, end_date, adjust, save_type)
+        logger.debug("[增量任务执行] 开始 code=%s range=%s~%s adjust=%s save_to=CSV文件", code, start_date, end_date, adjust)
 
         if not code or not start_date or not end_date:
             logger.error("增量更新任务缺少必要参数: %s", params)
@@ -542,15 +567,6 @@ class IncrementalUpdateTask(BaseTask):
                 end_date,
             )
             return True
-
-        # 如果不保存到CSV文件，则检查数据库连接
-        if not to_csv:
-            conn_local = conn 
-            if not conn_local:
-                logger.error("数据库连接失败")
-                return False
-        else:
-            conn_local = None
 
         try:
             # 用于存储结果
@@ -590,7 +606,7 @@ class IncrementalUpdateTask(BaseTask):
                         start_date,
                         end_date,
                         df,
-                        conn_local,
+                        conn,
                     )
                     if df is None or df.empty:
                         result_dict['failed_adj_types'].append((adj, "price scale"))
@@ -612,6 +628,11 @@ class IncrementalUpdateTask(BaseTask):
                         error_summary,
                     )
                     result_dict['failed_adj_types'].append((adj, error_summary))
+                    # 失败原因写进任务记录，界面上才能看出到底错在哪
+                    self.record_error(
+                        f'code={code} range={start_date}~{end_date} '
+                        f'adjust={adj or "-"} error={error_summary}'
+                    )
 
             # 没有收集到任何数据：全部抓取都报错才算失败；没有新数据（区间全是
             # 非交易日、或数据源返回空）仍视为成功，避免节假日天天报警。
@@ -625,58 +646,57 @@ class IncrementalUpdateTask(BaseTask):
                 logger.debug("[增量任务执行] 无数据 code=%s range=%s~%s", code, start_date, end_date)
                 return True
 
-            # 根据配置决定保存方式：互斥保存
-            if to_csv:
-                # 只保存到文件
-                csv_dir = join_path(os.path.dirname(__file__), '..', '..', 'data', 'daily_append')
-                logger.debug("开始保存数据到文件: %s", csv_dir)
+            # 保存到待装载 CSV：队列跑空后由 finalize 统一批量装载进 ClickHouse
+            ensure_stock_daily_csv_dirs()
+            csv_dir = join_path(os.path.dirname(__file__), '..', '..', *STOCK_DAILY_APPEND_DIR.split('/'))
+            logger.debug("开始保存数据到文件: %s", csv_dir)
 
-                # 分别保存每个股票的数据
-                for code_data, df_data, adj_data in collected_data:
-                    try:
-                        saved_count = save_to_csv(code_data, df_data, file_name=csv_dir)
-                        result_dict['total_saved'] += saved_count
-                        logger.debug("已保存数据到文件: %s, 行数: %d", code_data, saved_count)
-                    except Exception as e:
-                        logger.error("保存到文件失败: code=%s, error=%s", code_data, format_fetch_error(e))
-            else:
-                # 只保存到数据库
-                logger.debug("开始保存数据到数据库")
-
-                for code_data, df_data, adj_data in collected_data:
-                    try:
-                        db_success = _save_to_database(code_data, df_data, conn=conn_local)
-                        if db_success:
-                            result_dict['total_saved'] += len(df_data)
-                            logger.debug("成功保存到数据库: %s, 行数: %d", code_data, len(df_data))
-                        else:
-                            logger.error("保存数据库失败: %s", code_data)
-                    except Exception as e:
-                        logger.error("保存到数据库异常: code=%s, error=%s", code_data, format_fetch_error(e))
+            for code_data, df_data, adj_data in collected_data:
+                try:
+                    saved_count = save_to_csv(code_data, df_data, file_name=csv_dir)
+                    result_dict['total_saved'] += saved_count
+                    logger.debug("已保存数据到文件: %s, 行数: %d", code_data, saved_count)
+                except Exception as e:
+                    logger.error("保存到文件失败: code=%s, error=%s", code_data, format_fetch_error(e))
 
             # 记录结果
             total_saved = result_dict['total_saved']
 
             logger.debug(
-                "[增量任务执行] 完成 code=%s range=%s~%s fetched_rows=%d saved_rows=%s failed_adjust=%d save_to=%s",
+                "[增量任务执行] 完成 code=%s range=%s~%s fetched_rows=%d saved_rows=%s failed_adjust=%d save_to=CSV文件",
                 code,
                 start_date,
                 end_date,
                 result_dict['total_rows'],
                 total_saved,
                 len(result_dict['failed_adj_types']),
-                save_type,
             )
 
             return total_saved > 0
 
         except Exception as e:
-            logger.error("增量更新过程中发生异常: code=%s range=%s~%s error=%s", code, start_date, end_date, format_fetch_error(e))
+            error_summary = format_fetch_error(e)
+            logger.error("增量更新过程中发生异常: code=%s range=%s~%s error=%s", code, start_date, end_date, error_summary)
+            self.record_error(
+                f'code={code} range={start_date}~{end_date} error={error_summary}'
+            )
             return False
-        finally:
-            # 只有在保存到数据库且连接是内部创建时才需要关闭连接
-            if not to_csv and conn is None and conn_local:
-                try:
-                    conn_local.close()
-                except Exception:
-                    pass
+
+    @classmethod
+    def finalize(cls, stats=None, task_ids=None):
+        """队列跑空后把本次写出的股票增量 CSV 装载进 ClickHouse。
+
+        与全量下载共用同一条装载链路：待装载目录合并进完整目录后按 delta 入库。
+        """
+        from views.restore_backup import trigger_load_after_download
+
+        ensure_stock_daily_csv_dirs()
+        result = {}
+        trigger_load_after_download(
+            result,
+            STOCK_DAILY_DIR,
+            STOCK_DAILY_APPEND_DIR,
+            'stock_daily',
+            source_task_ids=task_ids,
+        )
+        return result.get('load_message') or '已触发装载（stock_daily）'

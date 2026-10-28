@@ -9,7 +9,10 @@
 import pandas as pd
 import os
 import logging
+import threading
+from collections import OrderedDict
 from typing import Dict, Optional
+from django.conf import settings
 from global_config.utils import standardize_stock_code
 
 logger = logging.getLogger(__name__)
@@ -22,9 +25,36 @@ class StockData:
     # 类级别的数据目录属性（本文件在 stocks/data/，故需上跳两级到 backend/）
     _data_dir = os.path.join(os.path.dirname(__file__), '../../data/daily')
     # 类级别的股票数据缓存字典，键为股票代码，值为对应的DataFrame
-    _stock_dfs: Dict[str, pd.DataFrame] = {}
+    _stock_dfs: Dict[str, pd.DataFrame] = OrderedDict()
     # 缓存对应的文件修改时间，避免进程长时间运行后读到过期 CSV
     _stock_mtimes: Dict[str, float] = {}
+    # DataFrame 条目上限；具体大小由 LRU 淘汰保证。
+    _cache_max_entries = int(getattr(
+        settings, 'STOCKDATA_STOCK_CACHE_MAX_ENTRIES', 512,
+    ))
+    # DataFrame 估算字节上限，避免条目数很小时仍占满进程内存。
+    _cache_max_bytes = int(getattr(
+        settings, 'STOCKDATA_STOCK_CACHE_MAX_BYTES', 256 * 1024 * 1024,
+    ))
+    _stock_sizes: Dict[str, int] = {}
+    _stock_cache_bytes = 0
+    # 多个请求可能同时读取/淘汰缓存；锁只保护内存结构，不覆盖 CSV I/O。
+    _cache_lock = threading.RLock()
+
+    @classmethod
+    def _drop_cached_stock(cls, code: str) -> None:
+        """删除单个缓存项，并同步维护字节统计。"""
+        with cls._cache_lock:
+            cls._stock_dfs.pop(code, None)
+            cls._stock_mtimes.pop(code, None)
+            cls._stock_cache_bytes = max(
+                0, cls._stock_cache_bytes - cls._stock_sizes.pop(code, 0)
+            )
+
+    @staticmethod
+    def _frame_nbytes(frame: pd.DataFrame) -> int:
+        """估算 DataFrame 的 Python 对象内存，供缓存预算使用。"""
+        return int(frame.memory_usage(index=True, deep=True).sum())
     
     @classmethod
     def set_data_dir(cls, data_dir: str) -> None:
@@ -34,10 +64,13 @@ class StockData:
         Args:
             data_dir: CSV文件存储目录路径
         """
-        if cls._data_dir != data_dir:
-            cls._stock_dfs.clear()
-            cls._stock_mtimes.clear()
-        cls._data_dir = data_dir
+        with cls._cache_lock:
+            if cls._data_dir != data_dir:
+                cls._stock_dfs.clear()
+                cls._stock_mtimes.clear()
+                cls._stock_sizes.clear()
+                cls._stock_cache_bytes = 0
+            cls._data_dir = data_dir
     
     @classmethod
     def GetData(cls, code: str, s_time: str, e_time: str, adjust: str) -> pd.DataFrame:
@@ -56,10 +89,11 @@ class StockData:
         """
         # 标准化股票代码，移除市场前缀
         std_code = standardize_stock_code(code)
-        csv_file = os.path.join(cls._data_dir, f"{std_code}.csv")
+        with cls._cache_lock:
+            data_dir = cls._data_dir
+        csv_file = os.path.join(data_dir, f"{std_code}.csv")
         if not os.path.exists(csv_file):
-            cls._stock_dfs.pop(std_code, None)
-            cls._stock_mtimes.pop(std_code, None)
+            cls._drop_cached_stock(std_code)
             return pd.DataFrame()
 
         try:
@@ -67,8 +101,16 @@ class StockData:
         except OSError:
             return pd.DataFrame()
 
-        # 文件更新后丢弃旧缓存，重新读取
-        if std_code not in cls._stock_dfs or cls._stock_mtimes.get(std_code) != current_mtime:
+        df = None
+        with cls._cache_lock:
+            cached_df = cls._stock_dfs.get(std_code)
+            if cached_df is not None and cls._stock_mtimes.get(std_code) == current_mtime:
+                # OrderedDict 的末尾表示最近使用，命中时刷新淘汰顺序。
+                cls._stock_dfs.move_to_end(std_code)
+                df = cached_df.copy()
+
+        # 文件更新或未命中时重新读取
+        if df is None:
             dtype_map = {
                 'code': str,
                 'open': float,
@@ -80,18 +122,36 @@ class StockData:
                 'turnover': float
             }
             
-            df = pd.read_csv(
+            loaded_df = pd.read_csv(
                 csv_file,
                 dtype=dtype_map,
                 parse_dates=['date'],
                 keep_default_na=False
             )
             
-            cls._stock_dfs[std_code] = df.set_index('date')
-            cls._stock_mtimes[std_code] = current_mtime
-        
-        # 从缓存中获取DataFrame
-        df = cls._stock_dfs[std_code].copy()
+            cached_df = loaded_df.set_index('date')
+            frame_bytes = cls._frame_nbytes(cached_df)
+
+            with cls._cache_lock:
+                # 文件更新时先移除旧版本，避免重复计入字节预算。
+                cls._drop_cached_stock(std_code)
+                if frame_bytes <= cls._cache_max_bytes:
+                    cls._stock_dfs[std_code] = cached_df
+                    cls._stock_mtimes[std_code] = current_mtime
+                    cls._stock_sizes[std_code] = frame_bytes
+                    cls._stock_cache_bytes += frame_bytes
+                    while (
+                        len(cls._stock_dfs) > cls._cache_max_entries
+                        or cls._stock_cache_bytes > cls._cache_max_bytes
+                    ):
+                        evicted_code, _ = cls._stock_dfs.popitem(last=False)
+                        cls._stock_mtimes.pop(evicted_code, None)
+                        cls._stock_cache_bytes = max(
+                            0,
+                            cls._stock_cache_bytes - cls._stock_sizes.pop(evicted_code, 0),
+                        )
+            # 单个文件超过总预算时仍正常返回，但不驻留进程缓存。
+            df = cached_df.copy()
         
         # 打印df的前5行
         #print(df.head())

@@ -1,4 +1,6 @@
 import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -136,3 +138,99 @@ class DataArchiveApiTests(TestCase):
         self.assertEqual(response.status_code, 507)
         self.assertFalse(response.json()['success'])
         self.assertFalse(DataArchiveJob.objects.exists())
+
+
+class ArchiveJobErrorMessageTests(SimpleTestCase):
+    """失败信息要能看，不能把整条 ClickHouse 查询糊到页面上。"""
+
+    def test_connection_error_is_summarised(self):
+        exc = ConnectionError(
+            "HTTPConnectionPool(host='localhost', port=8123): Max retries exceeded with url: "
+            "/?query=SELECT+code%2Cdate+FROM+default.stock_daily+FINAL+WHERE+code+IN+("
+            + "%27" + "0" * 5000 + ")"
+        )
+
+        message = data_archive_api._job_error_message(exc, 'stock_daily')
+
+        self.assertIn('无法连接 ClickHouse', message)
+        self.assertIn('stock_daily', message)
+        self.assertNotIn('query=', message)
+        self.assertLess(len(message), 120)
+
+    def test_clickhouse_driver_reset_is_summarised(self):
+        exc = RuntimeError('Code: 210. Connection reset by peer (localhost:9000)')
+
+        message = data_archive_api._job_error_message(exc)
+
+        self.assertIn('无法连接 ClickHouse', message)
+
+    def test_long_non_connection_error_is_truncated(self):
+        message = data_archive_api._job_error_message(RuntimeError('坏' * 500))
+
+        self.assertLessEqual(len(message), data_archive_api.ERROR_MESSAGE_LIMIT + 1)
+        self.assertTrue(message.endswith('…'))
+
+    def test_short_error_is_kept_as_is(self):
+        self.assertEqual(
+            data_archive_api._job_error_message(RuntimeError('合并结果不存在: a.csv')),
+            '合并结果不存在: a.csv',
+        )
+
+
+class ArchiveJobDeleteTests(TestCase):
+    """删除记录要连工作目录一起清，运行中的任务不许删。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = patch.object(data_archive_api, '_archive_root', lambda: Path(self._tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _job(self, job_id, status):
+        return DataArchiveJob.objects.create(
+            job_id=job_id,
+            dataset_ids=json.dumps(['stock_daily']),
+            mode=DataArchiveJob.MODE_DELTA,
+            status=status,
+            phase=DataArchiveJob.PHASE_MERGING,
+        )
+
+    def test_delete_removes_record_and_workspace(self):
+        self._job('job-done', DataArchiveJob.STATUS_COMPLETED)
+        workspace = Path(self._tmp.name) / 'job-done'
+        workspace.mkdir(parents=True)
+        (workspace / 'manifest.json').write_text('{}', encoding='utf-8')
+
+        response = self.client.delete('/api/data-archives/jobs/job-done')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'])
+        self.assertFalse(DataArchiveJob.objects.filter(job_id='job-done').exists())
+        self.assertFalse(workspace.exists())
+
+    def test_delete_rejects_running_job(self):
+        self._job('job-running', DataArchiveJob.STATUS_MERGING)
+
+        response = self.client.delete('/api/data-archives/jobs/job-running')
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(DataArchiveJob.objects.filter(job_id='job-running').exists())
+
+    def test_delete_unknown_job_returns_404(self):
+        response = self.client.delete('/api/data-archives/jobs/job-missing')
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_cleanup_keeps_running_and_needs_recovery(self):
+        self._job('job-completed', DataArchiveJob.STATUS_COMPLETED)
+        self._job('job-failed', DataArchiveJob.STATUS_FAILED)
+        self._job('job-recovery', DataArchiveJob.STATUS_NEEDS_RECOVERY)
+        self._job('job-running', DataArchiveJob.STATUS_LOADING_DELTA)
+
+        response = self.client.post('/api/data-archives/jobs/cleanup')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['deleted'], 2)
+        remaining = set(DataArchiveJob.objects.values_list('job_id', flat=True))
+        self.assertEqual(remaining, {'job-recovery', 'job-running'})

@@ -10,17 +10,19 @@
 import json
 import os
 import tempfile
+from datetime import date
 from unittest.mock import patch
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient, APIRequestFactory
 
 from views import restore_backup
 from views.restore_rows import _get_restore_columns, _get_restore_schema
+from stocks.models import LoadJob
 
 
-class LoadQueueTests(SimpleTestCase):
+class LoadQueueTests(TestCase):
     """装载单并发，但不能丢任务。"""
 
     def setUp(self):
@@ -44,6 +46,56 @@ class LoadQueueTests(SimpleTestCase):
         # 只启动第一个；第二个等前一个结束
         self.assertEqual(launch.call_count, 1)
         self.assertEqual(restore_backup._load_queue, [second['job_id']])
+
+    def test_queue_rejects_job_when_pending_limit_is_reached(self):
+        with patch.object(restore_backup, 'MAX_PENDING_LOAD_JOBS', 1, create=True), \
+             patch.object(restore_backup, '_launch_load_job'):
+            restore_backup.start_load_pipeline(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            second = restore_backup.start_load_pipeline(
+                'data/adjust_factors', 'data/adjust_factors', 'fq_factor'
+            )
+
+            with self.assertRaisesRegex(RuntimeError, '装载队列已满'):
+                restore_backup.start_load_pipeline(
+                    'data/etf_daily', 'data/etf_daily_append', 'etf_daily'
+                )
+
+        self.assertEqual(restore_backup._load_queue, [second['job_id']])
+        self.assertEqual(len(restore_backup._merge_jobs), 2)
+
+    def test_pipeline_endpoint_returns_429_when_queue_is_full(self):
+        payload = {
+            'main_path': 'data/daily',
+            'append_path': 'data/daily_append',
+            'table_name': 'stock_daily',
+        }
+        with patch.object(restore_backup, 'MAX_PENDING_LOAD_JOBS', 1), \
+             patch.object(restore_backup, '_launch_load_job'):
+            client = APIClient()
+            self.assertEqual(client.post('/api/restore/run_pipeline/', payload, format='json').status_code, 202)
+            self.assertEqual(client.post('/api/restore/run_pipeline/', payload, format='json').status_code, 202)
+            response = client.post('/api/restore/run_pipeline/', payload, format='json')
+
+        self.assertEqual(response.status_code, 429)
+        self.assertFalse(response.json()['success'])
+        self.assertIn('装载队列已满', response.json()['message'])
+
+    def test_download_hook_reports_full_queue_without_failing_download(self):
+        response_data = {'success': True}
+        with patch.object(
+            restore_backup,
+            'start_load_pipeline',
+            side_effect=restore_backup.LoadQueueFull('装载队列已满（最多排队 1 个任务）'),
+        ):
+            result = restore_backup.trigger_load_after_download(
+                response_data,
+                'data/daily', 'data/daily_append', 'stock_daily',
+            )
+
+        self.assertTrue(result['success'])
+        self.assertIn('装载队列已满', result['load_message'])
 
     def test_sync_caller_still_gets_busy_error(self):
         # 申万采集要同步拿结果，忙时必须立刻报错而不是排队
@@ -108,7 +160,7 @@ class ClearAppendDirTests(SimpleTestCase):
             self.assertTrue(os.path.exists(os.path.join(main, '000001.csv')))
 
 
-class LoadPipelineEndToEndTests(SimpleTestCase):
+class LoadPipelineEndToEndTests(TestCase):
     """整条装载链路：合并 → 打包 → 导入 → 清空待装载。
 
     这是最容易坏、坏了又不立刻报错的一段：合并没写进去、导入失败却清了目录、
@@ -299,7 +351,7 @@ class LoadPipelineEndToEndTests(SimpleTestCase):
             self.assertEqual(restore_backup._merge_jobs[job['job_id']]['status'], 'completed')
 
 
-class PendingLoadTests(SimpleTestCase):
+class PendingLoadTests(TestCase):
     """待装载扫描与一键装载：只统计真正有待装载目录的数据集。"""
 
     def setUp(self):
@@ -365,6 +417,77 @@ class PendingLoadTests(SimpleTestCase):
 
         self.assertEqual(again, [])
         self.assertEqual(len(restore_backup._merge_jobs), 2)
+
+    def test_queue_pending_reports_full_queue_without_losing_queued_job(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_launch_load_job'), \
+             patch.object(restore_backup, 'MAX_PENDING_LOAD_JOBS', 1):
+            self._make_dirs(root)
+            os.makedirs(os.path.join(root, 'data/etf_daily'), exist_ok=True)
+            os.makedirs(os.path.join(root, 'data/etf_daily_append'), exist_ok=True)
+            restore_backup.start_load_pipeline(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            waiting = restore_backup.start_load_pipeline(
+                'data/sw_index_download', 'data/sw_index_append', 'sw_index'
+            )
+            summary = {
+                'total': 1,
+                'items': [{
+                    'table_name': 'etf_daily',
+                    'label': 'ETF 日线',
+                    'main_path': 'data/etf_daily',
+                    'append_path': 'data/etf_daily_append',
+                    'pending_files': 1,
+                }],
+            }
+            with patch.object(restore_backup, 'pending_load_summary', return_value=summary):
+                queued = restore_backup.queue_pending_loads()
+
+        self.assertEqual([item['status'] for item in queued], ['queue_full'])
+        self.assertIn('装载队列已满', queued[-1]['error'])
+        self.assertEqual(len(restore_backup._merge_jobs), 2)
+        self.assertEqual(restore_backup._load_queue, [waiting['job_id']])
+
+    def test_endpoint_reports_partial_queue_full(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_launch_load_job'), \
+             patch.object(restore_backup, 'MAX_PENDING_LOAD_JOBS', 1):
+            self._make_dirs(root)
+            os.makedirs(os.path.join(root, 'data/etf_daily'), exist_ok=True)
+            os.makedirs(os.path.join(root, 'data/etf_daily_append'), exist_ok=True)
+            restore_backup.start_load_pipeline(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            summary = {
+                'total': 2,
+                'items': [
+                    {
+                        'table_name': 'etf_daily',
+                        'label': 'ETF 日线',
+                        'main_path': 'data/etf_daily',
+                        'append_path': 'data/etf_daily_append',
+                        'pending_files': 1,
+                    },
+                    {
+                        'table_name': 'sw_index',
+                        'label': '申万指数',
+                        'main_path': 'data/sw_index_download',
+                        'append_path': 'data/sw_index_append',
+                        'pending_files': 1,
+                    },
+                ],
+            }
+            with patch.object(restore_backup, 'pending_load_summary', return_value=summary):
+                response = APIClient().post('/api/restore/load_pending/')
+
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(body['success'])
+        self.assertIn('队列已满', body['message'])
+        self.assertEqual(body['queued'][-1]['status'], 'queue_full')
 
     def test_endpoint_reports_nothing_to_load(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -566,31 +689,66 @@ class EtfCoverageTests(SimpleTestCase):
         freshness_view._coverage_cache['at'] = 0.0
         freshness_view._coverage_cache['data'] = None
 
-    def _collect(self, rows):
+    def _collect(self, spans, listing=None):
+        """spans: [(code, min_date, max_date)]；listing: {code: 上市日}。"""
         class Conn:
             def execute(self, sql, params=None):
-                return rows
+                return spans
 
         with patch('db.db_pool.get_conn', return_value=Conn()), \
-             patch('db.db_pool.put_conn'):
+             patch('db.db_pool.put_conn'), \
+             patch('views.freshness_view.cached_listing_dates',
+                   return_value=listing if listing is not None else {}), \
+             patch('views.freshness_view.start_collection', return_value=False):
             from views.freshness_view import collect_etf_coverage
             return collect_etf_coverage()
 
-    def test_mostly_missing_history_is_stale(self):
-        # 1581 只里只有 11 只有历史（2026-10-24 实测数据）
-        rows = [(1581, 11, None)]
-        coverage = self._collect(rows)
-        self.assertEqual(coverage['total'], 1581)
-        self.assertEqual(coverage['covered'], 11)
-        self.assertEqual(coverage['partial'], 1570)
+    def test_missing_history_is_stale(self):
+        # 上市日 2013-01-01，库里起点 2016-10-10：中间那段历史是空的
+        coverage = self._collect(
+            [('510300', date(2016, 10, 10), date(2026, 10, 26))],
+            listing={'510300': '2013-01-01'},
+        )
+        self.assertEqual(coverage['total'], 1)
+        self.assertEqual(coverage['covered'], 0)
+        self.assertEqual(coverage['missing'], 1)
         self.assertEqual(coverage['state'], 'stale')
 
-    def test_good_coverage_is_ok(self):
-        coverage = self._collect([(1600, 1200, None)])
+    def test_history_starting_at_listing_date_is_covered(self):
+        # 上市日 2020-11-16，库里起点 2020-11-16：完整
+        coverage = self._collect(
+            [('588000', date(2020, 11, 16), date(2026, 10, 26))],
+            listing={'588000': '2020-11-16'},
+        )
+        self.assertEqual(coverage['covered'], 1)
+        self.assertEqual(coverage['missing'], 0)
         self.assertEqual(coverage['state'], 'ok')
 
+    def test_late_listed_etf_is_not_counted_as_missing(self):
+        """2026 年才上市的 ETF 本来就没有更早的历史，不能算缺失。
+
+        这是旧口径「1714 只里仅 0 只有历史」错误的根源：固定 2015-02-01 阈值
+        把上市晚的新 ETF 全算成缺失。
+        """
+        coverage = self._collect(
+            [('159065', date(2026, 6, 26), date(2026, 10, 26))],
+            listing={'159065': '2026-06-26'},
+        )
+        self.assertEqual(coverage['covered'], 1)
+        self.assertEqual(coverage['missing'], 0)
+        self.assertEqual(coverage['state'], 'ok')
+
+    def test_unknown_listing_date_is_counted_separately(self):
+        coverage = self._collect(
+            [('159999', date(2026, 6, 26), date(2026, 10, 26))],
+            listing={},
+        )
+        self.assertEqual(coverage['young'], 1)
+        self.assertEqual(coverage['covered'], 0)
+        self.assertEqual(coverage['missing'], 0)
+
     def test_empty_table_is_empty(self):
-        coverage = self._collect([(0, 0, None)])
+        coverage = self._collect([])
         self.assertEqual(coverage['state'], 'empty')
 
     def test_query_error_is_error_not_crash(self):
@@ -605,7 +763,86 @@ class EtfCoverageTests(SimpleTestCase):
         self.assertEqual(coverage['state'], 'error')
 
     def test_result_is_cached(self):
-        self._collect([(100, 90, None)])
+        first = [('510300', date(2016, 10, 10), date(2026, 10, 26))]
+        listing = {'510300': '2013-01-01'}
+        self._collect(first, listing=listing)
         # 第二次查询换数据，缓存期内仍返回第一份
-        coverage = self._collect([(100, 1, None)])
-        self.assertEqual(coverage['covered'], 90)
+        coverage = self._collect(
+            [('510300', date(2026, 1, 1), date(2026, 10, 26))],
+            listing={'510300': '2026-01-01'},
+        )
+        self.assertEqual(coverage['covered'], 0)
+
+
+class LoadJobRecoveryTests(TestCase):
+    """重启后残留的装载任务要能收口，界面不能永远显示「排队中」。"""
+
+    def setUp(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def tearDown(self):
+        restore_backup._merge_jobs.clear()
+        restore_backup._load_queue.clear()
+        restore_backup._active_merge_job_id = None
+
+    def test_recover_marks_stale_jobs_failed(self):
+        LoadJob.objects.create(
+            job_id='job-queued', dataset_id='stock_daily', table_name='stock_daily',
+            status=LoadJob.STATUS_QUEUED,
+        )
+        LoadJob.objects.create(
+            job_id='job-running', dataset_id='index_daily', table_name='index_daily',
+            status=LoadJob.STATUS_RUNNING,
+        )
+        LoadJob.objects.create(
+            job_id='job-done', dataset_id='etf_daily', table_name='etf_daily',
+            status=LoadJob.STATUS_COMPLETED,
+        )
+
+        result = restore_backup.recover_load_jobs()
+
+        self.assertEqual(result['interrupted'], 2)
+        self.assertEqual(LoadJob.objects.get(job_id='job-queued').status, LoadJob.STATUS_FAILED)
+        self.assertEqual(LoadJob.objects.get(job_id='job-running').status, LoadJob.STATUS_FAILED)
+        self.assertEqual(LoadJob.objects.get(job_id='job-done').status, LoadJob.STATUS_COMPLETED)
+        self.assertIn('重新装载', LoadJob.objects.get(job_id='job-queued').error_message)
+
+    def test_recover_is_noop_without_stale_jobs(self):
+        LoadJob.objects.create(
+            job_id='job-done', dataset_id='etf_daily', table_name='etf_daily',
+            status=LoadJob.STATUS_COMPLETED,
+        )
+
+        self.assertEqual(restore_backup.recover_load_jobs(), {'interrupted': 0})
+
+    def test_latest_load_job_prefers_running_over_queued(self):
+        restore_backup._merge_jobs.update({
+            'job-running': {
+                'job_id': 'job-running', 'status': 'running', 'stage': 'merging',
+                'table_name': 'stock_daily', 'queue_position': 0,
+            },
+            'job-queued': {
+                'job_id': 'job-queued', 'status': 'queued', 'stage': 'queued',
+                'table_name': 'index_daily', 'queue_position': 1,
+            },
+        })
+
+        payload = restore_backup.latest_load_job()
+
+        self.assertEqual(payload['job_id'], 'job-running')
+        self.assertEqual(payload['queued_count'], 1)
+
+    def test_latest_load_job_falls_back_to_queue_head(self):
+        restore_backup._merge_jobs.update({
+            'job-a': {
+                'job_id': 'job-a', 'status': 'queued', 'stage': 'queued',
+                'table_name': 'index_daily', 'queue_position': 1,
+            },
+        })
+
+        payload = restore_backup.latest_load_job()
+
+        self.assertEqual(payload['job_id'], 'job-a')
+        self.assertEqual(payload['queued_count'], 0)

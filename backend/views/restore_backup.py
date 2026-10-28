@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime
 import logging
 from django.conf import settings
+from django.utils import timezone
 
 from views.manual_job import ManualJobView
 
@@ -57,6 +58,10 @@ _load_queue = []
 
 # 进程内任务表保留上限：超出后清理最旧的已完成任务，避免长期运行内存无限增长。
 MAX_MERGE_JOBS = 50
+# 待执行装载任务上限。队列满时拒绝新请求并保留 CSV，避免排队对象无限增长。
+MAX_PENDING_LOAD_JOBS = int(getattr(
+    settings, 'STOCKDATA_MAX_PENDING_LOAD_JOBS', 32,
+))
 LOAD_MODE_DELTA = 'merge_load_delta'
 LOAD_MODE_FULL = 'merge_load_full'
 LOAD_MODES = (LOAD_MODE_DELTA, LOAD_MODE_FULL)
@@ -787,15 +792,20 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
     再 process_all 生成 all.csv，最后才导入。增量数据会一直堆在 append 目录，
     且大文件导入只有手工触发才会发生。这里把它们串成一个可轮询的后台任务。
     """
-    def _update(**fields):
+    def _update(persist=False, **fields):
         with _merge_jobs_lock:
             job = _merge_jobs.get(job_id)
-            if job:
-                job.update(fields)
+            if not job:
+                return None
+            job.update(fields)
+            snapshot = dict(job)
+        if persist:
+            _persist_load_job(snapshot)
+        return snapshot
 
     def _stage(name, **fields):
         logger.info("[日线装载] job=%s stage=%s", job_id, name)
-        _update(stage=name, **fields)
+        return _update(stage=name, persist=True, **fields)
 
     try:
         main_full_path = _resolve_merge_directory(main_path)
@@ -851,6 +861,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         # 阶段3：显式选择增量装载或影子表全量装载。
         _stage('importing', percent=80)
         stock_schema, timestamp_col = _get_restore_schema(table_name)
+        loaded_rows = 0
         if mode is None:
             if table_name == 'fq_factor':
                 success, message, _import_data = import_csv_to_database_partitioned(
@@ -872,6 +883,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
                     force_header=True,
                     atomic=True,
                 )
+                loaded_rows = int(row_count or 0)
         else:
             loaded = _load_merged_archive(
                 DATASET_REGISTRY[archive_dataset_id], manifest, job_dir, table_name,
@@ -879,11 +891,15 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
             )
             success = True
             message = loaded.get('message', '导入成功')
+            loaded_rows = int(loaded.get('rows') or 0)
 
         if not success:
             logger.error("[日线装载] 导入失败 job=%s: %s", job_id, message)
-            _update(status='failed', error=message, percent=100,
-                    ended_at=datetime.now().isoformat(timespec='seconds'))
+            failed_job = _update(
+                persist=True, status='failed', error=message, percent=100,
+                ended_at=datetime.now().isoformat(timespec='seconds'),
+            )
+            _update_task_load_state(failed_job, load_status='failed', error_message=message)
             return
 
         _stage('committing_files', percent=92)
@@ -899,17 +915,30 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         cleared = clear_snapshotted_pending(append_full_path, prepared['pending_snapshot'])
         # 回查一次 max(date)：HTTP 200 不代表行真的写进了这张表
         latest = _table_latest_date(table_name, timestamp_col)
-        _update(status='completed', percent=100, import_message=message,
-                append_cleared=cleared, table_latest_date=latest,
-                replaced_files=commit_result['replaced_files'],
-                mode=mode or 'legacy_full_file',
-                ended_at=datetime.now().isoformat(timespec='seconds'))
+        completed_job = _update(
+            persist=True, status='completed', percent=100, import_message=message,
+            append_cleared=cleared, table_latest_date=latest,
+            replaced_files=commit_result['replaced_files'],
+            mode=mode or 'legacy_full_file', loaded_rows=loaded_rows,
+            ended_at=datetime.now().isoformat(timespec='seconds'),
+        )
+        _update_task_load_state(
+            completed_job, load_status='completed', completed=True, error_message='',
+        )
         logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s 替换文件=%d 清空待装载=%s 入库至=%s",
                     job_id, merged_rows, table_name, commit_result['replaced_files'], cleared, latest)
     except Exception as exc:
         logger.exception("[日线装载] 执行异常 job=%s", job_id)
-        _update(status='failed', error='装载执行失败', percent=100,
-                ended_at=datetime.now().isoformat(timespec='seconds'))
+        error_message = str(exc) or '装载执行失败'
+        failed_job = _update(
+            persist=True, status='failed', error=error_message, percent=100,
+            ended_at=datetime.now().isoformat(timespec='seconds'),
+        )
+        _update_task_load_state(
+            failed_job,
+            load_status='failed',
+            error_message=error_message[:500],
+        )
     finally:
         # 无论成功失败都要把队列里的下一个拉起来，否则排队任务永远不动
         _start_next_load_job()
@@ -1048,6 +1077,18 @@ def queue_pending_loads():
                 item['main_path'], item['append_path'], item['table_name'],
                 mode=LOAD_MODE_DELTA,
             )
+        except LoadQueueFull as exc:
+            # 容量已满时后续数据集必然同样失败，记录当前项后停止本轮入队。
+            logger.warning("[装载] 队列已满，停止继续入队：%s", exc)
+            queued.append({
+                'table_name': item['table_name'],
+                'label': item['label'],
+                'pending_files': item['pending_files'],
+                'job_id': None,
+                'status': 'queue_full',
+                'error': str(exc),
+            })
+            break
         except ValueError as exc:
             # 目录被删掉/改名的历史配置：跳过并在结果里说明，不让整个请求失败
             logger.warning("[装载] 跳过 %s：%s", item['table_name'], exc)
@@ -1087,6 +1128,103 @@ class PipelineBusy(RuntimeError):
     """已有装载任务在排队或运行。"""
 
 
+class LoadQueueFull(RuntimeError):
+    """待执行装载队列已达到容量上限。"""
+
+
+def _dataset_id_for_table(table_name):
+    """把兼容表名归一为数据集 ID；stock_daily_all 仍是 stock_daily。"""
+    return 'stock_daily' if table_name == 'stock_daily_all' else table_name
+
+
+def _job_datetime(value):
+    """内存快照用 ISO 字符串，ORM 用 datetime；统一转成 naive 本地时间。"""
+    if value in (None, ''):
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _job_source_task_ids(job):
+    value = job.get('source_task_ids') or []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = []
+    return sorted({str(task_id) for task_id in value if str(task_id or '').strip()})
+
+
+def _persist_load_job(job, **updates):
+    """把实时 job 快照写入 LoadJob；持久化失败不能中断真实装载。
+
+    ``_merge_jobs`` 负责进程内高频进度，LoadJob 只在阶段变化/终态时写，既能在
+    重启后保留闭环历史，也不会把 SQLite 当成每几毫秒一次的进度表。
+    """
+    if job is None:
+        return False
+
+    data = dict(job)
+    data.update(updates or {})
+    fields = {
+        'dataset_id': _dataset_id_for_table(data.get('table_name') or ''),
+        'table_name': data.get('table_name') or '',
+        'label': DATASET_REGISTRY.get(
+            _dataset_id_for_table(data.get('table_name') or ''),
+            None,
+        ).label if _dataset_id_for_table(data.get('table_name') or '') in DATASET_REGISTRY else '',
+        'status': data.get('status') or 'queued',
+        'stage': data.get('stage') or '',
+        'mode': data.get('mode') or '',
+        'trigger': data.get('trigger') or '',
+        'main_path': data.get('main_path') or '',
+        'append_path': data.get('append_path') or '',
+        'total_files': int(data.get('total') or data.get('total_files') or 0),
+        'completed_files': int(data.get('completed') or data.get('completed_files') or 0),
+        'loaded_rows': int(data.get('loaded_rows') or 0),
+        'table_latest_date': str(data.get('table_latest_date') or ''),
+        'source_task_ids': json.dumps(_job_source_task_ids(data), ensure_ascii=False),
+        'import_message': data.get('import_message') or '',
+        'error_message': data.get('error_message') or data.get('error') or '',
+        'started_at': _job_datetime(data.get('started_at')),
+        'ended_at': _job_datetime(data.get('ended_at')),
+    }
+    if data.get('created_at'):
+        fields['created_at'] = _job_datetime(data.get('created_at'))
+
+    try:
+        from stocks.models import LoadJob
+        LoadJob.objects.update_or_create(job_id=data['job_id'], defaults=fields)
+        return True
+    except Exception as exc:
+        logger.warning("[装载] 持久化 job=%s 失败（不阻断装载）: %s", data.get('job_id'), exc)
+        return False
+
+
+def _update_task_load_state(job, *, load_status=None, completed=False, error_message=None):
+    """把装载状态回填到产生本次 CSV 的任务，失败只记日志。"""
+    task_ids = _job_source_task_ids(job)
+    if not task_ids:
+        return 0
+    try:
+        from stocks.tasks.tasksOrm import QtasksOrm
+        return QtasksOrm.get_instance().update_task_load_state(
+            task_ids,
+            load_job_id=job.get('job_id'),
+            load_status=load_status,
+            loaded_at=timezone.now() if completed else None,
+            csv_path=job.get('append_path') or job.get('main_path') or '',
+            error_message=error_message,
+        )
+    except Exception as exc:
+        logger.warning("[装载] 回填任务状态 job=%s 失败（不阻断装载）: %s", job.get('job_id'), exc)
+        return 0
+
+
 def _prune_merge_jobs_locked():
     """在持锁状态下清理最旧的已完成任务，把 _merge_jobs 控制在 MAX_MERGE_JOBS 内。
 
@@ -1106,7 +1244,7 @@ def _prune_merge_jobs_locked():
 
 
 def _register_load_job(main_path, append_path, table_name, queue_if_busy=True,
-                       mode=LOAD_MODE_DELTA):
+                       mode=LOAD_MODE_DELTA, source_task_ids=None, trigger='manual'):
     """校验参数并登记一个装载任务，返回 job 字典（不启动执行）。
 
     装载是单并发的（共用临时文件与 ClickHouse 连接），但**不能因此丢任务**：
@@ -1134,6 +1272,10 @@ def _register_load_job(main_path, append_path, table_name, queue_if_busy=True,
         )
         if busy and not queue_if_busy:
             raise PipelineBusy('已有装载任务正在执行')
+        if busy and len(_load_queue) >= MAX_PENDING_LOAD_JOBS:
+            raise LoadQueueFull(
+                f'装载队列已满（最多排队 {MAX_PENDING_LOAD_JOBS} 个任务），请稍后重试'
+            )
 
         job_id = uuid.uuid4().hex
         job = {
@@ -1155,6 +1297,12 @@ def _register_load_job(main_path, append_path, table_name, queue_if_busy=True,
             'append_path': append_path,
             'table_name': table_name,
             'mode': mode,
+            'trigger': trigger,
+            'source_task_ids': sorted({
+                str(task_id) for task_id in (source_task_ids or [])
+                if str(task_id or '').strip()
+            }),
+            'created_at': datetime.now().isoformat(timespec='seconds'),
             # 排队位置：1 表示下一个跑，0 表示正在跑
             'queue_position': len(_load_queue) + 1 if busy else 0,
         }
@@ -1164,6 +1312,10 @@ def _register_load_job(main_path, append_path, table_name, queue_if_busy=True,
         else:
             _active_merge_job_id = job_id
         _prune_merge_jobs_locked()
+
+    _persist_load_job(job)
+    # 排队阶段先建立任务 -> job 关联；真正开始时再切到「装载中」。
+    _update_task_load_state(job, error_message='')
     return job
 
 
@@ -1193,22 +1345,30 @@ def _start_next_load_job():
             job['started_at'] = datetime.now().isoformat(timespec='seconds')
             _active_merge_job_id = next_id
             params = (job['main_path'], job['append_path'], job['table_name'], job['mode'])
+            promoted_job = dict(job)
             break
         else:
             _active_merge_job_id = None
             return
 
+    _persist_load_job(promoted_job)
+    _update_task_load_state(promoted_job, load_status='loading', error_message='')
     _launch_load_job(next_id, *params)
 
 
-def start_load_pipeline(main_path, append_path, table_name, mode=LOAD_MODE_DELTA):
+def start_load_pipeline(main_path, append_path, table_name, mode=LOAD_MODE_DELTA,
+                        source_task_ids=None, trigger='manual'):
     """启动「合并 -> 打包 -> 导入」后台任务，返回 job 字典。
 
     下载类接口在抓取完成后调用本函数，把数据真正写进 ClickHouse；
     HTTP 接口 RunDailyLoadPipeline 也复用它。已有任务在跑时排队等待，不丢任务。
     """
-    job = _register_load_job(main_path, append_path, table_name, mode=mode)
+    job = _register_load_job(
+        main_path, append_path, table_name, mode=mode,
+        source_task_ids=source_task_ids, trigger=trigger,
+    )
     if job['status'] == 'running':
+        _update_task_load_state(job, load_status='loading', error_message='')
         _launch_load_job(job['job_id'], main_path, append_path, table_name, mode)
     else:
         logger.info("[装载] 已有任务在执行，job=%s 排队第 %s 位（table=%s）",
@@ -1216,50 +1376,137 @@ def start_load_pipeline(main_path, append_path, table_name, mode=LOAD_MODE_DELTA
     return job
 
 
-def run_load_pipeline_sync(main_path, append_path, table_name, mode=LOAD_MODE_DELTA):
+def run_load_pipeline_sync(main_path, append_path, table_name, mode=LOAD_MODE_DELTA,
+                           source_task_ids=None, trigger='sync'):
     """同步跑完「合并 -> 打包 -> 导入」链路，返回完成后的 job 字典。
 
     供采集器（如申万 akshare）等后台任务调用：它需要在本线程内拿到装载结果，
     再决定是否清理增量目录。已有任务在跑时抛 PipelineBusy。
     """
     job = _register_load_job(
-        main_path, append_path, table_name, queue_if_busy=False, mode=mode
+        main_path, append_path, table_name, queue_if_busy=False, mode=mode,
+        source_task_ids=source_task_ids, trigger=trigger,
     )
+    _update_task_load_state(job, load_status='loading')
     _run_daily_load_pipeline(job['job_id'], main_path, append_path, table_name, mode=mode)
     with _merge_jobs_lock:
         return dict(_merge_jobs.get(job['job_id'], job))
 
 
 
-def latest_load_job():
-    """最近一个装载任务的快照（含排队中的），供数据更新页展示装载状态。
+def _serialize_load_job(job):
+    dataset_id = _dataset_id_for_table(job.get('table_name') or '')
+    spec = DATASET_REGISTRY.get(dataset_id)
+    ended_at = job.get('ended_at')
+    if isinstance(ended_at, datetime):
+        ended_at = ended_at.isoformat(timespec='seconds')
+    return {
+        'job_id': job.get('job_id'),
+        'dataset_id': dataset_id,
+        'label': job.get('label') or (spec.label if spec else dataset_id),
+        'status': job.get('status'),
+        'stage': job.get('stage'),
+        'percent': job.get('percent', 100 if job.get('status') in ('completed', 'failed') else 0),
+        'table_name': job.get('table_name'),
+        'mode': job.get('mode'),
+        'trigger': job.get('trigger'),
+        'queue_position': job.get('queue_position'),
+        'queued_count': int(job.get('queued_count') or 0),
+        'error': job.get('error') or job.get('error_message'),
+        'import_message': job.get('import_message'),
+        'append_cleared': job.get('append_cleared'),
+        'table_latest_date': job.get('table_latest_date'),
+        'loaded_rows': int(job.get('loaded_rows') or 0),
+        'source_task_ids': _job_source_task_ids(job),
+        'main_path': job.get('main_path'),
+        'append_path': job.get('append_path'),
+        'created_at': job.get('created_at'),
+        'started_at': job.get('started_at'),
+        'ended_at': ended_at,
+    }
 
-    装载是队列跑空后自动触发的异步动作，任务本身早已「成功」；用户真正关心的是
-    「CSV 有没有进库」，所以状态页要能把这一层的进度一并带出来。
+
+def latest_load_job():
+    """最近一个装载任务的快照（含排队中的）；内存没有时从数据库回读。
+
+    有任务正在跑时必须返回它——排队中的任务只是等着，界面上显示排队任务会让
+    人以为装载卡住了（2026-10-27 实际踩到：stock_daily 在合并，面板却一直显示
+    「排队中（index_daily）」）。排队数量单独回传，前端追加「另有 N 个排队」。
     """
     with _merge_jobs_lock:
-        if not _merge_jobs:
-            return None
-        job = _merge_jobs[list(_merge_jobs.keys())[-1]]
-        return {
-            'job_id': job.get('job_id'),
-            'status': job.get('status'),
-            'stage': job.get('stage'),
-            'percent': job.get('percent'),
-            'table_name': job.get('table_name'),
-            'mode': job.get('mode'),
-            'queue_position': job.get('queue_position'),
-            'error': job.get('error'),
-            'import_message': job.get('import_message'),
-            'append_cleared': job.get('append_cleared'),
-            'table_latest_date': job.get('table_latest_date'),
-            'main_path': job.get('main_path'),
-            'append_path': job.get('append_path'),
-            'ended_at': job.get('ended_at'),
-        }
+        if _merge_jobs:
+            jobs = list(_merge_jobs.values())
+            queued = sorted(
+                (job for job in jobs if job.get('status') == 'queued'),
+                key=lambda job: job.get('queue_position') or 0,
+            )
+            running = next(
+                (job for job in jobs if job.get('status') == 'running'),
+                None,
+            )
+            target = running or (queued[0] if queued else jobs[-1])
+            payload = _serialize_load_job(target)
+            payload['queued_count'] = len(queued) if running else max(0, len(queued) - 1)
+            return payload
+
+    try:
+        from stocks.models import LoadJob
+        persisted = LoadJob.objects.order_by('-created_at').first()
+        if persisted:
+            return _serialize_load_job({
+                'job_id': persisted.job_id,
+                'status': persisted.status,
+                'stage': persisted.stage,
+                'table_name': persisted.table_name,
+                'mode': persisted.mode,
+                'trigger': persisted.trigger,
+                'error': persisted.error_message,
+                'import_message': persisted.import_message,
+                'table_latest_date': persisted.table_latest_date,
+                'loaded_rows': persisted.loaded_rows,
+                'source_task_ids': persisted.source_task_ids,
+                'main_path': persisted.main_path,
+                'append_path': persisted.append_path,
+                'created_at': persisted.created_at.isoformat(timespec='seconds'),
+                'started_at': persisted.started_at.isoformat(timespec='seconds') if persisted.started_at else None,
+                'ended_at': persisted.ended_at,
+            })
+    except Exception as exc:
+        logger.warning("[装载] 读取持久化状态失败: %s", exc)
+    return None
 
 
-def trigger_load_after_download(response_data, main_path, append_path, table_name):
+def recover_load_jobs():
+    """把上一个进程遗留的装载任务标记为中断。
+
+    装载跑在进程内的 daemon 线程里，进程一重启线程就没了，但 LoadJob 行会停在
+    ``queued``/``running``：界面永远显示「排队中」，队列也不会再推进，后面的
+    任务跟着一起卡死。启动时统一收口，思路与 ``recover_archive_jobs()`` 一致。
+    """
+    try:
+        from stocks.models import LoadJob
+    except Exception:
+        logger.debug("[装载] 跳过启动恢复：模型不可用", exc_info=True)
+        return {'interrupted': 0}
+
+    stale = LoadJob.objects.filter(
+        status__in=(LoadJob.STATUS_QUEUED, LoadJob.STATUS_RUNNING)
+    )
+    count = stale.count()
+    if not count:
+        return {'interrupted': 0}
+    stale.update(
+        status=LoadJob.STATUS_FAILED,
+        error_message='服务重启导致装载中断，请重新装载',
+        ended_at=timezone.now(),
+    )
+    logger.warning("[装载] 启动恢复：%s 个中断的装载任务已标记失败", count)
+    return {'interrupted': count}
+
+
+
+def trigger_load_after_download(response_data, main_path, append_path, table_name,
+                                source_task_ids=None, trigger='queue'):
     """下载类接口的收尾：把刚写出的 CSV 送进装载链路。
 
     复权因子、财务数据、指数成份原先只写 CSV 就返回，必须人工再去点一次
@@ -1270,12 +1517,17 @@ def trigger_load_after_download(response_data, main_path, append_path, table_nam
     重试，因此这里只记录状态，不改动 success 字段。
     """
     try:
-        job = start_load_pipeline(main_path, append_path, table_name)
+        job = start_load_pipeline(
+            main_path, append_path, table_name,
+            source_task_ids=source_task_ids, trigger=trigger,
+        )
         response_data['load_job_id'] = job['job_id']
         response_data['load_table'] = table_name
         response_data['load_message'] = f'已自动启动装载（{table_name}）'
     except PipelineBusy:
         response_data['load_message'] = '已有装载任务在执行，本次未自动装载，请稍后重试'
+    except LoadQueueFull as exc:
+        response_data['load_message'] = f'{exc}，CSV 已保留，请稍后重试'
     except Exception:
         logger.exception("自动装载启动失败 table=%s", table_name)
         response_data['load_message'] = '自动装载启动失败'
@@ -1311,6 +1563,10 @@ class RunDailyLoadPipeline(APIView):
                 active_job = _merge_jobs.get(_active_merge_job_id)
             return JsonResponse({'success': True, 'message': '已有装载任务正在执行',
                                  'job': active_job}, status=202)
+        except LoadQueueFull as exc:
+            return JsonResponse(
+                {'success': False, 'message': str(exc)}, status=429,
+            )
         except json.JSONDecodeError:
             return JsonResponse({'success': False, 'message': '无效的JSON请求体'}, status=400)
         except ValueError as exc:
@@ -1341,7 +1597,14 @@ class PendingLoadView(APIView):
                     'queued': [],
                 })
             queued = queue_pending_loads()
-            started = [item for item in queued if item['status'] != 'skipped']
+            started = [item for item in queued if item['status'] in ('running', 'queued')]
+            queue_full = [item for item in queued if item['status'] == 'queue_full']
+            if queue_full and not started:
+                return JsonResponse({
+                    'success': False,
+                    'message': queue_full[0]['error'],
+                    'queued': queued,
+                }, status=429)
             if not started:
                 return JsonResponse({
                     'success': True,
@@ -1350,9 +1613,12 @@ class PendingLoadView(APIView):
                 })
             tables = '、'.join(item['label'] for item in started)
             files = sum(int(item['pending_files']) for item in started)
+            message = f'已排队装载 {len(started)} 个数据集（{files} 个文件）：{tables}'
+            if queue_full:
+                message += '；装载队列已满，其余数据集请稍后重试'
             return JsonResponse({
                 'success': True,
-                'message': f'已排队装载 {len(started)} 个数据集（{files} 个文件）：{tables}',
+                'message': message,
                 'queued': queued,
             }, status=202)
         except Exception:

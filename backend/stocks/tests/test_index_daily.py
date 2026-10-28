@@ -230,7 +230,7 @@ class IndexFinalizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, \
              patch.object(settings, 'BASE_DIR', root), \
              patch('views.restore_backup.trigger_load_after_download') as trigger:
-            trigger.side_effect = lambda result, main, append, table: result.update(
+            trigger.side_effect = lambda result, main, append, table, **kwargs: result.update(
                 {'load_message': f'已自动启动装载（{table}）'}
             )
             message = IndexUpdateTask.finalize()
@@ -248,7 +248,7 @@ class IndexFinalizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, \
              patch.object(settings, 'BASE_DIR', root), \
              patch('views.restore_backup.trigger_load_after_download') as trigger:
-            trigger.side_effect = lambda result, main, append, table: None
+            trigger.side_effect = lambda result, main, append, table, **kwargs: None
             message = IndexUpdateTask.finalize()
             self.assertEqual(message, '已触发装载（index_daily）')
 

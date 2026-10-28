@@ -1,0 +1,44 @@
+{
+  "adjustmentModes": [
+    "none",
+    "qfq",
+    "hfq"
+  ],
+  "commonBacktestEnd": "2026-10-26",
+  "components": {
+    "daily": {
+      "database": "default",
+      "tables": {
+        "hfq": "stock_daily_hfq_v",
+        "none": "stock_daily",
+        "qfq": "stock_daily_qfq_v"
+      }
+    }
+  },
+  "componentsDdlHash": "sha256:237fee182df5a530d0c9271e93a25a01300839aeb844646cd37564f1eeea95fc",
+  "coverage": {
+    "end": "2026-10-26",
+    "start": "2010-01-01"
+  },
+  "datasetId": "cn-stock-daily",
+  "frequency": "1d",
+  "generatedAt": "2026-10-27T07:00:16+08:00",
+  "latestCompleteTradingDate": "2026-10-26",
+  "manifestHash": "sha256:dccd90f527598ab1892b9c2f23b14500afbe495b04a55563782949620d01855d",
+  "market": "CN_A_SHARE",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-26",
+  "rowCounts": {
+    "stock_daily": 20795707,
+    "stock_daily_hfq_v": 20795707,
+    "stock_daily_qfq_v": 20795707
+  },
+  "schemaVersion": "v1",
+  "sourceType": "clickhouse",
+  "storageMode": "current_view",
+  "timeZone": "Asia/Shanghai"
+}

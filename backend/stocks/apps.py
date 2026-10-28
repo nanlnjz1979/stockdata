@@ -101,6 +101,17 @@ class StocksConfig(AppConfig):
         except Exception as exc:
             logger.error("恢复归档任务失败: %s", exc)
 
+        # CSV → ClickHouse 装载同样跑在进程内的 daemon 线程里，重启后库里会留下
+        # queued/running 的僵尸行，界面一直显示「排队中」且队列不再推进。
+        try:
+            from views.restore_backup import recover_load_jobs
+
+            logger.info("装载任务启动恢复: %s", recover_load_jobs())
+        except OperationalError as exc:
+            logger.info("装载任务恢复跳过，数据库尚未完成迁移: %s", exc)
+        except Exception as exc:
+            logger.error("恢复装载任务失败: %s", exc)
+
         try:
             # 先注册计划再启动调度线程，否则首次启动时调度器可能查不到任何计划。
             from stocks.tasks.scheduler import register_schedules

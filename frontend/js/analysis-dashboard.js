@@ -118,6 +118,12 @@
   }
 
   function activateView(name) {
+    if (name !== 'health' && name !== 'delisted') {
+      window.DelistedRegistry?.close?.({ fromNavigation: true });
+    }
+    if (name === 'health') {
+      window.DelistedRegistry?.refreshBadge?.();
+    }
     viewButtons.forEach((button) => {
       const active = button.dataset.analysisView === name;
       button.classList.toggle('active', active);
@@ -1011,7 +1017,15 @@
   }
 
   // ---------- 行情明细表（原「查询 → 历史行情查询」并入此处） ----------
-  const detailTable = { rows: [], page: 1, pageSize: 20 };
+  // 后端按日期升序返回；页面默认倒序，第一页就能看到最近的交易日。
+  const detailTable = { rows: [], page: 1, pageSize: 20, sortDir: 'desc' };
+
+  function sortedDetailRows() {
+    const direction = detailTable.sortDir === 'asc' ? 1 : -1;
+    return detailTable.rows
+      .slice()
+      .sort((a, b) => String(a[0] ?? '').localeCompare(String(b[0] ?? '')) * direction);
+  }
 
   function fmtNum(v, digits = 2) {
     if (v == null || v === '') return '--';
@@ -1034,7 +1048,7 @@
   function renderDetailTable() {
     const body = document.getElementById('stockDetailTable');
     if (!body) return;
-    const rows = detailTable.rows;
+    const rows = sortedDetailRows();
     const size = detailTable.pageSize;
     const totalPages = Math.max(1, Math.ceil(rows.length / size));
     const page = Math.min(Math.max(1, detailTable.page), totalPages);
@@ -1166,6 +1180,16 @@
   });
   document.getElementById('stockDetailPrev')?.addEventListener('click', () => { detailTable.page -= 1; renderDetailTable(); });
   document.getElementById('stockDetailNext')?.addEventListener('click', () => { detailTable.page += 1; renderDetailTable(); });
+  document.getElementById('stockDetailDateSort')?.addEventListener('click', (event) => {
+    const header = event.currentTarget;
+    detailTable.sortDir = detailTable.sortDir === 'desc' ? 'asc' : 'desc';
+    detailTable.page = 1;
+    const ascending = detailTable.sortDir === 'asc';
+    header.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+    const caret = header.querySelector('.sort-caret');
+    if (caret) caret.className = `sort-caret ${ascending ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'}`;
+    renderDetailTable();
+  });
   window.addEventListener('resize', () => {
     charts.price?.resize();
     charts.financial?.resize();
@@ -1182,5 +1206,6 @@
 
   buildMetricSelect();
   setDefaultDetailDates();
+  window.activateStockAnalysisView = activateView;
   activateView('market');
 })();
