@@ -79,3 +79,10 @@ test('protects a selected historical view from live snapshots', () => {
   assert.equal(ui.shouldRenderSummary(20, { run_id: 20 }), true);
   assert.equal(ui.shouldRenderSummary(null, { run_id: 20 }), true);
 });
+
+test('detects active queued and running snapshots', () => {
+  assert.equal(ui.isActiveRun({ display_status: 'running' }), true);
+  assert.equal(ui.isActiveRun({ display_status: 'queued' }), true);
+  assert.equal(ui.isActiveRun({ display_status: 'interrupted' }), false);
+  assert.equal(ui.isActiveRun({ display_status: 'success' }), false);
+});

@@ -79,3 +79,23 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         self.assertIn('IntegrityScanUI.formatPercent(snapshot.pass_rate)', self.js)
         self.assertIn('IntegrityScanUI.formatDuration(snapshot.elapsed_seconds)', self.js)
         self.assertIn('IntegrityScanUI.formatDuration(snapshot.eta_seconds)', self.js)
+
+    def test_history_selection_is_protected_from_live_polling(self):
+        for token in (
+            'function selectRun(runId)',
+            'function bootstrapScanPanel()',
+            'IntegrityScanUI.shouldRenderSummary(selectedRunId, s)',
+            'IntegrityScanUI.runOptionLabel(item)',
+            'scanCurrentLiveBadge',
+            'scanReturnCurrentBtn',
+            'scanSyncNotice',
+            "setSyncNotice('状态同步失败，正在重试')",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, self.js)
+
+    def test_initial_load_uses_status_and_runs_together(self):
+        self.assertIn('Promise.all(', self.js)
+        self.assertIn('/api/stocks/integrity/scan/current', self.js)
+        self.assertIn('/api/stocks/integrity/runs?limit=30', self.js)
+        self.assertIn('bootstrapScanPanel();', self.js)

@@ -951,6 +951,7 @@
     startBtn.disabled = !!currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot);
     stopBtn.disabled = !currentSnapshot || !currentSnapshot.running || currentSnapshot.stopping;
     stopBtn.textContent = currentSnapshot?.stopping ? '正在停止' : '停止';
+    updateLiveContext();
   }
 
   function renderFindings(items, append = false) {
@@ -990,19 +991,23 @@
     }
   }
 
-  async function loadRunDetail(runId, page = 1) {
+  async function loadRunDetail(runId, page = 1, severity = '') {
     currentRunId = runId;
     exportBtn.disabled = !runId;
     if (repairBtn) repairBtn.disabled = !runId;
     if (!runId) return;
     try {
-      const res = await fetch(`${API_BASE}/api/stocks/integrity/runs/${runId}?page_size=100&page=${page}`);
+      const severityQuery = severity ? `&severity=${encodeURIComponent(severity)}` : '';
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/runs/${runId}?page_size=100&page=${page}${severityQuery}`);
       const data = await res.json();
       if (data.success) {
         selectedRunId = runId;
-        if (IntegrityScanUI.shouldRenderSummary(selectedRunId, data.run)) {
-          renderScanState(data.run);
-        }
+        const snapshot = (
+          currentSnapshot
+          && String(currentSnapshot.run_id) === String(runId)
+          && IntegrityScanUI.isActiveRun(currentSnapshot)
+        ) ? currentSnapshot : data.run;
+        renderScanState(snapshot);
         findingsPage = data.page || page;
         findingsTotal = data.total || 0;
         findingsShown = (page > 1 ? findingsShown : 0) + (data.items || []).length;
@@ -1018,28 +1023,131 @@
   if (findingsMoreBtn) {
     findingsMoreBtn.addEventListener('click', () => {
       findingsMoreBtn.disabled = true;
-      loadRunDetail(currentRunId, findingsPage + 1);
+      loadRunDetail(currentRunId, findingsPage + 1, severityFilter.value);
     });
+  }
+
+  function renderRunOptions() {
+    const active = currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot)
+      ? currentSnapshot
+      : null;
+    const items = [...historyItems];
+    if (active && !items.some(item => String(item.run_id) === String(active.run_id))) {
+      items.unshift(active);
+    }
+    runSelect.innerHTML = items.length
+      ? items.map(item => `
+          <option value="${escapeHtml(item.run_id)}">${escapeHtml(IntegrityScanUI.runOptionLabel(item))}</option>
+        `).join('')
+      : '<option value="">暂无历史</option>';
+    if (selectedRunId && items.some(item => String(item.run_id) === String(selectedRunId))) {
+      runSelect.value = String(selectedRunId);
+    }
   }
 
   async function loadRuns() {
     try {
       const res = await fetch(`${API_BASE}/api/stocks/integrity/runs?limit=30`);
       const data = await res.json();
-      if (!data.success) return;
-      runSelect.innerHTML = (data.items || []).map(r =>
-        `<option value="${r.run_id}">#${r.run_id} · ${r.status} · ${r.checked}/${r.total} · ${(r.finished_at || r.created_at || '').replace('T', ' ').slice(0, 19)}</option>`
-      ).join('') || '<option value="">暂无历史</option>';
-      if (data.items && data.items.length) {
-        loadRunDetail(data.items[0].run_id);
-      }
-    } catch (e) {
-      console.error('加载巡检历史失败:', e);
+      if (!data.success) throw new Error(data.message || '历史列表加载失败');
+      historyItems = data.items || [];
+      renderRunOptions();
+      return historyItems;
+    } catch (error) {
+      console.error('加载巡检历史失败:', error);
+      return [];
     }
+  }
+
+  async function selectRun(runId) {
+    selectedRunId = runId === null || runId === '' ? null : Number(runId);
+    renderRunOptions();
+    await loadRunDetail(selectedRunId, 1, severityFilter.value);
+    updateLiveContext();
+  }
+
+  function updateLiveContext() {
+    const active = currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot);
+    const viewingCurrent = currentSnapshot && selectedRunId !== null
+      && String(selectedRunId) === String(currentSnapshot.run_id);
+    const viewingHistory = selectedRunId !== null && !viewingCurrent;
+
+    currentLiveBadge.hidden = !active;
+    if (active) {
+      const meta = IntegrityScanUI.statusMeta(currentSnapshot);
+      currentLiveBadge.textContent = `#${currentSnapshot.run_id} ${meta.label}`;
+    }
+
+    historyNotice.hidden = !viewingHistory;
+    if (viewingHistory) {
+      historyNoticeText.textContent = `正在查看历史 #${selectedRunId}`;
+    }
+
+    returnCurrentBtn.hidden = !active || viewingCurrent;
+    startBtn.disabled = !!active;
+    stopBtn.disabled = !active || currentSnapshot.stopping;
+    stopBtn.textContent = currentSnapshot?.stopping ? '正在停止' : '停止';
   }
 
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  async function fetchCurrentSnapshot() {
+    const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/current`);
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || '状态读取失败');
+    return data.data;
+  }
+
+  async function bootstrapScanPanel() {
+    try {
+      const [snapshot, runs] = await Promise.all([
+        fetchCurrentSnapshot(),
+        loadRuns(),
+      ]);
+      currentSnapshot = snapshot;
+      setSyncNotice('');
+      renderRunOptions();
+
+      const active = IntegrityScanUI.isActiveRun(snapshot);
+      const preferred = active
+        ? snapshot.run_id
+        : (runs[0]?.run_id || snapshot.run_id || null);
+      if (preferred) {
+        await selectRun(preferred);
+      } else {
+        currentRunId = null;
+        selectedRunId = null;
+        exportBtn.disabled = true;
+        if (repairBtn) repairBtn.disabled = true;
+        renderScanState({
+          run_id: null,
+          status: 'success',
+          display_status: 'success',
+          running: false,
+          stage: 'unknown',
+          stage_label: '阶段信息不可用',
+          message: '尚未巡检',
+          checked: 0,
+          total: 0,
+          passed: 0,
+          warning: 0,
+          failed: 0,
+          errors: 0,
+          pass_rate: null,
+          overall_progress: null,
+          elapsed_seconds: null,
+          eta_seconds: null,
+        });
+        updateLiveContext();
+      }
+      if (active) startPolling();
+    } catch (error) {
+      console.error('初始化巡检状态失败:', error);
+      setSyncNotice('状态同步失败，正在重试');
+      startPolling();
+    }
   }
 
   async function pollStatus() {
@@ -1047,27 +1155,38 @@
     // 回来后下一轮（1.5 秒内）会把进度补齐。
     if (!PageLifecycle.isActive('status')) return;
     try {
-      const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/status${currentRunId ? `?run_id=${currentRunId}` : ''}`);
-      const data = await res.json();
-      if (!data.success) return;
-      const s = data.data;
+      const s = await fetchCurrentSnapshot();
+      const wasActive = currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot);
       currentSnapshot = s;
       setSyncNotice('');
+      renderRunOptions();
       if (IntegrityScanUI.shouldRenderSummary(selectedRunId, s)) {
         renderScanState(s);
+      } else {
+        updateLiveContext();
       }
-      if (!IntegrityScanUI.isActiveRun(s)) {
+
+      if (IntegrityScanUI.isActiveRun(s)) {
+        if (!pollTimer) startPolling();
+      } else {
         stopPolling();
-        loadRuns();
+        if (wasActive) {
+          await loadRuns();
+          if (selectedRunId !== null) {
+            await loadRunDetail(selectedRunId, 1, severityFilter.value);
+          }
+        }
       }
-    } catch (e) {
-      console.error('巡检状态查询失败:', e);
+    } catch (error) {
+      console.error('巡检状态查询失败:', error);
       setSyncNotice('状态同步失败，正在重试');
+      if (!pollTimer) startPolling();
     }
   }
 
   function startPolling() {
-    stopPolling();
+    if (pollTimer) return;
+    pollStatus();
     pollTimer = setInterval(pollStatus, 1500);
   }
 
@@ -1092,7 +1211,10 @@
           stage: 'preparing',
           stage_label: '准备数据',
         };
-        renderScanState(currentSnapshot);
+        selectedRunId = data.run_id;
+        setSyncNotice('');
+        await loadRuns();
+        await selectRun(data.run_id);
         startPolling();
       } else {
         setSyncNotice(data.message || '启动失败');
@@ -1106,15 +1228,32 @@
 
   stopBtn.addEventListener('click', async () => {
     stopBtn.disabled = true;
+    const previousStopping = !!currentSnapshot?.stopping;
     try {
-      await fetch(`${API_BASE}/api/stocks/integrity/scan/stop`, { method: 'POST' });
-    } catch (e) {
-      console.error('停止巡检失败:', e);
+      const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/stop`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.success || !data.stopped) {
+        toast(data.message || '当前没有可停止的巡检');
+        if (currentSnapshot) currentSnapshot = { ...currentSnapshot, stopping: previousStopping };
+        updateLiveContext();
+        return;
+      }
+      currentSnapshot = { ...currentSnapshot, stopping: true };
+      updateLiveContext();
+    } catch (error) {
+      console.error('停止巡检失败:', error);
+      toast(`停止巡检失败: ${error.message}`);
+      if (currentSnapshot) currentSnapshot = { ...currentSnapshot, stopping: previousStopping };
+      updateLiveContext();
     }
   });
 
   runSelect.addEventListener('change', () => {
-    if (runSelect.value) loadRunDetail(parseInt(runSelect.value, 10));
+    if (runSelect.value) selectRun(Number(runSelect.value));
+  });
+
+  returnCurrentBtn.addEventListener('click', () => {
+    if (currentSnapshot?.run_id) selectRun(currentSnapshot.run_id);
   });
 
   exportBtn.addEventListener('click', () => {
@@ -1167,8 +1306,7 @@
 
   const statusTab = document.querySelector('.sidebar .tab[data-target="status"]');
   const init = () => {
-    loadRuns();
-    pollStatus();  // 页面刷新后若后端仍在巡检，恢复进度
+    bootstrapScanPanel();
   };
   if (statusTab) statusTab.addEventListener('click', init);
   init();
