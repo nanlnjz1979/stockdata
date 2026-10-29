@@ -66,3 +66,16 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         self.assertIn('role="progressbar"', self.html)
         self.assertIn('aria-valuemin="0"', self.html)
         self.assertIn('aria-valuemax="100"', self.html)
+
+    def test_renderer_has_one_snapshot_entry_point(self):
+        self.assertIn('function renderScanState(snapshot)', self.js)
+        self.assertIn("scanProgressTrack.setAttribute('aria-valuenow'", self.js)
+        self.assertIn('scanStatusIcon.className', self.js)
+        self.assertIn('scanStageTimeline.innerHTML', self.js)
+        self.assertIn('IntegrityScanUI.stageTimeline(snapshot)', self.js)
+        self.assertNotIn('function setStats(data)', self.js)
+
+    def test_renderer_uses_backend_pass_rate_and_eta(self):
+        self.assertIn('IntegrityScanUI.formatPercent(snapshot.pass_rate)', self.js)
+        self.assertIn('IntegrityScanUI.formatDuration(snapshot.elapsed_seconds)', self.js)
+        self.assertIn('IntegrityScanUI.formatDuration(snapshot.eta_seconds)', self.js)

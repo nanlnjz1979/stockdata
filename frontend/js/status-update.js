@@ -813,16 +813,34 @@
   if (!startBtn) return;   // 页面未含巡检面板时跳过
 
   const stopBtn = document.getElementById('scanStopBtn');
-  const msgEl = document.getElementById('scanMessage');
+  const runSelect = document.getElementById('scanRunSelect');
+  const statusBadge = document.getElementById('scanStatusBadge');
+  const scanStatusIcon = document.getElementById('scanStatusIcon');
+  const statusText = document.getElementById('scanStatusText');
+  const currentRunLabel = document.getElementById('scanCurrentRunLabel');
+  const currentStage = document.getElementById('scanCurrentStage');
+  const stageSummary = document.getElementById('scanStageSummary');
+  const elapsedEl = document.getElementById('scanElapsed');
+  const etaEl = document.getElementById('scanEta');
+  const scanProgressTrack = document.getElementById('scanProgressTrack');
+  const progressBar = document.getElementById('scanProgressBar');
+  const progressValue = document.getElementById('scanProgressValue');
+  const scanStageTimeline = document.getElementById('scanStageTimeline');
+  const stageUnavailable = document.getElementById('scanStageUnavailable');
+  const checkedEl = document.getElementById('scanChecked');
   const totalEl = document.getElementById('scanTotal');
+  const errorsEl = document.getElementById('scanErrors');
   const passedEl = document.getElementById('scanPassed');
   const warningEl = document.getElementById('scanWarning');
   const failedEl = document.getElementById('scanFailed');
   const passRateEl = document.getElementById('scanPassRate');
-  const progressEl = document.getElementById('scanProgress');
-  const progressBar = document.getElementById('scanProgressBar');
-  const progressText = document.getElementById('scanProgressText');
-  const runSelect = document.getElementById('scanRunSelect');
+  const passRateHint = document.getElementById('scanPassRateHint');
+  const syncNotice = document.getElementById('scanSyncNotice');
+  const historyNotice = document.getElementById('scanHistoryNotice');
+  const historyNoticeText = document.getElementById('scanHistoryNoticeText');
+  const currentLiveBadge = document.getElementById('scanCurrentLiveBadge');
+  const returnCurrentBtn = document.getElementById('scanReturnCurrentBtn');
+  const severityFilter = document.getElementById('scanSeverityFilter');
   const exportBtn = document.getElementById('scanExportBtn');
   const repairBtn = document.getElementById('scanRepairBtn');
   const findingsEmpty = document.getElementById('scanFindingsEmpty');
@@ -837,20 +855,102 @@
 
   let pollTimer = null;
   let currentRunId = null;
+  let selectedRunId = null;
+  let currentSnapshot = null;
+  let displayedSnapshot = null;
+  let historyItems = [];
 
   const STATUS_TEXT = { complete: '完整', partial: '部分完整', missing: '缺失' };
   const SEVERITY_TEXT = { warning: '警告', failed: '失败' };
 
-  function setStats(data) {
-    totalEl.textContent = data.total ?? '—';
-    passedEl.textContent = data.passed ?? '—';
-    warningEl.textContent = data.warning ?? '—';
-    failedEl.textContent = data.failed ?? '—';
-    // 通过率排除「检查失败」（errors）：分母是真正完成的检查数，而非全部已检查数
-    const errors = data.errors || 0;
-    const effective = (data.checked || 0) - errors;
-    passRateEl.textContent = effective > 0
-      ? `${Math.round((data.passed || 0) / effective * 100)}%` : '—';
+  const STAGE_STATE_TEXT = {
+    completed: '已完成',
+    running: '进行中',
+    queued: '排队中',
+    stopped: '已停止',
+    failed: '失败',
+    interrupted: '中断',
+    pending: '等待中',
+  };
+
+  const STAGE_STATE_ICON = {
+    completed: 'ri-checkbox-circle-fill',
+    running: 'ri-loader-4-line',
+    queued: 'ri-time-line',
+    stopped: 'ri-pause-circle-fill',
+    failed: 'ri-error-warning-fill',
+    interrupted: 'ri-link-unlink',
+    pending: 'ri-circle-line',
+  };
+
+  function setSyncNotice(message) {
+    syncNotice.hidden = !message;
+    syncNotice.textContent = message || '';
+  }
+
+  function renderStageTimeline(snapshot) {
+    const timeline = IntegrityScanUI.stageTimeline(snapshot);
+    stageUnavailable.hidden = !timeline.unavailable;
+    scanStageTimeline.innerHTML = timeline.items.map((item, index) => `
+      <li class="scan-stage is-${escapeHtml(item.state)}">
+        <span class="scan-stage-index">${index + 1}</span>
+        <span class="scan-stage-copy">
+          <strong>${escapeHtml(item.label)}</strong>
+          <small>${escapeHtml(STAGE_STATE_TEXT[item.state] || item.state)}</small>
+        </span>
+        <i class="${escapeHtml(STAGE_STATE_ICON[item.state] || 'ri-circle-line')}"
+           aria-hidden="true"></i>
+      </li>
+    `).join('');
+  }
+
+  function renderScanState(snapshot) {
+    if (!snapshot) return;
+    displayedSnapshot = snapshot;
+    const meta = IntegrityScanUI.statusMeta(snapshot);
+    const percent = snapshot.overall_progress;
+    const running = IntegrityScanUI.isActiveRun(snapshot);
+
+    statusBadge.className = `scan-status is-${meta.tone}`;
+    scanStatusIcon.className = `${meta.icon}${meta.tone === 'running' ? ' scan-spin' : ''}`;
+    statusText.textContent = meta.label;
+    currentRunLabel.textContent = snapshot.run_id
+      ? `#${snapshot.run_id} · ${meta.label}`
+      : '尚无巡检运行';
+    currentStage.textContent = snapshot.running
+      ? `正在${snapshot.stage_label || '执行巡检'}`
+      : (snapshot.stage_label || meta.label);
+    const checked = Number(snapshot.checked || 0);
+    const total = Number(snapshot.total || 0);
+    stageSummary.textContent = snapshot.stage === 'scanning'
+      ? `${checked.toLocaleString()} / ${total.toLocaleString()} 只已扫描`
+      : (snapshot.message || '');
+
+    elapsedEl.textContent = IntegrityScanUI.formatDuration(snapshot.elapsed_seconds);
+    etaEl.textContent = snapshot.eta_seconds === null || snapshot.eta_seconds === undefined
+      ? (running && snapshot.stage === 'scanning' ? '计算中' : '—')
+      : IntegrityScanUI.formatDuration(snapshot.eta_seconds);
+
+    progressBar.style.width = `${Number(percent || 0)}%`;
+    scanProgressTrack.setAttribute('aria-valuenow', String(Number(percent || 0)));
+    progressValue.textContent = IntegrityScanUI.formatPercent(percent);
+
+    checkedEl.textContent = checked.toLocaleString();
+    totalEl.textContent = total.toLocaleString();
+    errorsEl.textContent = Number(snapshot.errors || 0).toLocaleString();
+    passedEl.textContent = Number(snapshot.passed || 0).toLocaleString();
+    warningEl.textContent = Number(snapshot.warning || 0).toLocaleString();
+    failedEl.textContent = Number(snapshot.failed || 0).toLocaleString();
+    passRateEl.textContent = IntegrityScanUI.formatPercent(snapshot.pass_rate);
+    passRateHint.textContent = snapshot.pass_rate === null
+      ? '暂无可计入通过率的检查'
+      : '';
+
+    renderStageTimeline(snapshot);
+
+    startBtn.disabled = !!currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot);
+    stopBtn.disabled = !currentSnapshot || !currentSnapshot.running || currentSnapshot.stopping;
+    stopBtn.textContent = currentSnapshot?.stopping ? '正在停止' : '停止';
   }
 
   function renderFindings(items, append = false) {
@@ -899,7 +999,10 @@
       const res = await fetch(`${API_BASE}/api/stocks/integrity/runs/${runId}?page_size=100&page=${page}`);
       const data = await res.json();
       if (data.success) {
-        setStats(data.run);
+        selectedRunId = runId;
+        if (IntegrityScanUI.shouldRenderSummary(selectedRunId, data.run)) {
+          renderScanState(data.run);
+        }
         findingsPage = data.page || page;
         findingsTotal = data.total || 0;
         findingsShown = (page > 1 ? findingsShown : 0) + (data.items || []).length;
@@ -948,38 +1051,29 @@
       const data = await res.json();
       if (!data.success) return;
       const s = data.data;
-      setStats(s);
-      const checked = s.checked || 0;
-      const total = s.total || 0;
-      const pct = total ? Math.round(checked / total * 100) : 0;
-      progressBar.style.width = `${pct}%`;
-      progressText.textContent = s.running
-        ? `巡检中 ${checked}/${total} (${pct}%)`
-        : (s.message || '巡检结束');
-      const errs = s.errors || 0;
-      msgEl.textContent = (s.message || '') + (errs > 0 ? `（${errs} 只检查失败）` : '');
-      startBtn.disabled = !!s.running;
-      stopBtn.disabled = !s.running;
-      if (!s.running) {
+      currentSnapshot = s;
+      setSyncNotice('');
+      if (IntegrityScanUI.shouldRenderSummary(selectedRunId, s)) {
+        renderScanState(s);
+      }
+      if (!IntegrityScanUI.isActiveRun(s)) {
         stopPolling();
-        progressEl.style.display = 'none';
         loadRuns();
       }
     } catch (e) {
       console.error('巡检状态查询失败:', e);
+      setSyncNotice('状态同步失败，正在重试');
     }
   }
 
   function startPolling() {
     stopPolling();
-    progressEl.style.display = 'block';
-    progressBar.style.width = '0%';
     pollTimer = setInterval(pollStatus, 1500);
   }
 
   startBtn.addEventListener('click', async () => {
     startBtn.disabled = true;
-    msgEl.textContent = '正在启动巡检...';
+    setSyncNotice('正在启动巡检...');
     try {
       const res = await fetch(`${API_BASE}/api/stocks/integrity/scan/start`, {
         method: 'POST',
@@ -989,13 +1083,23 @@
       const data = await res.json();
       if (data.started) {
         currentRunId = data.run_id;
+        currentSnapshot = {
+          ...(currentSnapshot || {}),
+          run_id: data.run_id,
+          running: true,
+          display_status: 'running',
+          status: 'running',
+          stage: 'preparing',
+          stage_label: '准备数据',
+        };
+        renderScanState(currentSnapshot);
         startPolling();
       } else {
-        msgEl.textContent = data.message || '启动失败';
+        setSyncNotice(data.message || '启动失败');
         startBtn.disabled = false;
       }
     } catch (e) {
-      msgEl.textContent = `启动失败: ${e.message}`;
+      setSyncNotice(`启动失败: ${e.message}`);
       startBtn.disabled = false;
     }
   });
