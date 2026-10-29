@@ -942,52 +942,105 @@
         <!-- 数据状态 -->
         <section id="status" class="section">
           <!-- 巡检总览（服务端批量巡检） -->
-          <div class="card">
+          <div class="card integrity-scan-card">
             <div class="scan-header">
-              <h3 style="margin: 0;">数据巡检</h3>
+              <div class="scan-heading">
+                <div class="scan-title-row">
+                  <h3>数据巡检</h3>
+                  <span class="scan-status is-neutral" id="scanStatusBadge">
+                    <i class="ri-time-line" id="scanStatusIcon" aria-hidden="true"></i>
+                    <span id="scanStatusText">尚未巡检</span>
+                  </span>
+                </div>
+                <div class="scan-run-context">
+                  <span id="scanCurrentRunLabel">尚未读取巡检记录</span>
+                  <span class="scan-live-badge" id="scanCurrentLiveBadge" hidden></span>
+                </div>
+              </div>
               <div class="scan-actions">
-                <button class="btn" id="scanStartBtn">立即巡检</button>
-                <button class="btn outline danger" id="scanStopBtn" disabled>停止</button>
+                <select id="scanRunSelect" class="input" aria-label="选择巡检运行"></select>
+                <button class="btn" id="scanStartBtn" type="button">立即巡检</button>
+                <button class="btn outline danger" id="scanStopBtn" type="button" disabled>停止</button>
               </div>
             </div>
-            <div class="status" id="scanMessage">尚未巡检</div>
-            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-top: 12px;">
-              <div class="stat-card">
-                <div class="stat-number" id="scanTotal">—</div>
-                <div class="stat-label">股票总数</div>
+
+            <div class="scan-overview" aria-live="polite">
+              <div class="scan-overview-head">
+                <div>
+                  <div class="scan-stage-title" id="scanCurrentStage">正在读取巡检状态</div>
+                  <div class="scan-stage-summary" id="scanStageSummary">请稍候</div>
+                </div>
+                <div class="scan-timing">
+                  <span>已耗时 <strong id="scanElapsed">—</strong></span>
+                  <span>预计剩余 <strong id="scanEta">—</strong></span>
+                </div>
               </div>
-              <div class="stat-card">
-                <div class="stat-number" id="scanPassed">—</div>
-                <div class="stat-label">通过</div>
+
+              <div class="scan-overall-progress">
+                <div class="scan-progress-label">
+                  <span>总进度</span>
+                  <strong id="scanProgressValue">—</strong>
+                </div>
+                <div class="scan-progress-track" id="scanProgressTrack"
+                     role="progressbar" aria-label="巡检总体进度"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="scan-progress-bar" id="scanProgressBar"></div>
+                </div>
               </div>
-              <div class="stat-card">
-                <div class="stat-number" id="scanWarning">—</div>
-                <div class="stat-label">警告</div>
-              </div>
-              <div class="stat-card">
-                <div class="stat-number" id="scanFailed">—</div>
-                <div class="stat-label">失败</div>
-              </div>
-              <div class="stat-card">
-                <div class="stat-number" id="scanPassRate">—</div>
-                <div class="stat-label">通过率</div>
+
+              <div class="scan-sync-notice" id="scanSyncNotice" role="status" hidden></div>
+              <div class="scan-history-notice" id="scanHistoryNotice" hidden>
+                <span id="scanHistoryNoticeText">正在查看历史运行</span>
+                <button class="btn-link" id="scanReturnCurrentBtn" type="button">返回当前巡检</button>
               </div>
             </div>
-            <div id="scanProgress" style="margin-top: 14px; display: none;">
-              <div class="progress-container">
-                <div class="progress-bar" id="scanProgressBar" style="width: 0%"></div>
+
+            <div class="scan-stage-section">
+              <div class="scan-section-heading">
+                <h4>运行阶段</h4>
+                <span id="scanStageUnavailable" class="scan-muted" hidden>阶段信息不可用</span>
               </div>
-              <div id="scanProgressText" style="margin-top: 8px; font-size: 14px; color: var(--muted);">巡检中...</div>
+              <ol class="scan-stage-timeline" id="scanStageTimeline"></ol>
+            </div>
+
+            <div class="scan-metric-groups">
+              <section class="scan-metric-group">
+                <div class="scan-group-title">扫描进度</div>
+                <div class="scan-metric-grid scan-metric-grid-progress">
+                  <div class="scan-metric"><strong id="scanChecked">—</strong><span>已检查</span></div>
+                  <div class="scan-metric"><strong id="scanTotal">—</strong><span>股票总数</span></div>
+                  <div class="scan-metric is-warning"><strong id="scanErrors">—</strong><span>检查异常</span></div>
+                </div>
+              </section>
+              <section class="scan-metric-group">
+                <div class="scan-group-title">问题结果</div>
+                <div class="scan-metric-grid scan-metric-grid-results">
+                  <div class="scan-metric is-success"><strong id="scanPassed">—</strong><span>通过</span></div>
+                  <div class="scan-metric"><strong id="scanWarning">—</strong><span>警告</span></div>
+                  <div class="scan-metric is-danger"><strong id="scanFailed">—</strong><span>失败问题</span></div>
+                  <div class="scan-metric">
+                    <strong id="scanPassRate">—</strong>
+                    <span>通过率</span>
+                    <small id="scanPassRateHint"></small>
+                  </div>
+                </div>
+              </section>
             </div>
 
             <!-- 问题明细 -->
             <div style="margin-top: 18px;">
-              <div class="scan-header">
-                <h4 style="margin: 0; font-size: 15px;">问题明细</h4>
+              <div class="scan-header scan-findings-header">
+                <h4>问题明细</h4>
                 <div class="scan-actions">
-                  <select id="scanRunSelect" class="input" style="width: auto;"></select>
-                  <button class="btn outline" id="scanExportBtn" disabled>导出 CSV</button>
-                  <button class="btn outline" id="scanRepairBtn" disabled title="为问题股票生成补数任务（走既有下载链路，不直接改库）">生成补数任务</button>
+                  <label class="scan-filter-label" for="scanSeverityFilter">严重度</label>
+                  <select id="scanSeverityFilter" class="input">
+                    <option value="">全部</option>
+                    <option value="warning">警告</option>
+                    <option value="failed">失败问题</option>
+                  </select>
+                  <button class="btn outline" id="scanExportBtn" type="button" disabled>导出 CSV</button>
+                  <button class="btn outline" id="scanRepairBtn" type="button" disabled
+                          title="为问题股票生成补数任务（走既有下载链路，不直接改库）">生成补数任务</button>
                 </div>
               </div>
               <div id="scanFindingsEmpty" class="status">暂无问题记录</div>
@@ -2764,6 +2817,7 @@
         'js/market-data.js',
         'js/delisted-registry.js',
         'js/analysis-dashboard.js',
+        'js/integrity-scan-ui.js',
         'js/status-update.js',
         'js/tasks-config.js',
         'js/backup-sync.js'
