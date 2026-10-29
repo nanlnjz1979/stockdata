@@ -27,24 +27,18 @@ from rest_framework import status
 
 from stocks.models import IntegrityFinding, IntegrityRun
 from stocks.tasks import IntegrityScanTask
+from stocks.integrity_scan_progress import snapshot_from_run
 from stocks import integrity_repair
 
 logger = logging.getLogger(__name__)
 
 
 def _run_summary(run: IntegrityRun) -> dict:
+    snapshot = snapshot_from_run(run)
     return {
-        'run_id': run.id,
-        'status': run.status,
+        **snapshot,
         'trigger': run.trigger,
-        'total': run.total,
-        'checked': run.checked,
-        'passed': run.passed,
-        'warning': run.warning,
-        'failed': run.failed,
-        'errors': run.errors,
-        'started_at': run.started.isoformat() if run.started else None,
-        'finished_at': run.finished.isoformat() if run.finished else None,
+        'finished_at': snapshot['ended_at'],
         'created_at': run.created_at.isoformat() if run.created_at else None,
     }
 

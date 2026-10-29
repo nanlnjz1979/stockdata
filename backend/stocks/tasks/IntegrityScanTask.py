@@ -32,6 +32,8 @@ from stocks.integrity_scan_progress import (
     STAGE_SCANNING,
     STAGE_SUMMARIZING,
     merge_run_summary,
+    snapshot_from_run,
+    snapshot_from_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -848,43 +850,44 @@ def stop_scan() -> dict:
 
 
 def get_scan_status(run_id: Optional[int] = None) -> dict:
-    """查询巡检进度。run_id 为空时取当前运行，否则取该次运行的最终状态。"""
+    """查询巡检进度；无活动线程的未结束运行按 interrupted 展示。"""
     from stocks.models import IntegrityRun
 
     with _ctrl['lock']:
-        running = _ctrl['state']['running']
-        current_run_id = _ctrl['state']['run_id']
-        snapshot = dict(_ctrl['state'])
+        running = bool(_ctrl['state'].get('running'))
+        current_run_id = _ctrl['state'].get('run_id')
+        state = dict(_ctrl['state'])
 
     if running and (run_id is None or run_id == current_run_id):
-        return {'success': True, 'data': snapshot}
+        return {'success': True, 'data': snapshot_from_state(state)}
+
+    if run_id is None:
+        abandoned = IntegrityRun.objects.filter(
+            status__in=(IntegrityRun.STATUS_QUEUED, IntegrityRun.STATUS_RUNNING)
+        ).order_by('-id').first()
+        if abandoned:
+            return {'success': True, 'data': snapshot_from_run(abandoned)}
 
     target_id = run_id or current_run_id
     if not target_id:
-        return {'success': True, 'data': {'running': False, 'message': '空闲', 'run_id': None}}
+        return {
+            'success': True,
+            'data': snapshot_from_state({
+                'run_id': None,
+                'running': False,
+                'stopping': False,
+                'status': IntegrityRun.STATUS_SUCCESS,
+                'stage': 'unknown',
+                'message': '空闲',
+                'started_at': None,
+                'ended_at': None,
+            }),
+        }
 
     run = IntegrityRun.objects.filter(pk=target_id).first()
     if not run:
         return {'success': False, 'message': '未找到该次巡检'}
-
-    return {
-        'success': True,
-        'data': {
-            'run_id': run.id,
-            'running': False,
-            'status': run.status,
-            'total': run.total,
-            'checked': run.checked,
-            'passed': run.passed,
-            'warning': run.warning,
-            'failed': run.failed,
-            'errors': run.errors,
-            'message': '巡检完成' if run.status == IntegrityRun.STATUS_SUCCESS else run.status,
-            'started_at': run.started.isoformat() if run.started else None,
-            'ended_at': run.finished.isoformat() if run.finished else None,
-        },
-    }
-
+    return {'success': True, 'data': snapshot_from_run(run)}
 
 def _alert_blocking_findings(run) -> None:
     """巡检结束后，把阻断级问题（failed）与检查失败（errors）推送到 webhook。

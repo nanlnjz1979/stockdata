@@ -275,9 +275,11 @@ class ScanApiTests(TestCase):
     """接口层：历史列表 / 明细 / 导出 / 趋势。"""
 
     def setUp(self):
+        finished = timezone.now()
         self.run = IntegrityRun.objects.create(
             trigger='manual', status=IntegrityRun.STATUS_SUCCESS,
             total=3, checked=3, passed=1, warning=1, failed=1,
+            started=finished - timedelta(seconds=90), finished=finished,
         )
         IntegrityFinding.objects.create(
             run=self.run, code='600002', name='B', status='partial',
@@ -291,7 +293,13 @@ class ScanApiTests(TestCase):
         data = resp.json()
         self.assertTrue(data['success'])
         self.assertEqual(len(data['items']), 1)
-        self.assertEqual(data['items'][0]['run_id'], self.run.id)
+        item = data['items'][0]
+        self.assertEqual(item['run_id'], self.run.id)
+        self.assertEqual(item['display_status'], 'success')
+        self.assertEqual(item['stage'], 'done')
+        self.assertEqual(item['overall_progress'], 100.0)
+        self.assertEqual(item['pass_rate'], 33.3)
+        self.assertIsNotNone(item['elapsed_seconds'])
 
     def test_run_detail(self):
         resp = self.client.get(f'/api/stocks/integrity/runs/{self.run.id}')
@@ -325,6 +333,70 @@ class ScanApiTests(TestCase):
         resp = self.client.get('/api/stocks/integrity/scan/current')
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.json()['data']['running'])
+
+
+class ScanStatusSnapshotTests(TestCase):
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state'].update({
+            'running': False,
+            'run_id': None,
+            'status': 'success',
+            'stage': 'done',
+        })
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def test_abandoned_running_run_is_reported_interrupted(self):
+        run = IntegrityRun.objects.create(
+            trigger='manual',
+            status=IntegrityRun.STATUS_RUNNING,
+            total=100,
+            checked=20,
+            passed=20,
+            started=timezone.now() - timedelta(seconds=30),
+            summary=json.dumps({
+                'final_stage': 'scanning',
+                'stage_timings': {
+                    'scanning': {
+                        'started_at': (timezone.now() - timedelta(seconds=20)).isoformat(),
+                        'ended_at': None,
+                    }
+                },
+            }),
+        )
+        response = self.client.get('/api/stocks/integrity/scan/current')
+        data = response.json()['data']
+        self.assertEqual(data['run_id'], run.id)
+        self.assertEqual(data['display_status'], 'interrupted')
+        self.assertFalse(data['running'])
+        self.assertIsNone(data['eta_seconds'])
+        self.assertTrue(data['stale'])
+
+    def test_active_in_memory_run_returns_live_snapshot(self):
+        now = timezone.now()
+        IntegrityScanTask._ctrl['state'].update({
+            'run_id': 99,
+            'running': True,
+            'stopping': False,
+            'status': IntegrityRun.STATUS_RUNNING,
+            'stage': 'scanning',
+            'stage_started_at': (now - timedelta(seconds=20)).isoformat(),
+            'stage_timings': {},
+            'total': 100,
+            'checked': 20,
+            'passed': 20,
+            'warning': 0,
+            'failed': 0,
+            'errors': 0,
+            'message': '正在扫描股票',
+            'started_at': now - timedelta(seconds=30),
+            'ended_at': None,
+        })
+        response = self.client.get('/api/stocks/integrity/scan/current')
+        data = response.json()['data']
+        self.assertTrue(data['running'])
+        self.assertEqual(data['display_status'], 'running')
+        self.assertGreater(data['eta_seconds'], 0)
 
 
 class AlertTests(TestCase):
