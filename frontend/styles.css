@@ -2103,6 +2103,8 @@ small.muted { color: var(--muted); }
   --scan-accent: var(--primary);
   container-type: inline-size;
 }
+/* 本面板内有多个用 display 控制布局的提示块，必须让 hidden 语义优先 */
+.integrity-scan-card [hidden] { display: none !important; }
 .scan-heading { min-width: 0; }
 .scan-title-row {
   display: flex;

@@ -134,3 +134,7 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         self.assertIn('grid-template-columns: 1fr', self.css)
         self.assertIn('-webkit-line-clamp: 2', self.css)
         self.assertIn('overflow-wrap: anywhere', self.css)
+        self.assertIn(
+            '.integrity-scan-card [hidden] { display: none !important; }',
+            self.css,
+        )
