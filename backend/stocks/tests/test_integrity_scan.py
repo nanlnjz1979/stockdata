@@ -8,10 +8,11 @@
 """
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from stocks.models import IntegrityFinding, IntegrityRun
 from stocks.tasks import IntegrityScanTask
@@ -203,6 +204,71 @@ class ScanRunPersistenceTests(TestCase):
         self.assertEqual(findings.count(), 1)
         self.assertEqual(findings.first().code, '600000')
         self.assertEqual(json.loads(findings.first().issues)[0]['code'], 'no_data')
+
+
+class ScanProgressRuntimeTests(TestCase):
+    """阶段顺序、摘要合并和并发计数。"""
+
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state'].update({
+            'running': False,
+            'run_id': None,
+            'thread': None,
+            'status': 'success',
+            'stage': 'done',
+        })
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def test_stage_order_and_summary_merge(self):
+        run = IntegrityRun.objects.create(
+            trigger='manual',
+            status=IntegrityRun.STATUS_QUEUED,
+            summary=json.dumps({'existing': 'keep'}),
+        )
+        observed = []
+
+        def cross_table(conn, calendar, latest_open):
+            observed.append(IntegrityScanTask._ctrl['state']['stage'])
+            return None
+
+        def check_one(conn, code, name, calendar, latest_open):
+            observed.append(IntegrityScanTask._ctrl['state']['stage'])
+            return None
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda conn: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value={}), \
+             patch.object(IntegrityScanTask, '_check_cross_table', side_effect=cross_table), \
+             patch.object(IntegrityScanTask, '_check_one', side_effect=check_one):
+            IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
+
+        run.refresh_from_db()
+        summary = json.loads(run.summary)
+        self.assertEqual(observed, ['cross_table', 'scanning'])
+        self.assertEqual(summary['existing'], 'keep')
+        self.assertEqual(summary['final_stage'], 'done')
+        self.assertTrue(summary['dataset_checked'])
+        self.assertIn('preparing', summary['stage_timings'])
+        self.assertIn('cross_table', summary['stage_timings'])
+        self.assertIn('scanning', summary['stage_timings'])
+        self.assertIn('summarizing', summary['stage_timings'])
+
+    def test_parallel_workers_do_not_lose_counts(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
+        codes = [f'{index:06d}' for index in range(200)]
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda conn: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value={}), \
+             patch.object(IntegrityScanTask, '_check_cross_table', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_one', return_value=None):
+            IntegrityScanTask.run_scan(run.id, codes, {})
+
+        run.refresh_from_db()
+        self.assertEqual(run.checked, 200)
+        self.assertEqual(run.passed, 200)
+        self.assertEqual(run.errors, 0)
 
 
 class ScanApiTests(TestCase):
@@ -485,7 +551,10 @@ class ShutdownRaceTests(TestCase):
             IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
 
         run.refresh_from_db()
+        summary = json.loads(run.summary)
+        self.assertEqual(summary['final_stage'], 'scanning')
         self.assertEqual(run.status, IntegrityRun.STATUS_FAILED)
+        self.assertTrue(summary['failure_message'])
 
 
 class RepairApiTests(TestCase):

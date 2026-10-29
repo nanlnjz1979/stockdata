@@ -25,6 +25,14 @@ from typing import Dict, List, Optional
 from django.utils import timezone
 
 from db.db_pool import get_conn, put_conn
+from stocks.integrity_scan_progress import (
+    STAGE_CROSS_TABLE,
+    STAGE_DONE,
+    STAGE_PREPARING,
+    STAGE_SCANNING,
+    STAGE_SUMMARIZING,
+    merge_run_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +64,16 @@ _ctrl = {
         'passed': 0,
         'warning': 0,
         'failed': 0,
+        'errors': 0,
         'message': '空闲',
         'started_at': None,
         'ended_at': None,
+        'status': 'success',
+        'stage': 'done',
+        'stage_started_at': None,
+        'stage_timings': {},
+        'dataset_checked': False,
+        'dataset_issue_count': 0,
     },
 }
 
@@ -66,6 +81,63 @@ _ctrl = {
 def get_scan_ctrl():
     """供视图读取当前巡检状态。"""
     return _ctrl
+
+
+def _transition_stage(stage, status=None, message=None, **updates):
+    """原子更新阶段，并关闭上一个阶段的计时。"""
+    now = timezone.now()
+    with _ctrl['lock']:
+        state = _ctrl['state']
+        previous = state.get('stage')
+        timings = dict(state.get('stage_timings') or {})
+        if previous and previous in timings and not timings[previous].get('ended_at'):
+            timings[previous] = {
+                **timings[previous],
+                'ended_at': now.isoformat(),
+            }
+        timing = dict(timings.get(stage) or {})
+        timing.setdefault('started_at', now.isoformat())
+        timing['ended_at'] = None
+        timings[stage] = timing
+        state.update({
+            'stage': stage,
+            'stage_started_at': now.isoformat(),
+            'stage_timings': timings,
+        })
+        if status:
+            state['status'] = status
+        if message:
+            state['message'] = message
+        state.update(updates)
+    return now
+
+
+def _finish_scan_state(status, message):
+    """结束当前阶段并返回持久化摘要所需的快照。"""
+    now = timezone.now()
+    with _ctrl['lock']:
+        state = _ctrl['state']
+        stage = state.get('stage') or STAGE_PREPARING
+        timings = dict(state.get('stage_timings') or {})
+        if stage in timings and not timings[stage].get('ended_at'):
+            timings[stage] = {
+                **timings[stage],
+                'ended_at': now.isoformat(),
+            }
+        state.update({
+            'running': False,
+            'stopping': False,
+            'status': status,
+            'message': message,
+            'ended_at': now.isoformat(),
+            'stage_timings': timings,
+        })
+        return {
+            'stage': stage,
+            'stage_timings': timings,
+            'ended_at': now,
+            'started_at': state.get('started_at'),
+        }
 
 
 def _load_calendar_dates():
@@ -482,52 +554,46 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
     """执行一次巡检。在独立线程中运行。"""
     from stocks.models import IntegrityRun
 
-    state = _ctrl['state']
     run = IntegrityRun.objects.get(pk=run_id)
+    started_at = timezone.now()
     run.status = IntegrityRun.STATUS_RUNNING
-    run.started = timezone.now()
+    run.started = started_at
     run.total = len(codes)
     run.save(update_fields=['status', 'started', 'total'])
 
     with _ctrl['lock']:
-        state.update({
+        _ctrl['state'].update({
             'run_id': run_id,
             'running': True,
             'stopping': False,
+            'status': IntegrityRun.STATUS_RUNNING,
+            'stage': STAGE_PREPARING,
+            'stage_started_at': started_at.isoformat(),
+            'stage_timings': {
+                STAGE_PREPARING: {
+                    'started_at': started_at.isoformat(),
+                    'ended_at': None,
+                }
+            },
+            'dataset_checked': False,
+            'dataset_issue_count': 0,
             'total': len(codes),
             'checked': 0,
             'passed': 0,
             'warning': 0,
             'failed': 0,
             'errors': 0,
-            'message': '巡检进行中',
-            'started_at': timezone.now(),
+            'message': '正在准备数据',
+            'started_at': started_at,
             'ended_at': None,
         })
 
-    calendar = _load_calendar_dates()
-    latest_open = _latest_open_day(calendar, _projected_days() if calendar else None)
-    if calendar is None:
-        logger.warning("[巡检] 交易日历不可用，连续性检查将跳过（不据工作日推断）")
-
-    # 跨表一致性检查（数据集级，跑一次）。其结果作为一条特殊 finding 计入。
+    calendar = None
+    latest_open = None
     dataset_finding = None
-    try:
-        dconn = get_conn()
-        try:
-            dataset_finding = _check_cross_table(dconn, calendar, latest_open)
-        finally:
-            put_conn(dconn)
-    except Exception as exc:
-        logger.error("[巡检] 跨表一致性检查失败: %s", exc)
-    if dataset_finding is not None:
-        try:
-            _persist_findings(run_id, [dataset_finding])
-        except Exception as exc:
-            logger.error("[巡检] 跨表 finding 落库失败: %s", exc)
-
     counters = {'checked': 0, 'passed': 0, 'warning': 0, 'failed': 0, 'errors': 0}
-    counter_lock = threading.Lock()
+    completed = False
+    failure_message = None
     pending_findings: List[dict] = []
     findings_lock = threading.Lock()
     FLUSH_BATCH = 200
@@ -548,10 +614,9 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             if conn:
                 put_conn(conn)
 
-        with counter_lock:
+        with _ctrl['lock']:
             counters['checked'] += 1
             if errored:
-                # 检查本身失败，既不算通过也不算数据问题，单独计数
                 counters['errors'] += 1
             elif finding is None:
                 counters['passed'] += 1
@@ -559,10 +624,8 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
                 counters['failed'] += 1
             else:
                 counters['warning'] += 1
-            with _ctrl['lock']:
-                state.update(counters)
+            _ctrl['state'].update(counters)
 
-        # 收集 finding，由主线程分批落库（避免多线程写 SQLite 锁表）
         if finding is not None:
             with findings_lock:
                 pending_findings.append(finding)
@@ -577,10 +640,48 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             except Exception as exc:
                 logger.error("[巡检] 批量落库失败（%d 条）: %s", len(batch), exc)
 
-    completed = False
-    interrupted = False
     try:
+        _transition_stage(
+            STAGE_PREPARING,
+            status=IntegrityRun.STATUS_RUNNING,
+            message='正在准备数据',
+        )
+        calendar = _load_calendar_dates()
+        latest_open = _latest_open_day(calendar, _projected_days() if calendar else None)
+        if calendar is None:
+            logger.warning("[巡检] 交易日历不可用，连续性检查将跳过（不据工作日推断）")
+
+        _transition_stage(
+            STAGE_CROSS_TABLE,
+            status=IntegrityRun.STATUS_RUNNING,
+            message='正在检查跨表一致性',
+        )
+        try:
+            dconn = get_conn()
+            try:
+                dataset_finding = _check_cross_table(dconn, calendar, latest_open)
+            finally:
+                put_conn(dconn)
+        except Exception as exc:
+            logger.error("[巡检] 跨表一致性检查失败: %s", exc)
+
+        dataset_issue_count = len(dataset_finding['issues']) if dataset_finding else 0
+        if dataset_finding is not None:
+            try:
+                _persist_findings(run_id, [dataset_finding])
+            except Exception as exc:
+                logger.error("[巡检] 跨表 finding 落库失败: %s", exc)
+
+        _transition_stage(
+            STAGE_SCANNING,
+            status=IntegrityRun.STATUS_RUNNING,
+            message='正在扫描股票',
+            dataset_checked=True,
+            dataset_issue_count=dataset_issue_count,
+        )
+
         max_workers = max(1, min(DEFAULT_SCAN_WORKERS, len(codes) or 1))
+        interrupted = False
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             for code in codes:
                 if _ctrl['stop_event'].is_set():
@@ -589,62 +690,87 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
                 try:
                     executor.submit(worker, code)
                 except RuntimeError as exc:
-                    # 进程正在退出时 concurrent.futures 会拒绝新任务
-                    # （cannot schedule new futures after interpreter shutdown）。
-                    # 停止提交剩余检查；本次运行按失败收尾——未完成的巡检不能算成功。
                     logger.warning("[巡检] 无法继续提交检查任务（进程关闭中）: %s", exc)
+                    failure_message = f'巡检执行中断: {exc}'
                     interrupted = True
                     break
-                # 主线程周期性落库，避免大量 finding 积压在内存
                 with findings_lock:
                     buffered = len(pending_findings)
                 if buffered >= FLUSH_BATCH:
                     flush_pending()
-        # 线程池退出后清空剩余
         flush_pending()
-        completed = not interrupted
+        completed = not interrupted and not _ctrl['stop_event'].is_set()
+
+        if completed:
+            _transition_stage(
+                STAGE_SUMMARIZING,
+                status=IntegrityRun.STATUS_RUNNING,
+                message='正在汇总巡检结果',
+            )
+    except Exception as exc:
+        failure_message = f'巡检执行异常: {exc}'
+        logger.exception("[巡检] 执行异常: %s", exc)
     finally:
         stopped = _ctrl['stop_event'].is_set()
-        run.refresh_from_db()
         final_status_value = final_status(
             stopped=stopped,
-            completed=completed,
+            completed=completed and failure_message is None,
             total=run.total or 0,
             checked=counters['checked'],
             errors=counters['errors'],
         )
+
+        if final_status_value == IntegrityRun.STATUS_SUCCESS:
+            _transition_stage(
+                STAGE_DONE,
+                status=IntegrityRun.STATUS_SUCCESS,
+                message='巡检完成',
+            )
+            finish_message = '巡检完成'
+        elif final_status_value == IntegrityRun.STATUS_STOPPED:
+            finish_message = '巡检已停止'
+        else:
+            finish_message = '巡检运行失败'
+
+        finished = _finish_scan_state(final_status_value, finish_message)
+        run.refresh_from_db()
         run.status = final_status_value
-        run.finished = timezone.now()
+        run.finished = finished['ended_at']
         run.checked = counters['checked']
         run.passed = counters['passed']
         run.warning = counters['warning']
         run.failed = counters['failed']
         run.errors = counters['errors']
-        run.summary = json.dumps({
+        elapsed = int((finished['ended_at'] - started_at).total_seconds())
+        run.summary = merge_run_summary(run.summary, {
             'calendar_available': calendar is not None,
             'latest_open_day': latest_open.isoformat() if latest_open else None,
             'max_date_gap_days': MAX_DATE_GAP_DAYS,
             'stale_days_threshold': STALE_DAYS_THRESHOLD,
-            'dataset_issue_count': len(dataset_finding['issues']) if dataset_finding else 0,
-        }, ensure_ascii=False)
+            'dataset_checked': True,
+            'dataset_issue_count': (
+                len(dataset_finding['issues']) if dataset_finding else 0
+            ),
+            'stage_timings': finished['stage_timings'],
+            'final_stage': finished['stage'],
+            'elapsed_seconds': elapsed,
+            'failure_message': failure_message,
+        })
         run.save(update_fields=[
-            'status', 'finished', 'checked', 'passed', 'warning', 'failed', 'errors', 'summary',
+            'status', 'finished', 'checked', 'passed', 'warning', 'failed',
+            'errors', 'summary',
         ])
 
         with _ctrl['lock']:
-            state.update({
-                'running': False,
-                'stopping': False,
-                'message': '巡检已停止' if stopped else '巡检完成',
-                'ended_at': timezone.now(),
-            })
-        _ctrl['thread'] = None
-        logger.info(
-            "[巡检结束] run=%s status=%s checked=%d passed=%d warning=%d failed=%d errors=%d",
-            run_id, final_status_value, counters['checked'], counters['passed'],
-            counters['warning'], counters['failed'], counters['errors'],
-        )
+            _ctrl['thread'] = None
 
+        logger.info(
+            "[巡检结束] run=%s status=%s stage=%s checked=%d passed=%d "
+            "warning=%d failed=%d errors=%d",
+            run_id, final_status_value, finished['stage'], counters['checked'],
+            counters['passed'], counters['warning'], counters['failed'],
+            counters['errors'],
+        )
 
 def start_scan(trigger: str = 'manual') -> dict:
     """创建一次巡检运行并在后台线程启动。返回 {started, run_id, ...}。"""
@@ -660,8 +786,24 @@ def start_scan(trigger: str = 'manual') -> dict:
                 'run_id': _ctrl['state'].get('run_id'),
                 'message': '已有巡检在进行中',
             }
-        _ctrl['state']['running'] = True
-        _ctrl['state']['message'] = '巡检启动中'
+        now = timezone.now()
+        _ctrl['state'].update({
+            'running': True,
+            'status': IntegrityRun.STATUS_QUEUED,
+            'stage': STAGE_PREPARING,
+            'stage_started_at': now.isoformat(),
+            'stage_timings': {
+                STAGE_PREPARING: {
+                    'started_at': now.isoformat(),
+                    'ended_at': None,
+                }
+            },
+            'dataset_checked': False,
+            'dataset_issue_count': 0,
+            'started_at': now,
+            'ended_at': None,
+            'message': '巡检启动中',
+        })
 
     try:
         # 取基础股票列表（存在性检查的基准）
