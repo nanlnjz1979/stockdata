@@ -112,3 +112,25 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         ):
             with self.subTest(token=token):
                 self.assertIn(token, self.js)
+
+    def test_scan_panel_has_responsive_theme_safe_styles(self):
+        for selector in (
+            '.integrity-scan-card',
+            '.scan-status.is-running',
+            '.scan-status.is-success',
+            '.scan-status.is-error',
+            '.scan-progress-track',
+            '.scan-stage-timeline',
+            '.scan-stage.is-completed',
+            '.scan-stage.is-running',
+            '.scan-metric-groups',
+            '.scan-issue-text.is-clamped',
+            '.scan-findings-header',
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.css)
+
+        self.assertIn('@media (max-width: 720px)', self.css)
+        self.assertIn('grid-template-columns: 1fr', self.css)
+        self.assertIn('-webkit-line-clamp: 2', self.css)
+        self.assertIn('overflow-wrap: anywhere', self.css)

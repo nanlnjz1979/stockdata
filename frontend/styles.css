@@ -2097,6 +2097,262 @@ small.muted { color: var(--muted); }
   color: var(--danger-fg, #b02a37);
 }
 
+
+/* 巡检进度面板：单一快照驱动，所有视觉状态均走主题变量 */
+.integrity-scan-card {
+  --scan-accent: var(--primary);
+  container-type: inline-size;
+}
+.scan-heading { min-width: 0; }
+.scan-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.scan-title-row h3 { margin: 0; }
+.scan-run-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.scan-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.scan-status.is-neutral { color: var(--muted); background: var(--inset); }
+.scan-status.is-running { color: var(--primary); background: var(--primary-light); border-color: var(--primary); }
+.scan-status.is-success { color: var(--success-fg); background: var(--success-bg); border-color: var(--success-fg); }
+.scan-status.is-warning { color: var(--warn-fg); background: var(--warn-bg); border-color: var(--warn-fg); }
+.scan-status.is-error { color: var(--danger-fg); background: var(--danger-bg); border-color: var(--danger-fg); }
+.scan-live-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--primary);
+  background: var(--primary-light);
+  font-size: 11px;
+  font-weight: 600;
+}
+.scan-overview {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.scan-overview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.scan-stage-title { color: var(--text); font-size: 17px; font-weight: 650; }
+.scan-stage-summary { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.scan-timing {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.scan-timing strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.scan-overall-progress { margin-top: 14px; }
+.scan-progress-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.scan-progress-label strong {
+  color: var(--text);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.scan-progress-track {
+  height: 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--inset);
+}
+.scan-progress-bar {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--scan-accent);
+  transition: width .25s ease;
+}
+.scan-sync-notice,
+.scan-history-notice {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.scan-sync-notice {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+.scan-history-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  background: var(--inset);
+}
+.scan-stage-section { margin-top: 16px; }
+.scan-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.scan-section-heading h4 { margin: 0; font-size: 14px; }
+.scan-muted { color: var(--muted); font-size: 12px; }
+.scan-stage-timeline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.scan-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.scan-stage-index {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--inset);
+  font-size: 11px;
+  font-weight: 700;
+}
+.scan-stage-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+.scan-stage-copy strong { color: inherit; font-size: 12px; }
+.scan-stage-copy small { margin-top: 2px; font-size: 11px; }
+.scan-stage.is-completed { color: var(--success-fg); border-color: var(--success-fg); }
+.scan-stage.is-running { color: var(--primary); border-color: var(--primary); background: var(--primary-light); }
+.scan-stage.is-queued { color: var(--muted); }
+.scan-stage.is-stopped { color: var(--warn-fg); border-color: var(--warn-fg); background: var(--warn-bg); }
+.scan-stage.is-failed,
+.scan-stage.is-interrupted { color: var(--danger-fg); border-color: var(--danger-fg); background: var(--danger-bg); }
+.scan-metric-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 12px;
+  margin-top: 16px;
+}
+.scan-metric-group {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.scan-group-title {
+  margin-bottom: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.scan-metric-grid {
+  display: grid;
+  gap: 8px;
+}
+.scan-metric-grid-progress { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.scan-metric-grid-results { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.scan-metric {
+  min-width: 0;
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--inset);
+}
+.scan-metric strong {
+  display: block;
+  color: var(--text);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.scan-metric span,
+.scan-metric small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.scan-metric.is-success strong { color: var(--success-fg); }
+.scan-metric.is-warning strong { color: var(--warn-fg); }
+.scan-metric.is-danger strong { color: var(--danger-fg); }
+.scan-findings-header { margin-top: 18px; }
+.scan-filter-label { color: var(--muted); font-size: 12px; }
+.scan-issue { min-width: 0; }
+.scan-issue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.scan-issue-text.is-clamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.scan-issue-toggle { margin-top: 3px; padding: 0; font-size: 12px; }
+.scan-spin { animation: scan-spin 1.1s linear infinite; }
+@keyframes scan-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .scan-spin { animation: none; }
+  .scan-progress-bar { transition: none; }
+}
+@media (max-width: 720px) {
+  .scan-overview-head,
+  .scan-actions,
+  .scan-timing {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .scan-actions { width: 100%; }
+  .scan-actions .input,
+  .scan-actions .btn { width: 100%; }
+  .scan-stage-timeline { grid-template-columns: 1fr; }
+  .scan-metric-groups { grid-template-columns: 1fr; }
+  .scan-metric-grid-progress,
+  .scan-metric-grid-results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 460px) {
+  .scan-metric-grid-results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 巡检是数据状态页的主任务；下方工具页签只做轻微视觉降级 */
+#status > .card + .card {
+  margin-top: 16px;
+}
+#status > .card + .card .tabs {
+  margin: -2px 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+#status > .card + .card .tab-content > .status:first-child {
+  margin-bottom: 10px;
+}
+
 .stock-analysis-nav {
   display: flex;
   gap: 4px;
