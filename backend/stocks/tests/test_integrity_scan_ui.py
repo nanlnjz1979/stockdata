@@ -99,3 +99,16 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         self.assertIn('/api/stocks/integrity/scan/current', self.js)
         self.assertIn('/api/stocks/integrity/runs?limit=30', self.js)
         self.assertIn('bootstrapScanPanel();', self.js)
+
+    def test_findings_support_filter_dataset_and_expand(self):
+        for token in (
+            "severityFilter.addEventListener('change'",
+            'IntegrityScanUI.findingView(finding)',
+            'data-scan-issue-toggle',
+            '本次巡检没有发现问题',
+            '该次运行尚未产生巡检结果',
+            '加载问题明细失败，请重试',
+            'severity=${encodeURIComponent(severity)}',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, self.js)

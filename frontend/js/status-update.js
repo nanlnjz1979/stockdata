@@ -859,9 +859,7 @@
   let currentSnapshot = null;
   let displayedSnapshot = null;
   let historyItems = [];
-
-  const STATUS_TEXT = { complete: '完整', partial: '部分完整', missing: '缺失' };
-  const SEVERITY_TEXT = { warning: '警告', failed: '失败' };
+  let detailRequestSeq = 0;
 
   const STAGE_STATE_TEXT = {
     completed: '已完成',
@@ -954,26 +952,49 @@
     updateLiveContext();
   }
 
+  function setFindingsEmpty(message, visible) {
+    findingsEmpty.textContent = message;
+    findingsEmpty.style.display = visible ? 'block' : 'none';
+    if (visible) findingsContainer.style.display = 'none';
+  }
+
   function renderFindings(items, append = false) {
     if (!items || items.length === 0) {
       if (append) return;
-      findingsEmpty.style.display = 'block';
-      findingsContainer.style.display = 'none';
       findingsTable.innerHTML = '';
+      const run = displayedSnapshot;
+      const message = severityFilter.value
+        ? '当前筛选下没有问题记录'
+        : (run && !run.checked
+          ? '该次运行尚未产生巡检结果'
+          : '本次巡检没有发现问题');
+      setFindingsEmpty(message, true);
       return;
     }
     findingsEmpty.style.display = 'none';
     findingsContainer.style.display = 'block';
-    const html = items.map(f => {
-      const issues = (f.issues || []).map(i => i.message || '').join('；');
-      const sevClass = f.severity === 'failed' ? 'scan-sev-failed' : 'scan-sev-warning';
+    const html = items.map(finding => {
+      const view = IntegrityScanUI.findingView(finding);
+      const issueText = (finding.issues || [])
+        .map(issue => issue.message || '')
+        .filter(Boolean)
+        .join('；') || '—';
+      const canExpand = issueText.length > 60;
+      const severityClass = finding.severity === 'failed'
+        ? 'scan-sev-failed'
+        : 'scan-sev-warning';
       return `<tr>
-        <td>${escapeHtml(f.code)}</td>
-        <td>${escapeHtml(f.name || '-')}</td>
-        <td>${escapeHtml(STATUS_TEXT[f.status] || f.status)}</td>
-        <td><span class="scan-sev ${sevClass}">${escapeHtml(SEVERITY_TEXT[f.severity] || f.severity)}</span></td>
-        <td>${escapeHtml(f.total_records)}</td>
-        <td>${escapeHtml(issues || '-')}</td>
+        <td>${escapeHtml(view.code)}</td>
+        <td>${escapeHtml(view.name)}</td>
+        <td>${escapeHtml(view.status)}</td>
+        <td><span class="scan-sev ${severityClass}">${escapeHtml(view.severity)}</span></td>
+        <td>${escapeHtml(view.recordCount)}</td>
+        <td>
+          <div class="scan-issue">
+            <div class="scan-issue-text${canExpand ? ' is-clamped' : ''}">${escapeHtml(issueText)}</div>
+            ${canExpand ? '<button class="btn-link scan-issue-toggle" type="button" data-scan-issue-toggle>展开</button>' : ''}
+          </div>
+        </td>
       </tr>`;
     }).join('');
     if (append) findingsTable.insertAdjacentHTML('beforeend', html);
@@ -993,29 +1014,34 @@
 
   async function loadRunDetail(runId, page = 1, severity = '') {
     currentRunId = runId;
+    selectedRunId = runId;
     exportBtn.disabled = !runId;
     if (repairBtn) repairBtn.disabled = !runId;
     if (!runId) return;
+    const requestSeq = ++detailRequestSeq;
     try {
       const severityQuery = severity ? `&severity=${encodeURIComponent(severity)}` : '';
       const res = await fetch(`${API_BASE}/api/stocks/integrity/runs/${runId}?page_size=100&page=${page}${severityQuery}`);
       const data = await res.json();
-      if (data.success) {
-        selectedRunId = runId;
-        const snapshot = (
-          currentSnapshot
-          && String(currentSnapshot.run_id) === String(runId)
-          && IntegrityScanUI.isActiveRun(currentSnapshot)
-        ) ? currentSnapshot : data.run;
-        renderScanState(snapshot);
-        findingsPage = data.page || page;
-        findingsTotal = data.total || 0;
-        findingsShown = (page > 1 ? findingsShown : 0) + (data.items || []).length;
-        renderFindings(data.items, page > 1);
-        updateFindingsMore();
-      }
-    } catch (e) {
-      console.error('加载巡检明细失败:', e);
+      if (!data.success) throw new Error(data.message || '加载问题明细失败');
+      if (requestSeq !== detailRequestSeq) return;
+      findingsPage = data.page || page;
+      findingsTotal = data.total || 0;
+      findingsShown = (page > 1 ? findingsShown : 0) + (data.items || []).length;
+      const snapshot = (
+        currentSnapshot
+        && String(currentSnapshot.run_id) === String(runId)
+        && IntegrityScanUI.isActiveRun(currentSnapshot)
+      ) ? currentSnapshot : data.run;
+      renderScanState(snapshot);
+      renderFindings(data.items, page > 1);
+      updateFindingsMore();
+      updateLiveContext();
+    } catch (error) {
+      if (requestSeq !== detailRequestSeq) return;
+      console.error('加载巡检明细失败:', error);
+      findingsTable.innerHTML = '';
+      setFindingsEmpty('加载问题明细失败，请重试', true);
       if (findingsMoreBtn) findingsMoreBtn.disabled = false;
     }
   }
@@ -1026,6 +1052,20 @@
       loadRunDetail(currentRunId, findingsPage + 1, severityFilter.value);
     });
   }
+
+  severityFilter.addEventListener('change', () => {
+    if (selectedRunId !== null) {
+      loadRunDetail(selectedRunId, 1, severityFilter.value);
+    }
+  });
+
+  findingsTable.addEventListener('click', event => {
+    const button = event.target.closest('[data-scan-issue-toggle]');
+    if (!button) return;
+    const text = button.parentElement.querySelector('.scan-issue-text');
+    const collapsed = text.classList.toggle('is-clamped');
+    button.textContent = collapsed ? '展开' : '收起';
+  });
 
   function renderRunOptions() {
     const active = currentSnapshot && IntegrityScanUI.isActiveRun(currentSnapshot)

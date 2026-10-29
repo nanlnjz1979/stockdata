@@ -86,3 +86,22 @@ test('detects active queued and running snapshots', () => {
   assert.equal(ui.isActiveRun({ display_status: 'interrupted' }), false);
   assert.equal(ui.isActiveRun({ display_status: 'success' }), false);
 });
+
+test('keeps ordinary finding labels and record counts', () => {
+  assert.deepEqual(
+    ui.findingView({
+      code: '600000',
+      name: '浦发银行',
+      status: 'partial',
+      severity: 'failed',
+      total_records: 12,
+    }),
+    {
+      code: '600000',
+      name: '浦发银行',
+      status: '部分完整',
+      severity: '失败问题',
+      recordCount: '12',
+    },
+  );
+});
