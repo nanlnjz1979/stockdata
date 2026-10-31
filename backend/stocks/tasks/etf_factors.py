@@ -50,8 +50,6 @@ FACTORS_DIR = 'data/etf_factors'
 FACTOR_COLUMNS = ('code', 'date', 'qfq', 'hfq')
 DEFAULT_START = date(2015, 1, 1)
 FETCH_WORKERS = 8
-# 因子落后行情超过这个天数就视为需要补跑
-STALE_DAYS = 10
 SINA_EVENT_URL = 'https://finance.sina.com.cn/realstock/company/{symbol}/{adjust}.js'
 SINA_ATTEMPTS = 3
 SINA_RETRY_DELAYS_SECONDS = (0.3, 0.8)
@@ -503,7 +501,8 @@ def refresh_factors(codes: Optional[List[str]] = None,
                 hfq = _fetch_adjusted(code, 'hfq', start, end)
                 rows = compute_factor_rows(raw, qfq, hfq)
             if not rows:
-                logger.warning('[ETF因子] %s 没有可用的复权因子，跳过', code)
+                failures.append(code)
+                logger.error('[ETF因子] %s 没有可用的复权因子', code)
                 return 0
             # 数据落 CSV 快照，装载由收尾统一触发；连接只用来读 etf_daily
             return write_factors_csv(code, rows)
@@ -536,23 +535,33 @@ def refresh_factors(codes: Optional[List[str]] = None,
         raise
 
     # CSV 已写完，接上装载链路；失败不影响「刷新」本身的结果——CSV 留着可重装
-    _trigger_factors_load(total_rows)
+    load_job = _trigger_factors_load(total_rows) if total_rows else {
+        'status': 'not_requested',
+    }
+    load_status = str(load_job.get('status') or 'unknown')
+    load_error = load_job.get('error') or load_job.get('error_message') or ''
+    loaded = load_status == 'completed'
 
     _update(running=False, phase='done', ended_at=datetime.now().isoformat(timespec='seconds'),
-            message=f'完成：{len(code_list)} 只，写入 {total_rows} 行，失败 {len(failures)} 只')
+            message=(f'完成：{len(code_list)} 只，写入 {total_rows} 行，失败 {len(failures)} 只；'
+                     f'装载 {load_status}'))
     return {
         'started': True,
         'codes': len(code_list),
         'rows': total_rows,
         'failed': len(failures),
         'failed_codes': failures[:50],
+        'load_job_id': load_job.get('job_id'),
+        'load_status': load_status,
+        'load_error': load_error,
+        'loaded': loaded,
     }
 
 
-def _trigger_factors_load(total_rows: int) -> None:
-    """刷新完成后把因子 CSV 送进装载链路（失败只记日志，不让刷新白跑）。"""
+def _trigger_factors_load(total_rows: int) -> dict:
+    """刷新完成后把因子 CSV 送进装载链路，并返回可诊断的装载结果。"""
     if not total_rows:
-        return
+        return {'status': 'not_requested'}
     try:
         from views.restore_backup import run_load_pipeline_sync, PipelineBusy
 
@@ -565,49 +574,85 @@ def _trigger_factors_load(total_rows: int) -> None:
                 '[ETF因子] 装载未完成 status=%s error=%s（CSV 已保留，可稍后重新装载）',
                 job.get('status'), job.get('error'),
             )
+        return job
     except PipelineBusy:
         logger.warning('[ETF因子] 已有装载任务在执行，本次未自动装载（CSV 已保留）')
-    except Exception:
+        return {'status': 'busy', 'error': '已有装载任务在执行'}
+    except Exception as exc:
         logger.exception('[ETF因子] 自动装载失败（CSV 已保留）')
+        return {'status': 'failed', 'error': str(exc) or '自动装载失败'}
+
+
+def _missing_factor_codes(conn) -> List[str]:
+    """返回有行情但因子表中一行也没有的 ETF 代码。
+
+    只比较全表最大日期会漏掉新上市 ETF：其他代码的因子仍是最新，但新代码
+    完全不在因子表中。这里按代码做反连接，直接找出这类缺口。
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT r.code "
+        "FROM default.etf_daily AS r FINAL "
+        "LEFT ANTI JOIN default.etf_fq_factor AS f FINAL "
+        "ON r.code = f.code AND r.date = f.date "
+        "WHERE r.date = (SELECT max(date) FROM default.etf_daily) "
+        "ORDER BY r.code"
+    )
+    return [str(row[0]) for row in rows or [] if row and row[0]]
+
+
+def _factor_health() -> tuple[bool, List[str]]:
+    """返回 (是否需要刷新, 需要定向刷新的代码)。
+
+    代码列表非空表示只缺这些代码；列表为空表示因子表为空或整体过期，应做全量
+    刷新。检查失败会向上抛出，让调度结果明确失败，而不是把未知状态当成健康。
+    """
+    conn = get_conn()
+    try:
+        missing_codes = _missing_factor_codes(conn)
+        rows = conn.execute(
+            "SELECT (SELECT count() FROM default.etf_fq_factor), "
+            "(SELECT max(date) FROM default.etf_daily), "
+            "(SELECT max(date) FROM default.etf_fq_factor)"
+        )
+    finally:
+        put_conn(conn)
+    if not rows or not rows[0]:
+        return True, []
+    count, etf_last, factor_last = rows[0]
+    if not count:
+        return True, []
+    if missing_codes:
+        return True, missing_codes
+    return False, []
 
 
 def _factors_missing() -> bool:
-    """因子表为空或明显落后于 etf_daily 时返回 True。"""
+    """因子表为空、过期，或存在完全没有因子的 ETF 时返回 True。"""
     try:
-        conn = get_conn()
-        try:
-            rows = conn.execute(
-                "SELECT (SELECT count() FROM default.etf_fq_factor), "
-                "(SELECT max(date) FROM default.etf_daily), "
-                "(SELECT max(date) FROM default.etf_fq_factor)"
-            )
-        finally:
-            put_conn(conn)
-        if not rows or not rows[0]:
-            return True
-        count, etf_last, factor_last = rows[0]
-        if not count:
-            return True
-        if etf_last and factor_last:
-            etf_day = to_date(etf_last)
-            factor_day = to_date(factor_last)
-            if etf_day and factor_day and (etf_day - factor_day).days > STALE_DAYS:
-                return True
-        return False
+        missing, _codes = _factor_health()
+        return missing
     except Exception as exc:
-        logger.warning('[ETF因子] 检查因子时效失败: %s', exc)
-        return False
+        logger.warning('[ETF因子] 检查因子覆盖失败: %s', exc)
+        return True
 
 
 def etf_factor_sync_job():
     """调度入口：周六刷新；因子缺失/过期时工作日也补。"""
-    if datetime.now().weekday() != 5 and not _factors_missing():
-        return 'skipped: 非周六且因子未过期'
     try:
-        result = refresh_factors()
+        if datetime.now().weekday() == 5:
+            codes = None
+        else:
+            missing, codes = _factor_health()
+            if not missing:
+                return 'skipped: 非周六且因子覆盖完整'
+        result = refresh_factors(codes=codes or None)
     except Exception as exc:
         logger.exception('[ETF因子] 定时刷新失败')
         return f'failed: {exc}'
     if result.get('failed'):
         return f'failed: {result["failed"]}/{result["codes"]} 只失败'
+    load_status = result.get('load_status')
+    if load_status not in (None, 'completed'):
+        detail = result.get('load_error') or load_status
+        return f'failed: 因子 CSV 已生成，但装载未完成（{detail}）'
     return f'done: {result["codes"]} 只，{result["rows"]} 行'

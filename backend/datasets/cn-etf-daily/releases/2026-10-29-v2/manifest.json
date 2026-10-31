@@ -1,0 +1,342 @@
+{
+  "adjustmentModes": [
+    "none",
+    "qfq",
+    "hfq"
+  ],
+  "capabilities": {
+    "backtestDailyExecution": true,
+    "catalogOnly": false
+  },
+  "commonBacktestEnd": "2026-10-29",
+  "components": {
+    "daily": {
+      "database": "default",
+      "tables": {
+        "hfq": "etf_daily_hfq_v",
+        "none": "etf_daily_v",
+        "qfq": "etf_daily_qfq_v"
+      }
+    }
+  },
+  "componentsDdlHash": "sha256:806f6028205b61f9ea05dc9a0ac8a538c16687a9783aed63b2de0cddc0621060",
+  "coverage": {
+    "end": "2026-10-29",
+    "start": "2016-10-31"
+  },
+  "datasetId": "cn-etf-daily",
+  "executionMappings": {
+    "auxiliary": {},
+    "daily": {
+      "hfq": "qv_3251ca039c79c4d0da05_etf_daily_hfq_v",
+      "none": "qv_6c4c225fb14910981b58_etf_daily_v",
+      "qfq": "qv_5b9e5399e773a9fda049_etf_daily_qfq_v"
+    }
+  },
+  "frequency": "1d",
+  "generatedAt": "2026-10-30T23:43:33+08:00",
+  "latestCompleteTradingDate": "2026-10-29",
+  "manifestHash": "sha256:a41de2cd3e2470a6f2e6433c6a8e599487b7bea20ef0cb4824d8d4fbe0184799",
+  "market": "CN_A_ETF",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-29-v2",
+  "rowCounts": {
+    "etf_daily_hfq_v": 1900228,
+    "etf_daily_qfq_v": 1900228,
+    "etf_daily_v": 1900228
+  },
+  "schemaVersion": "v2",
+  "sourceCutoffs": {
+    "etf_daily": "1793280402911391427",
+    "etf_fq_factor": "1793281604902003427"
+  },
+  "sourceType": "clickhouse",
+  "storageMode": "versioned_view",
+  "structureCatalog": {
+    "catalogHash": "sha256:628d15959d387227132b45f61e01614cb313b40a8b26a60118bc04ea9d57a148",
+    "database": "default",
+    "objects": [
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_hfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount FROM default.etf_daily AS s FINAL ASOF INNER JOIN default.etf_fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:cd8e22e67f7677d06187d814327f224cce64fbc539c1103e32be8a97d21089e7",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_qfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount FROM default.etf_daily AS s FINAL ASOF INNER JOIN default.etf_fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:f9d35b035280dc6d3c7dd7cdce9eb6ca2141712ddde2e43474948b823e87e0f2",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amplitude",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pct_change",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_v(`code` String,`date` Date,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`amplitude` Float64,`pct_change` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(amplitude,_version) AS amplitude,argMax(pct_change,_version) AS pct_change FROM default.etf_daily GROUP BY code,date",
+        "ddlHash": "sha256:4b8b8c1c2d50e5b7bc83cd154e8b4d1e0da1e73649acbfd8636f00b02e5b6120",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      }
+    ]
+  },
+  "timeZone": "Asia/Shanghai"
+}

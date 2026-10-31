@@ -37,6 +37,14 @@ _ASSIGNMENT_RE = re.compile(
 )
 
 
+def _today() -> date:
+    """返回项目时区中的当天日期，同时兼容 USE_TZ 的两种配置。"""
+    now = timezone.now()
+    if timezone.is_naive(now):
+        return now.date()
+    return timezone.localdate(now)
+
+
 def infer_market(code: str) -> str:
     """按 A 股代码规则推断市场，返回 ``sh/sz/bj`` 或空字符串。"""
     code = str(code or "").strip()
@@ -297,7 +305,7 @@ def sync_stock_no_trade(
     sleep: Optional[Callable[[float], None]] = None,
 ) -> dict:
     """采集沪深无成交名单；任一市场不完整时保留该市场旧成功结果。"""
-    trade_date = trade_date or timezone.localdate()
+    trade_date = trade_date or _today()
     sleep_fn = sleep or time.sleep
     fetch_fn = fetch or (lambda codes: _fetch_tencent_quotes(codes, sleep=sleep_fn))
 
@@ -414,7 +422,7 @@ def sync_stock_no_trade_job(
     sleep: Optional[Callable[[float], None]] = None,
 ) -> dict:
     """轻量调度入口：仅交易日执行，日历不可判定时保守跳过。"""
-    trade_date = trade_date or timezone.localdate()
+    trade_date = trade_date or _today()
     try:
         trading = is_trading_day(trade_date)
     except Exception as exc:

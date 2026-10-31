@@ -11,6 +11,7 @@
 发布后输出 Helix 登记所需的字段，便于管理员抄录或核对。
 """
 
+from dataclasses import replace
 from datetime import date
 
 from django.core.management.base import BaseCommand, CommandError
@@ -28,12 +29,17 @@ from stocks.dataset_registration import (
     RegistrationExportError,
     build_registration_request,
 )
+from stocks.dataset_versioned_views import (
+    create_fixed_execution_views,
+    execution_source_cutoffs,
+    execution_view_mappings,
+)
 from stocks.ddl_introspection import DdlIntrospectionError
 from stocks.trading_calendar import calendar_expiry_info, get_published_calendar
 
 # 日线组件默认表映射。Helix 只认 default 库与这三个复权槽位。
 DEFAULT_TABLES = {
-    "none": "stock_daily",
+    "none": "stock_daily_v",
     "qfq": "stock_daily_qfq_v",
     "hfq": "stock_daily_hfq_v",
 }
@@ -57,9 +63,9 @@ class Command(BaseCommand):
                             help="前复权表名")
         parser.add_argument("--hfq-table", default=DEFAULT_TABLES["hfq"],
                             help="后复权表名")
-        parser.add_argument("--storage-mode", default="current_view",
-                            choices=("current_view", "immutable_table"),
-                            help="存储模式；现有表均为滚动对象，默认 current_view")
+        parser.add_argument("--storage-mode", default="versioned_view",
+                            choices=("versioned_view", "current_view", "immutable_table"),
+                            help="存储模式；默认创建带 _version cutoff 的不可变执行视图")
         parser.add_argument("--allow-failed", action="store_true",
                             help="质量检查未通过时仍强制发布（需自行记录原因）")
         parser.add_argument("--dry-run", action="store_true",
@@ -72,14 +78,15 @@ class Command(BaseCommand):
         except ValueError as exc:
             raise CommandError("日期必须使用 YYYY-MM-DD 格式") from exc
 
+        tables = {
+            "none": options["none_table"],
+            "qfq": options["qfq_table"],
+            "hfq": options["hfq_table"],
+        }
         spec = DatasetSpec(
             dataset_id=options["dataset_id"],
             release_version=options["dataset_version"],
-            tables={
-                "none": options["none_table"],
-                "qfq": options["qfq_table"],
-                "hfq": options["hfq_table"],
-            },
+            tables=tables,
             coverage_start=coverage_start,
             coverage_end=coverage_end,
             storage_mode=options["storage_mode"],
@@ -103,6 +110,39 @@ class Command(BaseCommand):
                 self.stdout.write(style(
                     f"  [{issue.severity}] {issue.code}: {issue.message}"
                 ))
+
+            if spec.storage_mode == "versioned_view":
+                if options["dry_run"]:
+                    cutoffs = execution_source_cutoffs(
+                        conn,
+                        tables=tables,
+                        component_tables=None,
+                        backtest_daily_execution=True,
+                    )
+                    mappings = execution_view_mappings(
+                        dataset_id=spec.dataset_id,
+                        release_version=spec.release_version,
+                        tables=tables,
+                        component_tables=None,
+                        backtest_daily_execution=True,
+                        source_cutoffs=cutoffs,
+                    )
+                else:
+                    fixed_views = create_fixed_execution_views(
+                        conn,
+                        dataset_id=spec.dataset_id,
+                        release_version=spec.release_version,
+                        tables=tables,
+                        component_tables=None,
+                        backtest_daily_execution=True,
+                    )
+                    cutoffs = fixed_views.source_cutoffs
+                    mappings = fixed_views.execution_mappings
+                spec = replace(
+                    spec,
+                    source_cutoffs=cutoffs,
+                    execution_mappings=mappings,
+                )
 
             manifest = build_manifest(conn, spec, quality_report=report)
 

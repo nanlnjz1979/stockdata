@@ -11,11 +11,14 @@ from django.test import SimpleTestCase
 
 from stocks.ddl_introspection import (
     DdlIntrospectionError,
+    collect_structure_catalog,
     components_ddl_sha256,
     ddl_sha256,
     fetch_create_statement,
     normalize_ddl,
+    structure_catalog_sha256,
 )
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 
 TABLE_DDL = """CREATE TABLE default.stock_daily
 (
@@ -220,3 +223,115 @@ class ComponentsDdlSha256Tests(SimpleTestCase):
     def test_unsafe_mode_key_is_rejected(self):
         with self.assertRaises(DdlIntrospectionError):
             components_ddl_sha256(self._conn(), {"no ne": "stock_daily"})
+
+
+class StructureCatalogTests(SimpleTestCase):
+    def test_catalog_contains_all_objects_columns_and_ddl(self):
+        catalog = collect_structure_catalog(ManifestFixtureConn())
+
+        self.assertEqual(catalog["database"], "default")
+        self.assertEqual(
+            [item["name"] for item in catalog["objects"]],
+            ["stock_daily", "stock_daily_hfq_v", "stock_daily_qfq_v", "stock_fin"],
+        )
+        self.assertEqual(
+            catalog["objects"][0]["columns"][0],
+            {
+                "position": 1,
+                "name": "code",
+                "type": "String",
+                "defaultKind": "",
+                "defaultExpression": "",
+                "comment": "",
+            },
+        )
+        self.assertTrue(catalog["objects"][0]["ddl"].startswith("CREATE TABLE"))
+        self.assertTrue(catalog["objects"][0]["ddlHash"].startswith("sha256:"))
+        self.assertEqual(catalog["catalogHash"], structure_catalog_sha256(catalog))
+
+    def test_catalog_reads_each_object_ddl_exactly_once(self):
+        conn = ManifestFixtureConn()
+
+        collect_structure_catalog(conn)
+
+        show_create = [sql for sql, _ in conn.queries if sql.startswith("SHOW CREATE TABLE")]
+        self.assertEqual(len(show_create), len(conn.objects))
+        self.assertEqual(len(show_create), len(set(show_create)))
+
+    def test_catalog_hash_changes_with_any_object_ddl(self):
+        base_objects = {
+            "stock_info": {
+                "engine": "ReplacingMergeTree",
+                "columns": ("code", "name"),
+                "ddl": "CREATE TABLE default.stock_info (code String, name String) ENGINE = ReplacingMergeTree ORDER BY code",
+            },
+            "stock_fin": {
+                "engine": "ReplacingMergeTree",
+                "columns": ("code", "report_date", "revenue"),
+                "ddl": "CREATE TABLE default.stock_fin (code String, report_date Date, revenue Float64) ENGINE = ReplacingMergeTree ORDER BY (code, report_date)",
+            },
+        }
+        base = collect_structure_catalog(ManifestFixtureConn(objects=base_objects))
+        changed_objects = {
+            **base_objects,
+            "stock_fin": {
+                **base_objects["stock_fin"],
+                "ddl": base_objects["stock_fin"]["ddl"].replace("Float64", "Decimal(18, 4)"),
+            },
+        }
+        changed = collect_structure_catalog(ManifestFixtureConn(objects=changed_objects))
+
+        self.assertNotEqual(base["catalogHash"], changed["catalogHash"])
+
+    def test_unknown_object_is_explicitly_unclassified(self):
+        objects = {
+            "mystery": {
+                "engine": "Log",
+                "columns": ("value",),
+                "ddl": "CREATE TABLE default.mystery (value String) ENGINE = Log",
+            },
+        }
+        catalog = collect_structure_catalog(ManifestFixtureConn(objects=objects))
+        item = catalog["objects"][0]
+        self.assertEqual(item["semanticRole"], "unclassified")
+        self.assertFalse(item["pointInTimeSafe"])
+        self.assertTrue(item["limitations"])
+
+    def test_catalog_can_be_scoped_to_the_dataset_objects(self):
+        objects = {
+            "stock_daily": {
+                "engine": "ReplacingMergeTree",
+                "columns": ("code", "date"),
+                "ddl": "CREATE TABLE default.stock_daily (code String, date Date) ENGINE = ReplacingMergeTree ORDER BY (code, date)",
+            },
+            "stock_daily_hfq_v": {
+                "engine": "View",
+                "columns": ("code", "date"),
+                "ddl": "CREATE VIEW default.stock_daily_hfq_v AS SELECT * FROM default.stock_daily",
+            },
+            "stock_fin": {
+                "engine": "ReplacingMergeTree",
+                "columns": ("code", "report_date"),
+                "ddl": "CREATE TABLE default.stock_fin (code String, report_date Date) ENGINE = ReplacingMergeTree ORDER BY (code, report_date)",
+            },
+        }
+        conn = ManifestFixtureConn(objects=objects)
+
+        catalog = collect_structure_catalog(
+            conn,
+            object_names=("stock_daily_hfq_v", "stock_daily"),
+        )
+
+        self.assertEqual(
+            [item["name"] for item in catalog["objects"]],
+            ["stock_daily", "stock_daily_hfq_v"],
+        )
+        show_create = [sql for sql, _ in conn.queries if sql.startswith("SHOW CREATE TABLE")]
+        self.assertNotIn("SHOW CREATE TABLE default.stock_fin", show_create)
+
+    def test_catalog_rejects_requested_object_missing_from_database(self):
+        with self.assertRaises(DdlIntrospectionError):
+            collect_structure_catalog(
+                ManifestFixtureConn(),
+                object_names=("stock_daily", "missing_table"),
+            )

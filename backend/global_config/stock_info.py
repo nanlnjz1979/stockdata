@@ -7,6 +7,7 @@ import logging
 from datetime import date, datetime
 from typing import List, Dict, Any, Optional, Union
 from db.db_pool import get_conn, put_conn
+from stocks.security_codes import is_a_share_code
 from stocks.dates import to_date
 
 
@@ -25,6 +26,29 @@ def _normalize_listing_date(value) -> date:
     if isinstance(value, date):
         return value
     return to_date(value) or date(1970, 1, 1)
+
+
+def _filter_a_share_stocks(stocks) -> tuple[List[Dict[str, Any]], int]:
+    """只保留明确的 A 股记录，并返回拒绝数量。
+
+    ``stock_info`` 既是任务主目录，也是后续代码范围校验的来源。若这里保留债券、
+    B 股或指数，生成器只检查“是否在目录里”时仍会把非法代码入队。因此缓存读取、
+    数据源刷新和写库三个位置都调用同一判定。
+    """
+    accepted: List[Dict[str, Any]] = []
+    rejected = 0
+    for stock in (stocks or []):
+        if not isinstance(stock, dict):
+            rejected += 1
+            continue
+        code = str(stock.get('code') or '').strip()
+        if not is_a_share_code(code, stock.get('market')):
+            rejected += 1
+            continue
+        normalized = dict(stock)
+        normalized['code'] = code
+        accepted.append(normalized)
+    return accepted, rejected
 
 
 class StockInfo:
@@ -83,13 +107,24 @@ class StockInfo:
             # 尝试从缓存中获取股票信息
             list_stocks = DataConfig.get("all_stocks")
             if list_stocks is not None:
-                cls.logger.info(f"从缓存中获取股票信息，共{len(list_stocks)}条记录")
-                return list_stocks
+                filtered, rejected = _filter_a_share_stocks(list_stocks)
+                if rejected:
+                    # 旧缓存可能已含债券；读时失败关闭并立即回写清理后的目录。
+                    DataConfig.set("all_stocks", filtered)
+                    cls.logger.warning(
+                        "股票缓存中拒绝 %d 条非 A 股记录，已回写清理后的 %d 条",
+                        rejected, len(filtered),
+                    )
+                cls.logger.info(f"从缓存中获取股票信息，共{len(filtered)}条记录")
+                return filtered
 
             # 如果缓存不存在，通过DataFetchFactory获取股票信息
             cls.logger.info("缓存中没有股票信息，开始从数据源获取")
             fetcher = DataFetchFactory.get_fetcher("akshare")
             list_stocks = fetcher.fetch_all_stock_basic_info()
+            list_stocks, rejected = _filter_a_share_stocks(list_stocks)
+            if rejected:
+                cls.logger.warning("股票数据源返回 %d 条非 A 股记录，已拒绝", rejected)
 
             cls._total_stock_count = len(list_stocks)
 
@@ -231,9 +266,13 @@ class StockInfo:
         from global_config.data_fetch import DataFetchFactory
 
         fetcher = DataFetchFactory.get_fetcher("akshare")
-        stocks = fetcher.fetch_all_stock_basic_info() or []
+        stocks, rejected = _filter_a_share_stocks(
+            fetcher.fetch_all_stock_basic_info() or []
+        )
+        if rejected:
+            cls.logger.warning("股票数据源返回 %d 条非 A 股记录，已拒绝", rejected)
         if not stocks:
-            raise RuntimeError("数据源未返回股票基础信息")
+            raise RuntimeError("数据源未返回有效 A 股基础信息")
         DataConfig.set("all_stocks", stocks)
         cls._code_name_index = None
         cls._total_stock_count = len(stocks)
@@ -276,7 +315,7 @@ class StockInfo:
 
             for stock in stocks:
                 # 提取所需字段，确保字段存在
-                code = stock.get('code', '')
+                code = str(stock.get('code') or '').strip()
                 name = stock.get('name', '')
                 company_name = stock.get('company_name', '')
                 market = stock.get('market', '')
@@ -285,6 +324,9 @@ class StockInfo:
                 # 跳过缺少必要字段的数据
                 if not code or not name:
                     cls.logger.warning(f"跳过无效股票数据，缺少必要字段: {stock}")
+                    continue
+                if not is_a_share_code(code, market):
+                    cls.logger.warning("拒绝非 A 股代码写入 stock_info: %s", code)
                     continue
 
                 data.append((code, name, company_name, market, listing_date))

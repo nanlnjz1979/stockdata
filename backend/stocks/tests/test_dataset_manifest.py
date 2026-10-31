@@ -20,7 +20,9 @@ from stocks.dataset_manifest import (
     verify_manifest,
 )
 from stocks.dataset_quality import PASSED, QualityReport
-from stocks.manifest_hash import ManifestError
+from stocks.manifest_hash import ManifestError, manifest_sha256
+from stocks.ddl_introspection import structure_catalog_sha256
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 
 TABLES = {
     "none": "stock_daily",
@@ -36,30 +38,11 @@ FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
 # 注意：基准值与 build() 的输入严格绑定（rowCounts 含三张表、generatedAt 固定），
 # 改动 build() 的输入必须同步重跑 Java 更新此值。
 JAVA_VERIFIED_HASH = (
-    "sha256:ea3bcedf4decfe0fb423f94f223b5d9bc86c0f1f046fb34007718f5a8f7360c4"
+    "sha256:3624bc42d29d4ca57d2cb802b0d595382910eaf92bee525591263916c154b60a"
 )
 
 
-class FakeConn:
-    """提供构建 Manifest 所需的全部查询结果。"""
-
-    def __init__(self, count=100, span=(START, END), columns=None):
-        self.count = count
-        self.span = span
-        self.columns = columns or ["code", "date", "open", "high", "low", "close", "volume"]
-
-    def execute(self, sql, *args, **kwargs):
-        target = (sql.split("FROM")[-1].strip() if "FROM" in sql else sql.split()[-1])
-        table = target.split(".")[-1]
-        if sql.startswith("SELECT count()"):
-            return [(self.count,)]
-        if sql.startswith("SELECT min(date)"):
-            return [self.span]
-        if sql.startswith("DESCRIBE"):
-            return [(c,) for c in self.columns]
-        if sql.startswith("SHOW CREATE"):
-            return [(f"CREATE TABLE {table}(a Int)",)]
-        raise RuntimeError(f"unexpected SQL: {sql}")
+FakeConn = ManifestFixtureConn
 
 
 def spec(**overrides):
@@ -80,6 +63,29 @@ def healthy_report():
         issues=[],
         row_counts={"stock_daily": 100, "stock_daily_qfq_v": 100, "stock_daily_hfq_v": 100},
         date_ranges={},
+    )
+
+
+def build_catalog_only():
+    report = QualityReport(
+        status=PASSED,
+        issues=[],
+        row_counts={"stock_daily": 100},
+        date_ranges={},
+    )
+    return build_manifest(
+        FakeConn(),
+        DatasetSpec(
+            dataset_id="cn-stock-financials",
+            release_version="2026-08-11",
+            tables=None,
+            coverage_start=START,
+            coverage_end=END,
+            component_tables={"financial": ("stock_daily",)},
+            backtest_daily_execution=False,
+        ),
+        quality_report=report,
+        generated_at=FIXED_TIME,
     )
 
 
@@ -128,6 +134,57 @@ class RequiredFieldTests(SimpleTestCase):
         daily = build()["components"]["daily"]
         self.assertNotIn("columns", daily)
         self.assertNotIn("columns", build())
+
+    def test_complete_structure_catalog_is_embedded(self):
+        catalog = build()["structureCatalog"]
+        self.assertEqual(catalog["database"], "default")
+        self.assertEqual(
+            [item["name"] for item in catalog["objects"]],
+            ["stock_daily", "stock_daily_hfq_v", "stock_daily_qfq_v", "stock_fin"],
+        )
+        self.assertTrue(catalog["catalogHash"].startswith("sha256:"))
+        self.assertTrue(all(item["columns"] for item in catalog["objects"]))
+        self.assertTrue(all(item["ddl"] for item in catalog["objects"]))
+
+    def test_structure_catalog_contains_all_database_objects(self):
+        objects = {
+            **FakeConn().objects,
+            "stock_fin": {
+                "engine": "ReplacingMergeTree",
+                "columns": ("code", "report_date", "revenue"),
+                "ddl": "CREATE TABLE default.stock_fin (code String, report_date Date, revenue Float64) ENGINE = ReplacingMergeTree ORDER BY (code, report_date)",
+            },
+        }
+        conn = FakeConn(objects=objects)
+
+        manifest = build_manifest(
+            conn,
+            spec(),
+            quality_report=healthy_report(),
+            generated_at=FIXED_TIME,
+        )
+
+        self.assertEqual(
+            {item["name"] for item in manifest["structureCatalog"]["objects"]},
+            set(objects),
+        )
+        show_create = [sql for sql, _ in conn.queries if sql.startswith("SHOW CREATE TABLE")]
+        self.assertIn("SHOW CREATE TABLE default.stock_fin", show_create)
+
+    def test_catalog_only_manifest_has_no_daily_component(self):
+        manifest = build_catalog_only()
+        self.assertEqual(manifest["schemaVersion"], "v2")
+        self.assertEqual(manifest["capabilities"], {
+            "backtestDailyExecution": False,
+            "catalogOnly": True,
+        })
+        self.assertEqual(manifest["adjustmentModes"], [])
+        self.assertNotIn("daily", manifest["components"])
+        self.assertEqual(
+            manifest["components"]["financial"],
+            {"database": "default", "tables": ["stock_daily"]},
+        )
+        verify_manifest(manifest)
 
     def test_coverage_is_iso_date_strings(self):
         coverage = build()["coverage"]
@@ -255,4 +312,24 @@ class VerifyManifestTests(SimpleTestCase):
         manifest = build()
         manifest["components"]["daily"]["database"] = "other"
         with self.assertRaises(ManifestError):
+            verify_manifest(manifest)
+
+    def test_rejects_row_count_for_table_not_owned_by_dataset(self):
+        manifest = build()
+        manifest["rowCounts"]["stock_fin"] = 1
+        manifest["manifestHash"] = manifest_sha256(manifest)
+        with self.assertRaisesRegex(ManifestError, "rowCounts"):
+            verify_manifest(manifest)
+
+    def test_rejects_structure_catalog_missing_component_table(self):
+        manifest = build()
+        manifest["structureCatalog"]["objects"] = [
+            item for item in manifest["structureCatalog"]["objects"]
+            if item["name"] != TABLES["qfq"]
+        ]
+        manifest["structureCatalog"]["catalogHash"] = structure_catalog_sha256(
+            manifest["structureCatalog"]
+        )
+        manifest["manifestHash"] = manifest_sha256(manifest)
+        with self.assertRaisesRegex(ManifestError, "structureCatalog 缺少 components"):
             verify_manifest(manifest)

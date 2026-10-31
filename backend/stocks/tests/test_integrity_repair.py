@@ -16,6 +16,12 @@ from stocks import integrity_repair
 class BuildRepairTasksTests(TestCase):
     def setUp(self):
         self.run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        self.universe_patcher = patch(
+            'stocks.integrity_repair._load_known_stock_codes',
+            return_value={'600000', '600001', '600010', '600011'},
+        )
+        self.universe_patcher.start()
+        self.addCleanup(self.universe_patcher.stop)
 
     def _finding(self, code, last_date, severity='warning', status='partial'):
         IntegrityFinding.objects.create(
@@ -92,6 +98,27 @@ class BuildRepairTasksTests(TestCase):
         self.assertEqual(result['skipped_dataset'], 1)
         self.assertEqual(result['generated'], 1)   # 只有个股被生成
 
+    def test_dataset_codes_outside_stock_universe_are_skipped(self):
+        self._finding('__dataset__', '', status='partial', severity='warning')
+        finding = self.run.findings.get(code='__dataset__')
+        finding.issues = json.dumps([
+            {
+                'code': 'industry_missing_data',
+                'message': '混合代码',
+                'codes': ['600010', '110075', '019018'],
+            },
+        ])
+        finding.save(update_fields=['issues'])
+        fake, created = self._patch_orm()
+
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(result['skipped_non_stock'], 2)
+        self.assertEqual([task['code'] for task in created], ['600010'])
+
     def test_codes_filter(self):
         self._finding('600000', '2026-09-20')
         self._finding('600001', '2026-09-20')
@@ -138,6 +165,8 @@ class DatasetFindingRepairTests(TestCase):
                 return 'tid'
 
         with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=FakeOrm()), \
+             patch('stocks.integrity_repair._load_known_stock_codes',
+                   return_value={'600010', '600011'}), \
              patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
             result = integrity_repair.build_repair_tasks(run, dry_run=False)
 

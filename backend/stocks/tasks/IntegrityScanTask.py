@@ -18,7 +18,7 @@
 import json
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -38,8 +38,13 @@ from stocks.integrity_scan_progress import (
 
 logger = logging.getLogger(__name__)
 
-# 单次巡检默认并发；纯查询，不发外部请求，可高于下载队列
-DEFAULT_SCAN_WORKERS = 8
+# 批量巡检默认并发。4 个批次并行、每批 ClickHouse 2 个线程，
+# 总查询线程控制在 8 左右；过高并发会让多个 FINAL 查询争抢内存并拖慢整体。
+DEFAULT_SCAN_WORKERS = 4
+# 每批股票数量：批量越大网络往返越少，但单次查询内存占用越高。
+DEFAULT_SCAN_BATCH_SIZE = 500
+# 单条批量查询交给 ClickHouse 的内部线程数。
+BATCH_QUERY_THREADS = 2
 # 相邻交易日间隔超过该天数才展开检查是否缺失
 MAX_DATE_GAP_DAYS = 3
 # 最新数据日期落后最近交易日超过该天数记为"更新不及时"
@@ -237,20 +242,48 @@ def _max_date(conn, table: str) -> Optional[date]:
 _MISSING_CODES_LIMIT = 1000
 
 
-def _missing_codes(conn, source_table: str, limit: int = _MISSING_CODES_LIMIT) -> List[str]:
-    """source_table 里有、但 stock_daily 里没有的代码列表（带上限）。
+def _missing_code_summary(
+    conn,
+    source_table: str,
+    *,
+    known_stock_universe_only: bool = False,
+    limit: int = _MISSING_CODES_LIMIT,
+) -> tuple[int, List[str]]:
+    """返回跨表缺失代码的完整计数和有限定位样本。
 
-    带上具体代码，修复时才能定位到这些股票；否则数据集级问题只能看到计数。
+    finding 的 ``count`` 必须来自完整 DISTINCT 计数；``codes`` 仅用于界面定位，
+    不能再用截断样本长度冒充缺失总数。指数成份表混有 ETF、基金、债券和指数
+    代码，因此可限定到 stock_info 的 A 股证券集合后再比较。
     """
-    rows = conn.execute(
+    universe_filter = (
+        f"\n              AND s.code IN (SELECT DISTINCT code FROM stock_info FINAL)"
+        if known_stock_universe_only else ""
+    )
+    count_rows = conn.execute(
+        f"""SELECT count() FROM (
+              SELECT DISTINCT code FROM {source_table}
+            ) AS s
+            WHERE s.code NOT IN (SELECT DISTINCT code FROM {_DAILY_TABLE}){universe_filter}"""
+    )
+    total = int(count_rows[0][0]) if count_rows else 0
+    if total <= 0:
+        return 0, []
+
+    sample_rows = conn.execute(
         f"""SELECT s.code FROM (
               SELECT DISTINCT code FROM {source_table}
             ) AS s
-            WHERE s.code NOT IN (SELECT DISTINCT code FROM {_DAILY_TABLE})
+            WHERE s.code NOT IN (SELECT DISTINCT code FROM {_DAILY_TABLE}){universe_filter}
             ORDER BY s.code
             LIMIT {int(limit)}"""
     )
-    return [str(r[0]) for r in (rows or [])]
+    return total, [str(r[0]) for r in (sample_rows or [])]
+
+
+def _missing_codes(conn, source_table: str, limit: int = _MISSING_CODES_LIMIT) -> List[str]:
+    """兼容旧调用：只返回缺失代码的定位样本。"""
+    _, codes = _missing_code_summary(conn, source_table, limit=limit)
+    return codes
 
 
 def _check_cross_table(conn, calendar: Optional[Dict],
@@ -328,26 +361,33 @@ def _check_cross_table(conn, calendar: Optional[Dict],
 
     # 3. 行业归属：sw_industry_stocks 的代码应都能在 stock_daily 找到
     try:
-        missing = _missing_codes(conn, _INDUSTRY_TABLE)
-        if missing:
+        total, codes = _missing_code_summary(
+            conn, _INDUSTRY_TABLE, known_stock_universe_only=True
+        )
+        if total:
             issues.append({
                 'code': 'industry_missing_data',
-                'message': f'{len(missing)} 只申万行业归属股票在 stock_daily 中无数据',
-                'count': len(missing),
-                'codes': missing,
+                'message': f'{total} 只申万行业归属股票在 stock_daily 中无数据',
+                'count': total,
+                'codes': codes,
+                'codes_truncated': total > len(codes),
             })
     except Exception as exc:
         logger.warning("[巡检] 行业归属检查失败: %s", exc)
 
-    # 4. 成份股齐全：stock_index 的代码应都能在 stock_daily 找到
+    # 4. 成份股齐全：stock_index 混有 ETF/基金/债券/指数代码，只检查
+    # stock_info 中已确认的 A 股证券，避免把非股票代码当成缺失行情。
     try:
-        missing = _missing_codes(conn, _INDEX_TABLE)
-        if missing:
+        total, codes = _missing_code_summary(
+            conn, _INDEX_TABLE, known_stock_universe_only=True
+        )
+        if total:
             issues.append({
                 'code': 'index_missing_data',
-                'message': f'{len(missing)} 只指数成份股在 stock_daily 中无数据',
-                'count': len(missing),
-                'codes': missing,
+                'message': f'{total} 只指数成份股在 stock_daily 中无数据',
+                'count': total,
+                'codes': codes,
+                'codes_truncated': total > len(codes),
             })
     except Exception as exc:
         logger.warning("[巡检] 成份股检查失败: %s", exc)
@@ -508,6 +548,179 @@ def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
     }
 
 
+def _as_date(value) -> Optional[date]:
+    """把 ClickHouse 返回的日期列统一成 date。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            return datetime.strptime(value.split()[0], '%Y-%m-%d').date()
+        except ValueError:
+            return None
+    if hasattr(value, 'date'):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return None
+
+
+def _missing_dates_from_gaps(gaps, calendar: Optional[Dict]) -> List[str]:
+    """把批量 SQL 返回的长间隔候选展开为真实缺失交易日。"""
+    if not calendar or not gaps:
+        return []
+    missing: List[str] = []
+    for gap in gaps:
+        if not isinstance(gap, (list, tuple)) or len(gap) < 2:
+            continue
+        previous_day = _as_date(gap[0])
+        next_day = _as_date(gap[1])
+        if previous_day is None or next_day is None:
+            continue
+        cursor = previous_day + timedelta(days=1)
+        while cursor < next_day:
+            if calendar.get(cursor):
+                missing.append(cursor.strftime('%Y-%m-%d'))
+            cursor += timedelta(days=1)
+    return missing
+
+
+def _batch_stats_sql() -> str:
+    """每批股票只扫描一次 FINAL，并一次算出所有值域指标。"""
+    return """SELECT
+        code,
+        count() AS record_count,
+        min(day) AS min_day,
+        max(day) AS max_day,
+        countIf(open <= 0 OR close <= 0 OR high <= 0 OR low <= 0) AS bad_price,
+        countIf(high < low) AS bad_range,
+        countIf(volume < 0 OR amount < 0) AS bad_trade,
+        countIf(open < low OR open > high) AS bad_open,
+        countIf(close < low OR close > high) AS bad_close
+    FROM (
+        SELECT
+            code,
+            toDate(date) AS day,
+            open, high, low, close, volume, amount
+        FROM stock_daily FINAL
+        WHERE code IN %(codes)s
+    )
+    GROUP BY code"""
+
+
+def _batch_gap_sql() -> str:
+    """只返回跨度超过阈值的日期候选，减少传输和 Python 侧处理量。"""
+    return f"""SELECT
+        code,
+        arrayFilter(
+            gap -> gap.3 > {int(MAX_DATE_GAP_DAYS)},
+            arrayZip(
+                arrayPopBack(days),
+                arrayPopFront(days),
+                arrayPopFront(arrayDifference(days))
+            )
+        ) AS long_gaps
+    FROM (
+        SELECT code, arraySort(groupUniqArray(day)) AS days
+        FROM (
+            SELECT code, toDate(date) AS day
+            FROM stock_daily FINAL
+            WHERE code IN %(codes)s
+        )
+        GROUP BY code
+    )"""
+
+
+def _check_batch(conn, codes: List[str], name_map: Dict[str, str],
+                 calendar: Optional[Dict], latest_open: Optional[date]) -> List[dict]:
+    """批量检查一组股票，返回有问题的 finding。
+
+    与逐股检查保持同一口径：记录数、最新日期、缺失交易日和五类值域指标
+    都从批量结果构造；没有返回行的股票视为没有数据。
+    """
+    codes = [str(code) for code in (codes or [])]
+    if not codes:
+        return []
+
+    params = {'codes': codes}
+    settings = {'max_threads': BATCH_QUERY_THREADS}
+    stats_rows = conn.execute(_batch_stats_sql(), params, settings=settings) or []
+    stats = {str(row[0]): row[1:] for row in stats_rows}
+
+    gaps_by_code = {}
+    if calendar is not None:
+        gap_rows = conn.execute(_batch_gap_sql(), params, settings=settings) or []
+        gaps_by_code = {str(row[0]): (row[1] or []) for row in gap_rows}
+
+    findings: List[dict] = []
+    for code in codes:
+        name = name_map.get(code, '')
+        row = stats.get(code)
+        if row is None:
+            findings.append({
+                'code': code,
+                'name': name,
+                'status': STATUS_MISSING,
+                'severity': SEVERITY_FAILED,
+                'total_records': 0,
+                'last_date': '',
+                'issues': [{'code': 'no_data', 'message': '没有找到日数据记录'}],
+            })
+            continue
+
+        count = int(row[0] or 0)
+        max_day = _as_date(row[2])
+        last_date_str = max_day.strftime('%Y-%m-%d') if max_day else ''
+        issues = []
+
+        if latest_open and max_day and max_day < latest_open:
+            lag = (latest_open - max_day).days
+            if lag > STALE_DAYS_THRESHOLD:
+                issues.append({
+                    'code': 'stale',
+                    'message': f'数据更新不及时，最近数据日期为 {last_date_str}',
+                    'lag_days': lag,
+                })
+
+        missing_dates = _missing_dates_from_gaps(gaps_by_code.get(code), calendar)
+        if missing_dates:
+            issues.append({
+                'code': 'date_gap',
+                'message': f'缺失交易日 {len(missing_dates)} 天',
+                'dates': missing_dates,
+            })
+
+        bad_price, bad_range, bad_trade, bad_open, bad_close = [
+            int(value or 0) for value in row[3:8]
+        ]
+        if bad_price:
+            issues.append({'code': 'bad_price', 'message': f'存在 {bad_price} 条价格异常记录', 'count': bad_price})
+        if bad_range:
+            issues.append({'code': 'bad_range', 'message': f'存在 {bad_range} 条 high<low 记录', 'count': bad_range})
+        if bad_trade:
+            issues.append({'code': 'bad_trade', 'message': f'存在 {bad_trade} 条量额异常记录', 'count': bad_trade})
+        if bad_open:
+            issues.append({'code': 'bad_open', 'message': f'存在 {bad_open} 条开盘价越界记录', 'count': bad_open})
+        if bad_close:
+            issues.append({'code': 'bad_close', 'message': f'存在 {bad_close} 条收盘价越界记录', 'count': bad_close})
+
+        if not issues:
+            continue
+
+        failed_codes = {'bad_price', 'bad_range', 'bad_trade', 'bad_open', 'bad_close'}
+        severity = SEVERITY_FAILED if any(i['code'] in failed_codes for i in issues) else SEVERITY_WARNING
+        findings.append({
+            'code': code,
+            'name': name,
+            'status': STATUS_PARTIAL,
+            'severity': severity,
+            'total_records': count,
+            'last_date': last_date_str,
+            'issues': issues,
+        })
+
+    return findings
+
+
 def _persist_findings(run_id: int, findings: List[dict]) -> None:
     """批量把 findings 写入 SQLite。
 
@@ -597,45 +810,27 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
     completed = False
     failure_message = None
     pending_findings: List[dict] = []
-    findings_lock = threading.Lock()
     FLUSH_BATCH = 200
 
-    def worker(code: str) -> None:
+    def scan_batch(batch: List[str]):
+        """查询一个批次；连接和查询异常由批次结果带回主线程计数。"""
         if _ctrl['stop_event'].is_set():
-            return
+            return batch, [], False, True
         conn = None
-        errored = False
         try:
             conn = get_conn()
-            finding = _check_one(conn, code, name_map.get(code, ''), calendar, latest_open)
+            findings = _check_batch(conn, batch, name_map, calendar, latest_open)
+            return batch, findings, False, False
         except Exception as exc:
-            logger.error("[巡检] 检查 %s 失败: %s", code, exc)
-            finding = None
-            errored = True
+            logger.error("[巡检] 检查批次 %s 失败: %s", batch[:1], exc)
+            return batch, [], True, False
         finally:
             if conn:
                 put_conn(conn)
 
-        with _ctrl['lock']:
-            counters['checked'] += 1
-            if errored:
-                counters['errors'] += 1
-            elif finding is None:
-                counters['passed'] += 1
-            elif finding['severity'] == SEVERITY_FAILED:
-                counters['failed'] += 1
-            else:
-                counters['warning'] += 1
-            _ctrl['state'].update(counters)
-
-        if finding is not None:
-            with findings_lock:
-                pending_findings.append(finding)
-
     def flush_pending() -> None:
-        with findings_lock:
-            batch = list(pending_findings)
-            pending_findings.clear()
+        batch = list(pending_findings)
+        pending_findings.clear()
         if batch:
             try:
                 _persist_findings(run_id, batch)
@@ -682,24 +877,69 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             dataset_issue_count=dataset_issue_count,
         )
 
-        max_workers = max(1, min(DEFAULT_SCAN_WORKERS, len(codes) or 1))
+        batch_size = max(1, int(DEFAULT_SCAN_BATCH_SIZE))
+        batches = [codes[index:index + batch_size]
+                   for index in range(0, len(codes), batch_size)]
+        max_workers = max(1, min(DEFAULT_SCAN_WORKERS, len(batches) or 1))
         interrupted = False
+        futures = {}
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            for code in codes:
+            for batch in batches:
                 if _ctrl['stop_event'].is_set():
                     interrupted = True
                     break
                 try:
-                    executor.submit(worker, code)
+                    future = executor.submit(scan_batch, batch)
                 except RuntimeError as exc:
                     logger.warning("[巡检] 无法继续提交检查任务（进程关闭中）: %s", exc)
                     failure_message = f'巡检执行中断: {exc}'
                     interrupted = True
                     break
-                with findings_lock:
-                    buffered = len(pending_findings)
-                if buffered >= FLUSH_BATCH:
+                futures[future] = batch
+
+            for future in as_completed(futures):
+                try:
+                    batch, findings, errored, skipped = future.result()
+                except Exception as exc:
+                    logger.error("[巡检] 批量检查结果异常: %s", exc)
+                    batch = futures[future]
+                    findings = []
+                    errored = True
+                    skipped = False
+
+                if skipped:
+                    interrupted = True
+                    continue
+
+                batch_set = set(batch)
+                by_code = {
+                    finding['code']: finding
+                    for finding in findings
+                    if finding.get('code') in batch_set
+                }
+                with _ctrl['lock']:
+                    counters['checked'] += len(batch)
+                    if errored:
+                        counters['errors'] += len(batch)
+                    else:
+                        for code in batch:
+                            finding = by_code.get(code)
+                            if finding is None:
+                                counters['passed'] += 1
+                            elif finding.get('severity') == SEVERITY_FAILED:
+                                counters['failed'] += 1
+                            else:
+                                counters['warning'] += 1
+                    _ctrl['state'].update(counters)
+                    _ctrl['state']['message'] = (
+                        f'正在扫描股票（{counters["checked"]}/{len(codes)}）'
+                    )
+
+                if by_code:
+                    pending_findings.extend(by_code.values())
+                if len(pending_findings) >= FLUSH_BATCH:
                     flush_pending()
+
         flush_pending()
         completed = not interrupted and not _ctrl['stop_event'].is_set()
 
@@ -813,7 +1053,11 @@ def start_scan(trigger: str = 'manual') -> dict:
         name_map = {s.get('code'): s.get('company_name') or '' for s in all_stocks if s.get('code')}
         codes = list(name_map.keys())
 
-        run = IntegrityRun.objects.create(trigger=trigger, status=IntegrityRun.STATUS_QUEUED)
+        run = IntegrityRun.objects.create(
+            kind=IntegrityRun.KIND_MARKET,
+            trigger=trigger,
+            status=IntegrityRun.STATUS_QUEUED,
+        )
 
         _ctrl['stop_event'].clear()
         thread = threading.Thread(
@@ -850,7 +1094,11 @@ def stop_scan() -> dict:
 
 
 def get_scan_status(run_id: Optional[int] = None) -> dict:
-    """查询巡检进度；无活动线程的未结束运行按 interrupted 展示。"""
+    """查询巡检进度；无活动线程时返回最新一次运行。
+
+    未结束但已没有执行线程的最新运行会由 snapshot_from_run 标成 interrupted，
+    避免旧的中断记录压过之后已经成功完成的巡检。
+    """
     from stocks.models import IntegrityRun
 
     with _ctrl['lock']:
@@ -862,11 +1110,11 @@ def get_scan_status(run_id: Optional[int] = None) -> dict:
         return {'success': True, 'data': snapshot_from_state(state)}
 
     if run_id is None:
-        abandoned = IntegrityRun.objects.filter(
-            status__in=(IntegrityRun.STATUS_QUEUED, IntegrityRun.STATUS_RUNNING)
+        latest = IntegrityRun.objects.filter(
+            kind=IntegrityRun.KIND_MARKET
         ).order_by('-id').first()
-        if abandoned:
-            return {'success': True, 'data': snapshot_from_run(abandoned)}
+        if latest:
+            return {'success': True, 'data': snapshot_from_run(latest)}
 
     target_id = run_id or current_run_id
     if not target_id:
@@ -884,7 +1132,9 @@ def get_scan_status(run_id: Optional[int] = None) -> dict:
             }),
         }
 
-    run = IntegrityRun.objects.filter(pk=target_id).first()
+    run = IntegrityRun.objects.filter(
+        pk=target_id, kind=IntegrityRun.KIND_MARKET
+    ).first()
     if not run:
         return {'success': False, 'message': '未找到该次巡检'}
     return {'success': True, 'data': snapshot_from_run(run)}
@@ -938,8 +1188,11 @@ def integrity_scan_job() -> str:
         all_stocks = StockInfo.get_all_stocks()
         name_map = {s.get('code'): s.get('company_name') or '' for s in all_stocks if s.get('code')}
         codes = list(name_map.keys())
-        run = IntegrityRun.objects.create(trigger=IntegrityRun.TRIGGER_SCHEDULE,
-                                          status=IntegrityRun.STATUS_QUEUED)
+        run = IntegrityRun.objects.create(
+            kind=IntegrityRun.KIND_MARKET,
+            trigger=IntegrityRun.TRIGGER_SCHEDULE,
+            status=IntegrityRun.STATUS_QUEUED,
+        )
         _ctrl['stop_event'].clear()
         with _ctrl['lock']:
             _ctrl['state']['run_id'] = run.id

@@ -11,6 +11,7 @@ from .adjust_factor_update import AdjustFactorTask
 from .financial_update import FinancialDataTask
 from .index_components_update import IndexComponentsTask
 from .scheduler import run_config_job
+from .CsvInspectionTask import CsvInspectionTask
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ __all__ = [
     "FinancialDataTask",
     "IndexComponentsTask",
     'run_config_job',
+    'CsvInspectionTask',
 ]
 
 # 队列消费端按 task_type 构造任务对象。集中在这里而不是 QueueUpdateTask 里写

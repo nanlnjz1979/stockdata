@@ -1016,7 +1016,7 @@
         toast(`装载失败: ${job.error || '未知错误'}`);
       } else {
         if (stageText) stageText.textContent = '装载完成';
-        if (job.total_new_lines) addPipelineLog(`合并新增 ${job.total_new_lines} 行`, '#52c41a');
+        if (job.total_new_lines) addPipelineLog(`合并输入 ${job.total_new_lines} 行`, '#52c41a');
         if (job.merged_file_count) addPipelineLog(`打包 ${job.merged_file_count} 个文件，共 ${job.merged_row_count} 行`, '#52c41a');
         addPipelineLog(`导入完成：${tableName}`, '#52c41a');
         if (job.failed_count) addPipelineLog(`有 ${job.failed_count} 个合并失败`, '#cf1322');

@@ -8,6 +8,7 @@
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -350,6 +351,57 @@ class LifecycleTests(TestCase):
         self.assertTrue(scheduler_light.start_scheduler())
 
 
+class QueuedRunRecoveryTests(TransactionTestCase):
+    """进程重启后，已经落库但尚未开始的调度任务必须继续执行。"""
+
+    def tearDown(self):
+        scheduler_light.stop_scheduler()
+
+    def test_start_resumes_queued_task_run(self):
+        scheduler_light.stop_scheduler()
+        run = TaskRun.objects.create(
+            name="QUEUED_AT_RESTART",
+            func="builtins:len",
+            args="[[1, 2, 3]]",
+        )
+
+        self.assertTrue(scheduler_light.start_scheduler())
+
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            run.refresh_from_db()
+            if run.stopped is not None:
+                break
+            time.sleep(0.02)
+
+        self.assertEqual(run.status, "success")
+        self.assertEqual(run.result, "3")
+
+    def test_duplicate_submission_executes_task_only_once(self):
+        """恢复扫描与 HTTP 触发同时提交时，只能有一个执行线程领取任务。"""
+        run = TaskRun.objects.create(name="DOUBLE_SUBMIT", func="builtins:len")
+        calls = 0
+        calls_lock = threading.Lock()
+
+        def job():
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            time.sleep(0.05)
+            return "claimed"
+
+        with patch.object(scheduler_light, "_resolve_callable", return_value=job), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(scheduler_light._execute_job, run.id) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=3)
+
+        run.refresh_from_db()
+        self.assertEqual(calls, 1)
+        self.assertEqual(run.status, "success")
+        self.assertEqual(run.result, "claimed")
+
+
 class ProcessLockTests(TestCase):
     """跨进程调度锁：多 worker 部署下只有拿到锁的进程启动调度线程。"""
 
@@ -577,6 +629,42 @@ class StaleRunCleanupTests(TestCase):
         self.assertEqual(scheduler_light.close_stale_runs(older_than_hours=1), 1)
         run.refresh_from_db()
         self.assertFalse(run.success)
+
+
+class PeriodicStaleRunCleanupTests(TestCase):
+    """僵尸记录不能只在进程启动时检查。
+
+    如果重启时记录还没超过阈值，而服务之后长期不重启，原来的实现会一直把
+    已随旧进程消失的任务显示为「运行中」。周期检查需要保留阈值，同时避免
+    每 30 秒都执行一次写查询。
+    """
+
+    def setUp(self):
+        scheduler_light._last_stale_cleanup_at = None
+
+    def tearDown(self):
+        scheduler_light._last_stale_cleanup_at = None
+
+    @patch.object(scheduler_light, "close_stale_runs", return_value=2)
+    def test_runs_on_first_check_and_throttles_until_interval(self, cleanup):
+        now = timezone.now()
+
+        self.assertEqual(scheduler_light._maybe_close_stale_runs(now=now), 2)
+        self.assertEqual(
+            scheduler_light._maybe_close_stale_runs(
+                now=now + scheduler_light.STALE_CLEANUP_INTERVAL - timedelta(seconds=1)
+            ),
+            0,
+        )
+        self.assertEqual(cleanup.call_count, 1)
+
+        self.assertEqual(
+            scheduler_light._maybe_close_stale_runs(
+                now=now + scheduler_light.STALE_CLEANUP_INTERVAL
+            ),
+            2,
+        )
+        self.assertEqual(cleanup.call_count, 2)
 
 
 class SchedulerHealthTests(TestCase):

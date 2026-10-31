@@ -1,0 +1,5262 @@
+{
+  "adjustmentModes": [
+    "none",
+    "qfq",
+    "hfq"
+  ],
+  "capabilities": {
+    "backtestDailyExecution": true,
+    "catalogOnly": false
+  },
+  "commonBacktestEnd": "2026-10-29",
+  "components": {
+    "daily": {
+      "database": "default",
+      "tables": {
+        "hfq": "etf_daily_hfq_v",
+        "none": "etf_daily_v",
+        "qfq": "etf_daily_qfq_v"
+      }
+    }
+  },
+  "componentsDdlHash": "sha256:806f6028205b61f9ea05dc9a0ac8a538c16687a9783aed63b2de0cddc0621060",
+  "coverage": {
+    "end": "2026-10-29",
+    "start": "2016-10-31"
+  },
+  "datasetId": "cn-etf-daily",
+  "executionMappings": {
+    "auxiliary": {},
+    "daily": {
+      "hfq": "qv_7557e29c43890adfd60a_etf_daily_hfq_v",
+      "none": "qv_51901a3b1499fafb73a8_etf_daily_v",
+      "qfq": "qv_db415f6c6016f35496cc_etf_daily_qfq_v"
+    }
+  },
+  "frequency": "1d",
+  "generatedAt": "2026-10-31T01:04:06+08:00",
+  "latestCompleteTradingDate": "2026-10-29",
+  "manifestHash": "sha256:31a96779f5b98d5eccba1ad73ad1961b7a661a7cfaba946ebc5e51a632ab3c8b",
+  "market": "CN_A_ETF",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-29-v3",
+  "rowCounts": {
+    "etf_daily_hfq_v": 1844374,
+    "etf_daily_qfq_v": 1844374,
+    "etf_daily_v": 1844374
+  },
+  "schemaVersion": "v2",
+  "sourceCutoffs": {
+    "etf_daily": "1793280402911391427",
+    "etf_fq_factor": "1793281604902003427"
+  },
+  "sourceType": "clickhouse",
+  "storageMode": "versioned_view",
+  "structureCatalog": {
+    "catalogHash": "sha256:3d8b3fdb723b3257fa0e53811fbce3d43201aa7e14af432796b4e6a7ba1433eb",
+    "database": "default",
+    "objects": [
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "snapshot_id",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 3,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "is_open",
+            "position": 4,
+            "type": "UInt8"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "reason",
+            "position": 5,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "holiday_name",
+            "position": 6,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "source",
+            "position": 7,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "synced_at",
+            "position": 8,
+            "type": "DateTime64(3)"
+          }
+        ],
+        "ddl": "CREATE TABLE default.cn_trade_calendar(`snapshot_id` String,`market` LowCardinality(String),`date` Date,`is_open` UInt8,`reason` LowCardinality(String),`holiday_name` String,`source` LowCardinality(String),`synced_at` DateTime64(3)) ENGINE = MergeTree PARTITION BY toYYYYMM(date) ORDER BY(market,snapshot_id,date) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:d6c037c79d8febf3d63a7a3b71da6201d7ce325fbd20cca24eea7221819872bd",
+        "engine": "MergeTree",
+        "limitations": [],
+        "name": "cn_trade_calendar",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "trading_calendar"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "snapshot_id",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "coverage_start",
+            "position": 3,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "coverage_end",
+            "position": 4,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "row_count",
+            "position": 5,
+            "type": "UInt32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open_day_count",
+            "position": 6,
+            "type": "UInt32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "source",
+            "position": 7,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "published_at",
+            "position": 8,
+            "type": "DateTime64(3)"
+          }
+        ],
+        "ddl": "CREATE TABLE default.cn_trade_calendar_snapshots(`snapshot_id` String,`market` LowCardinality(String),`coverage_start` Date,`coverage_end` Date,`row_count` UInt32,`open_day_count` UInt32,`source` String,`published_at` DateTime64(3)) ENGINE = ReplacingMergeTree(published_at) ORDER BY(market,published_at,snapshot_id) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:1959f21cd1dd627ed4e7f6990137ed00e213044fade1eb1cd088906dfc0c89cb",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "cn_trade_calendar_snapshots",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "trading_calendar"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dataset_id",
+            "position": 1,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "version",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "manifest_hash",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "coverage_start",
+            "position": 4,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "coverage_end",
+            "position": 5,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "quality_status",
+            "position": 6,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "storage_mode",
+            "position": 7,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "manifest_json",
+            "position": 8,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "manifest_path",
+            "position": 9,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "published_at",
+            "position": 10,
+            "type": "DateTime64(3)"
+          }
+        ],
+        "ddl": "CREATE TABLE default.dataset_manifest_versions(`dataset_id` LowCardinality(String),`version` String,`manifest_hash` String,`coverage_start` Date,`coverage_end` Date,`quality_status` LowCardinality(String),`storage_mode` LowCardinality(String),`manifest_json` String,`manifest_path` String,`published_at` DateTime64(3)) ENGINE = ReplacingMergeTree(published_at) ORDER BY(dataset_id,version) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:f23b8951b4f3ff67a8da06f5a33acaebd41a42bf0e45dab1057c7d64a02ad8da",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "dataset_manifest_versions",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "dataset_control"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amplitude",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pct_change",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 12,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.etf_daily(`code` String,`date` Date,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64 CODEC(Delta(8),ZSTD(1)),`amount` Float64 CODEC(ZSTD(1)),`amplitude` Float64,`pct_change` Float64,`turnover` Float64,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) ORDER BY(code,date) TTL date + toIntervalYear(10) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:afe6d5a34ebc3dd4df0332d3dc8e474689cfee39fb3f586699ea063f107ef27b",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "etf_daily",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_hfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount FROM default.etf_daily AS s FINAL ASOF INNER JOIN default.etf_fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:cd8e22e67f7677d06187d814327f224cce64fbc539c1103e32be8a97d21089e7",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_qfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount FROM default.etf_daily AS s FINAL ASOF INNER JOIN default.etf_fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:f9d35b035280dc6d3c7dd7cdce9eb6ca2141712ddde2e43474948b823e87e0f2",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amplitude",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pct_change",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_daily_v(`code` String,`date` Date,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`amplitude` Float64,`pct_change` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(amplitude,_version) AS amplitude,argMax(pct_change,_version) AS pct_change FROM default.etf_daily GROUP BY code,date",
+        "ddlHash": "sha256:4b8b8c1c2d50e5b7bc83cd154e8b4d1e0da1e73649acbfd8636f00b02e5b6120",
+        "engine": "View",
+        "limitations": [],
+        "name": "etf_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 5,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.etf_fq_factor(`code` String,`date` Date,`qfq` Float64,`hfq` Float64,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) ORDER BY(code,date) TTL date + toIntervalYear(10) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:237d547979125c983948e446162f4a2204846c460a1c1ccf40fd88b1beeb57ed",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "etf_fq_factor",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 3,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "price",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "total_mv",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "float_mv",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "data_date",
+            "position": 8,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "now()",
+            "defaultKind": "DEFAULT",
+            "name": "update_time",
+            "position": 9,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 10,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.etf_info(`code` String,`name` String,`market` LowCardinality(String),`price` Float64,`amount` Float64,`total_mv` Float64,`float_mv` Float64,`data_date` Date,`update_time` DateTime DEFAULT now(),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) ORDER BY code SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:a0d4afeb02bf37ff876d18f22ebdde80dc1cbf51699c5b38d6526467d4a26729",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "etf_info",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "price",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "total_mv",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "float_mv",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "data_date",
+            "position": 8,
+            "type": "Date"
+          }
+        ],
+        "ddl": "CREATE VIEW default.etf_info_v(`code` String,`name` String,`market` String,`price` Float64,`amount` Float64,`total_mv` Float64,`float_mv` Float64,`data_date` Date) AS SELECT code,argMax(name,_version) AS name,toString(argMax(market,_version)) AS market,argMax(price,_version) AS price,argMax(amount,_version) AS amount,argMax(total_mv,_version) AS total_mv,argMax(float_mv,_version) AS float_mv,argMax(data_date,_version) AS data_date FROM default.etf_info GROUP BY code",
+        "ddlHash": "sha256:b425bc0d1de840e523fdfe0a7f5c5dd43aa41d3d0761c2eebd1daaa75bef68b1",
+        "engine": "View",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "etf_info_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 5,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.fq_factor(`code` String,`date` DateTime,`qfq` Float64,`hfq` Float64,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY code PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(50) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:1d38d3354b881f253efd61b4066ba08910f2cd9a733c564d91669fbba6644d38",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "fq_factor",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 4,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.fq_factor_v(`code` String,`date` DateTime,`qfq` Float64,`hfq` Float64) AS SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.fq_factor GROUP BY code,date",
+        "ddlHash": "sha256:8bb7d5025f24c889b093ae33feb4e0bd20b22fe49902070c16bdc28acf659873",
+        "engine": "View",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "fq_factor_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 3,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 8,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 9,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.index_daily(`code` String,`name` String,`date` DateTime,`open` Float64 CODEC(Delta(8),ZSTD(1)),`close` Float64 CODEC(Delta(8),ZSTD(1)),`high` Float64 CODEC(Delta(8),ZSTD(1)),`low` Float64 CODEC(Delta(8),ZSTD(1)),`volume` Int64 CODEC(Delta(8),ZSTD(1)),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:afe7f6a9c10b42cf2c18f9db4eed35b85daaa7b8dc5a3cf8825de2f5a4f0f53d",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "index_daily",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 9,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_04af8e6077021bfebfbd_stock_daily_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date",
+        "ddlHash": "sha256:4f5ee0f74007b90a8b12a7fb696a1a0e4abcd2366200524c7f3ec1f3f6aff27c",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_04af8e6077021bfebfbd_stock_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_072e81fa82f88564d76a_stock_daily_qfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount,s.turnover FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.fq_factor WHERE _version <= 1793298137368000139 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:833833a1bd783048d0c7876e2a4d8527861aa017b7116384347d45645369fc67",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_072e81fa82f88564d76a_stock_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 9,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_119c381b5b1fb2d0ede7_stock_daily_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date",
+        "ddlHash": "sha256:209d184412dc006d0d8d41c67c86d612c2992134dee19bb0cb13fda126b9c67d",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_119c381b5b1fb2d0ede7_stock_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_3251ca039c79c4d0da05_etf_daily_hfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.etf_fq_factor WHERE _version <= 1793281604902003427 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:e2dde38b3dd9f52e9cd0d46b7fe51606d09f7da404a0c9ca6e0bb792c527a0ea",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_3251ca039c79c4d0da05_etf_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_3ce90c1ea53ccebe18aa_stock_daily_qfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount,s.turnover FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.fq_factor WHERE _version <= 1793298137368000139 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:dde2bc1e603edc2eb832d24962210b9c26fd8734ec866c7ff1acf2a47de04142",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_3ce90c1ea53ccebe18aa_stock_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amplitude",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pct_change",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_51901a3b1499fafb73a8_etf_daily_v(`code` String,`date` Date,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`amplitude` Float64,`pct_change` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(amplitude,_version) AS amplitude,argMax(pct_change,_version) AS pct_change FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date",
+        "ddlHash": "sha256:f5bf623344be0922120909fb2c38a91dd7220245e4f936bc2c6d68d06800c4ed",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_51901a3b1499fafb73a8_etf_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "IndustryCode",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "indexClose",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pctChange",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnoverRate",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgPrice",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amountRatio",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "floatMv",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgFloatMv",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividendYield",
+            "position": 13,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_583f2c646d04de9a6cd3_sw_index_v(`IndustryCode` String,`date` DateTime,`indexClose` Float64,`volume` Float64,`pctChange` Float64,`turnoverRate` Float64,`pe` Float64,`pb` Float64,`avgPrice` Float64,`amountRatio` Float64,`floatMv` Float64,`avgFloatMv` Float64,`dividendYield` Float64) AS SELECT IndustryCode,date,argMax(indexClose,_version) AS indexClose,argMax(volume,_version) AS volume,argMax(pctChange,_version) AS pctChange,argMax(turnoverRate,_version) AS turnoverRate,argMax(pe,_version) AS pe,argMax(pb,_version) AS pb,argMax(avgPrice,_version) AS avgPrice,argMax(amountRatio,_version) AS amountRatio,argMax(floatMv,_version) AS floatMv,argMax(avgFloatMv,_version) AS avgFloatMv,argMax(dividendYield,_version) AS dividendYield FROM default.sw_index WHERE _version <= 1793282232592000000 GROUP BY IndustryCode,date",
+        "ddlHash": "sha256:46b8d5c67e3471653280f387724651f2f3d7b395156dfac217730e25f14496b9",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_583f2c646d04de9a6cd3_sw_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_5b9e5399e773a9fda049_etf_daily_qfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.etf_fq_factor WHERE _version <= 1793281604902003427 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:435f95bcef300929d65a9ce1db20e9623c7c972d3c3ede8f2c2368ba6827b761",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_5b9e5399e773a9fda049_etf_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amplitude",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pct_change",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_6c4c225fb14910981b58_etf_daily_v(`code` String,`date` Date,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`amplitude` Float64,`pct_change` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(amplitude,_version) AS amplitude,argMax(pct_change,_version) AS pct_change FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date",
+        "ddlHash": "sha256:2bab09c7f063469527f12c3cd658951280464cdaa0c673e8bebcb4a55790dcff",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_6c4c225fb14910981b58_etf_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_7557e29c43890adfd60a_etf_daily_hfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.etf_fq_factor WHERE _version <= 1793281604902003427 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:20ff0c5e93ae6178b40d78dd8816db5879934f78b81165bfe3ae676aab23e9c0",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_7557e29c43890adfd60a_etf_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 3,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 8,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 9,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_c4b127164b23faa5c414_index_daily(`code` String,`name` String,`date` DateTime,`open` Float64,`high` Float64,`low` Float64,`close` Float64,`volume` Int64,`amount` Float64) AS SELECT code,name,date,argMax(open,_version) AS open,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(close,_version) AS close,argMax(volume,_version) AS volume,toFloat64(0) AS amount FROM default.index_daily WHERE _version <= 1793274165223000007 GROUP BY code,name,date",
+        "ddlHash": "sha256:20d50a60d94a951e3bf242ec836a2a27d832026c147697446618d15325fea868",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_c4b127164b23faa5c414_index_daily",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "parent_industry",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "component_count",
+            "position": 4,
+            "type": "Int32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_pe",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "ttm_pe",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb_ratio",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_dividend_yield",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "timestamp",
+            "position": 9,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_cc2b316e6e17bf3879b2_sw_industry_data_v(`industry_code` String,`industry_name` String,`parent_industry` String,`component_count` Int32,`static_pe` Float64,`ttm_pe` Float64,`pb_ratio` Float64,`static_dividend_yield` Float64,`timestamp` DateTime) AS SELECT industry_code,argMax(industry_name,_version) AS industry_name,argMax(parent_industry,_version) AS parent_industry,argMax(component_count,_version) AS component_count,argMax(static_pe,_version) AS static_pe,argMax(ttm_pe,_version) AS ttm_pe,argMax(pb_ratio,_version) AS pb_ratio,argMax(static_dividend_yield,_version) AS static_dividend_yield,argMax(timestamp,_version) AS timestamp FROM default.sw_industry_data WHERE _version <= 1793111778490000334 GROUP BY industry_code",
+        "ddlHash": "sha256:f33892de8cee9038edadca835a492b49880a116d40a9021f0d707e204be9daed",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_cc2b316e6e17bf3879b2_sw_industry_data_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_db415f6c6016f35496cc_etf_daily_qfq_v(`code` String,`date` Date,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount FROM default.etf_daily WHERE _version <= 1793280402911391427 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.etf_fq_factor WHERE _version <= 1793281604902003427 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:5b8c643d3466df01ba68ac00c057f77394bc228ffa926b6157a252f8c32c3929",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_db415f6c6016f35496cc_etf_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_db550aa496f2b69e8d2e_stock_daily_hfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount,s.turnover FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.fq_factor WHERE _version <= 1793298137368000139 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:fc98955ced3898850a268b2b9f56edbc707115313a4e92e3aaae09a42cbc967a",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_db550aa496f2b69e8d2e_stock_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_f14d9caf8bf07b0e4ca7_stock_daily_hfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(s.close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount,s.turnover FROM(SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily WHERE _version <= 1793294332316006468 GROUP BY code,date) AS s ASOF INNER JOIN(SELECT code,date,argMax(qfq,_version) AS qfq,argMax(hfq,_version) AS hfq FROM default.fq_factor WHERE _version <= 1793298137368000139 GROUP BY code,date) AS f ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:f67ed4d43dcd9756721105cf3eaa3862541c594857c3587800bb5d4ebd9bbaff",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_f14d9caf8bf07b0e4ca7_stock_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "stock_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "update_time",
+            "position": 7,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_f7c3b745470c908e9b76_sw_industry_stocks_v(`code` String,`market` String,`stock_name` String,`sw_first_level` String,`sw_second_level` String,`sw_third_level` String,`update_time` DateTime) AS SELECT code,toString(argMax(market,_version)) AS market,argMax(stock_name,_version) AS stock_name,toString(argMax(sw_first_level,_version)) AS sw_first_level,toString(argMax(sw_second_level,_version)) AS sw_second_level,toString(argMax(sw_third_level,_version)) AS sw_third_level,max(update_time) AS update_time FROM default.sw_industry_stocks WHERE _version <= 1793133056169004717 GROUP BY code",
+        "ddlHash": "sha256:bef66288531601cd0ad3b880dc2bce709b03dcd59854f843912ce8883914ce01",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_f7c3b745470c908e9b76_sw_industry_stocks_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_code",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_name",
+            "position": 4,
+            "type": "String"
+          }
+        ],
+        "ddl": "CREATE VIEW default.qv_f99a7bf13eddfac7b11d_stock_index_v(`code` String,`name` String,`index_code` String,`index_name` String) AS SELECT code,argMax(name,_version) AS name,index_code,argMax(index_name,_version) AS index_name FROM default.stock_index WHERE _version <= 1792463774969172575 GROUP BY code,index_code",
+        "ddlHash": "sha256:6e6c3698d5fe625eaae02fd00d3d6af594f7afcfeea490337068e2d1ccabf73b",
+        "engine": "View",
+        "limitations": [
+          "尚未声明字段级时点语义"
+        ],
+        "name": "qv_f99a7bf13eddfac7b11d_stock_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "unclassified"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 10,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_daily(`code` String,`date` DateTime,`open` Float64 CODEC(Delta(8),ZSTD(1)),`close` Float64 CODEC(Delta(8),ZSTD(1)),`high` Float64 CODEC(Delta(8),ZSTD(1)),`low` Float64 CODEC(Delta(8),ZSTD(1)),`volume` Int64 CODEC(Delta(8),ZSTD(1)),`amount` Float64 CODEC(ZSTD(1)),`turnover` Float64 CODEC(ZSTD(1)),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:02dad103546099efee6f069d2d2e44b2264c7d52828ec1c67eb27b5c79999f04",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "stock_daily",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_daily_hfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`hfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open * f.hfq AS open,s.close * f.hfq AS close,f.hfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high * f.hfq AS high,s.low * f.hfq AS low,s.volume,s.amount,s.turnover FROM default.stock_daily AS s FINAL ASOF INNER JOIN default.fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:a80e94308ac2f2a72d34d35cb65896221e0f63f3b5e9c5bb41ceaffe43e90083",
+        "engine": "View",
+        "limitations": [],
+        "name": "stock_daily_hfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "qfq",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close_lag1",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 9,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 11,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_daily_qfq_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`qfq` Float64,`close_lag1` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT s.code,s.date,s.open / f.qfq AS open,s.close / f.qfq AS close,f.qfq,lagInFrame(close,1) OVER(PARTITION BY s.code ORDER BY s.date ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS close_lag1,s.high / f.qfq AS high,s.low / f.qfq AS low,s.volume,s.amount,s.turnover FROM default.stock_daily AS s FINAL ASOF INNER JOIN default.fq_factor AS f FINAL ON(s.code = f.code) AND(s.date >= f.date)",
+        "ddlHash": "sha256:d646ff35016f07bb89faa136e9458d8a72793709e97a1614b655404911d568f1",
+        "engine": "View",
+        "limitations": [],
+        "name": "stock_daily_qfq_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 7,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amount",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnover",
+            "position": 9,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_daily_v(`code` String,`date` DateTime,`open` Float64,`close` Float64,`high` Float64,`low` Float64,`volume` Int64,`amount` Float64,`turnover` Float64) AS SELECT code,date,argMax(open,_version) AS open,argMax(close,_version) AS close,argMax(high,_version) AS high,argMax(low,_version) AS low,argMax(volume,_version) AS volume,argMax(amount,_version) AS amount,argMax(turnover,_version) AS turnover FROM default.stock_daily GROUP BY code,date",
+        "ddlHash": "sha256:ed27b3d35c5eed1710f457ea642a58042186674501877d450c5d4bc22970d74f",
+        "engine": "View",
+        "limitations": [],
+        "name": "stock_daily_v",
+        "objectType": "view",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 7,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "hfq",
+            "position": 8,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 9,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe_ttm",
+            "position": 10,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 11,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividend_yield",
+            "position": 12,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market_cap",
+            "position": 13,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPAS",
+            "position": 14,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TOR",
+            "position": 15,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_OC",
+            "position": 16,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NP",
+            "position": 17,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NRNP",
+            "position": 18,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TSE_NA",
+            "position": 19,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GW",
+            "position": 20,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NOCF",
+            "position": 21,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_BEPS",
+            "position": 22,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NAPS",
+            "position": 23,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_CFPS",
+            "position": 24,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROE",
+            "position": 25,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROA",
+            "position": 26,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GM",
+            "position": 27,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPM",
+            "position": 28,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_PER",
+            "position": 29,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ALR",
+            "position": 30,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_BEPS",
+            "position": 31,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS",
+            "position": 32,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS_LSC",
+            "position": 33,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DNAPS_PSC",
+            "position": 34,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ANAPS_PSC",
+            "position": 35,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NAPS_LSC",
+            "position": 36,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_OCFPS",
+            "position": 37,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NCFPS",
+            "position": 38,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFFPS",
+            "position": 39,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFEPS",
+            "position": 40,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_UPPS",
+            "position": 41,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_CRPS",
+            "position": 42,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_SRPS",
+            "position": 43,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_REPS",
+            "position": 44,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ORPS",
+            "position": 45,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_TORPS",
+            "position": 46,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_EBITPS",
+            "position": 47,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROE",
+            "position": 48,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE",
+            "position": 49,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE",
+            "position": 50,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE_ENR",
+            "position": 51,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE_ENR",
+            "position": 52,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_EBITM",
+            "position": 53,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROA",
+            "position": 54,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROTC",
+            "position": 55,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROIC",
+            "position": 56,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROAAt_EI",
+            "position": 57,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_GM",
+            "position": 58,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_NPM",
+            "position": 59,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_CEPR",
+            "position": 60,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_OPM",
+            "position": 61,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA",
+            "position": 62,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA_IMI",
+            "position": 63,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NPAS",
+            "position": 64,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TOR",
+            "position": 65,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NP",
+            "position": 66,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NRNP",
+            "position": 67,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TORGR",
+            "position": 68,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_GRNPAPC",
+            "position": 69,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_SR",
+            "position": 70,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_TOR",
+            "position": 71,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CER",
+            "position": 72,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_PER",
+            "position": 73,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CSR",
+            "position": 74,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_NPAPC",
+            "position": 75,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_IT_TP",
+            "position": 76,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CR",
+            "position": 77,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_QR",
+            "position": 78,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CQR",
+            "position": 79,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_ALR",
+            "position": 80,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM",
+            "position": 81,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM_IMINA",
+            "position": 82,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_DER",
+            "position": 83,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CashR",
+            "position": 84,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ART",
+            "position": 85,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ARTD",
+            "position": 86,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_IT",
+            "position": 87,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ITD",
+            "position": 88,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TAT",
+            "position": 89,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TATD",
+            "position": 90,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CAT",
+            "position": 91,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CATD",
+            "position": 92,
+            "type": "Nullable(Float64)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_APT",
+            "position": 93,
+            "type": "Nullable(Float64)"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_data(`code` String,`market` String,`name` String,`sw_first_level` String,`sw_second_level` String,`sw_third_level` String,`close` Nullable(Float64),`hfq` Nullable(Float64),`pe` Nullable(Float64),`pe_ttm` Nullable(Float64),`pb` Nullable(Float64),`dividend_yield` Nullable(Float64),`market_cap` Nullable(Float64),`CM_NPAS` Nullable(Float64),`CM_TOR` Nullable(Float64),`CM_OC` Nullable(Float64),`CM_NP` Nullable(Float64),`CM_NRNP` Nullable(Float64),`CM_TSE_NA` Nullable(Float64),`CM_GW` Nullable(Float64),`CM_NOCF` Nullable(Float64),`CM_BEPS` Nullable(Float64),`CM_NAPS` Nullable(Float64),`CM_CFPS` Nullable(Float64),`CM_ROE` Nullable(Float64),`CM_ROA` Nullable(Float64),`CM_GM` Nullable(Float64),`CM_NPM` Nullable(Float64),`CM_PER` Nullable(Float64),`CM_ALR` Nullable(Float64),`PSI_BEPS` Nullable(Float64),`PSI_DEPS` Nullable(Float64),`PSI_DEPS_LSC` Nullable(Float64),`PSI_DNAPS_PSC` Nullable(Float64),`PSI_ANAPS_PSC` Nullable(Float64),`PSI_NAPS_LSC` Nullable(Float64),`PSI_OCFPS` Nullable(Float64),`PSI_NCFPS` Nullable(Float64),`PSI_FCFFPS` Nullable(Float64),`PSI_FCFEPS` Nullable(Float64),`PSI_UPPS` Nullable(Float64),`PSI_CRPS` Nullable(Float64),`PSI_SRPS` Nullable(Float64),`PSI_REPS` Nullable(Float64),`PSI_ORPS` Nullable(Float64),`PSI_TORPS` Nullable(Float64),`PSI_EBITPS` Nullable(Float64),`PCP_ROE` Nullable(Float64),`PCP_DROE` Nullable(Float64),`PCP_AROE` Nullable(Float64),`PCP_AROE_ENR` Nullable(Float64),`PCP_DROE_ENR` Nullable(Float64),`PCP_EBITM` Nullable(Float64),`PCP_ROA` Nullable(Float64),`PCP_ROTC` Nullable(Float64),`PCP_ROIC` Nullable(Float64),`PCP_AROAAt_EI` Nullable(Float64),`PCP_GM` Nullable(Float64),`PCP_NPM` Nullable(Float64),`PCP_CEPR` Nullable(Float64),`PCP_OPM` Nullable(Float64),`PCP_ANPMTA` Nullable(Float64),`PCP_ANPMTA_IMI` Nullable(Float64),`GCP_NPAS` Nullable(Float64),`GCP_TOR` Nullable(Float64),`GCP_NP` Nullable(Float64),`GCP_NRNP` Nullable(Float64),`GCP_TORGR` Nullable(Float64),`GCP_GRNPAPC` Nullable(Float64),`EQL_NOCF_SR` Nullable(Float64),`EQL_NOCF_TOR` Nullable(Float64),`EQL_CER` Nullable(Float64),`EQL_PER` Nullable(Float64),`EQL_CSR` Nullable(Float64),`EQL_NOCF_NPAPC` Nullable(Float64),`EQL_IT_TP` Nullable(Float64),`FR_CR` Nullable(Float64),`FR_QR` Nullable(Float64),`FR_CQR` Nullable(Float64),`FR_ALR` Nullable(Float64),`FR_EM` Nullable(Float64),`FR_EM_IMINA` Nullable(Float64),`FR_DER` Nullable(Float64),`FR_CashR` Nullable(Float64),`OCP_ART` Nullable(Float64),`OCP_ARTD` Nullable(Float64),`OCP_IT` Nullable(Float64),`OCP_ITD` Nullable(Float64),`OCP_TAT` Nullable(Float64),`OCP_TATD` Nullable(Float64),`OCP_CAT` Nullable(Float64),`OCP_CATD` Nullable(Float64),`OCP_APT` Nullable(Float64)) AS WITH latest_daily AS(SELECT code,argMax(close,tuple(date,_version)) AS latest_close FROM default.stock_daily GROUP BY code),latest_factor AS(SELECT code,argMax(hfq,tuple(date,_version)) AS hfq FROM default.fq_factor GROUP BY code),latest_industry AS(SELECT code,toString(argMax(market,_version)) AS market,argMax(stock_name,_version) AS stock_name,toString(argMax(sw_first_level,_version)) AS sw_first_level,toString(argMax(sw_second_level,_version)) AS sw_second_level,toString(argMax(sw_third_level,_version)) AS sw_third_level FROM default.sw_industry_stocks GROUP BY code),latest_fin AS(SELECT * EXCEPT date FROM(SELECT * FROM default.stock_fin ORDER BY code ASC,date DESC,_version DESC LIMIT 1 BY code)) SELECT industry.code AS code,industry.market AS market,industry.stock_name AS name,industry.sw_first_level AS sw_first_level,industry.sw_second_level AS sw_second_level,industry.sw_third_level AS sw_third_level,latest_daily.latest_close AS close,latest_factor.hfq AS hfq,if((latest_daily.latest_close > 0) AND(financial.annual_beps > 0),latest_daily.latest_close / financial.annual_beps,CAST(NULL,'Nullable(Float64)')) AS pe,if((latest_daily.latest_close > 0) AND(financial.ttm_beps > 0),latest_daily.latest_close / financial.ttm_beps,CAST(NULL,'Nullable(Float64)')) AS pe_ttm,if((latest_daily.latest_close > 0) AND(financial.book_value_per_share > 0),latest_daily.latest_close / financial.book_value_per_share,CAST(NULL,'Nullable(Float64)')) AS pb,CAST(NULL,'Nullable(Float64)') AS dividend_yield,if((latest_daily.latest_close > 0) AND(financial.total_equity > 0) AND(financial.book_value_per_share > 0),(latest_daily.latest_close * financial.total_equity) / financial.book_value_per_share,CAST(NULL,'Nullable(Float64)')) AS market_cap,latest_fin.* EXCEPT(code,_version) FROM latest_industry AS industry LEFT JOIN latest_daily ON industry.code = latest_daily.code LEFT JOIN latest_factor ON industry.code = latest_factor.code LEFT JOIN latest_fin ON industry.code = latest_fin.code LEFT JOIN(SELECT latest.code AS valuation_code,annual.annual_beps,if(toMonth(latest.date) = 12,latest.CM_BEPS,(latest.CM_BEPS + annual.annual_beps) - prior.CM_BEPS) AS ttm_beps,latest.CM_NAPS AS book_value_per_share,latest.CM_TSE_NA AS total_equity FROM(SELECT * FROM default.stock_fin ORDER BY code ASC,date DESC,_version DESC LIMIT 1 BY code) AS latest LEFT JOIN(SELECT code,CM_BEPS AS annual_beps FROM default.stock_fin WHERE toMonth(date) = 12 ORDER BY code ASC,date DESC,_version DESC LIMIT 1 BY code) AS annual ON latest.code = annual.code LEFT JOIN(SELECT code,date,CM_BEPS FROM default.stock_fin ORDER BY code ASC,date DESC,_version DESC LIMIT 1 BY code,date) AS prior ON(latest.code = prior.code) AND(prior.date = addYears(latest.date,-1))) AS financial ON industry.code = financial.valuation_code SETTINGS join_use_nulls = 1",
+        "ddlHash": "sha256:35cf7558709acc4c4c56e7fd92c0490e7340a17c3e445361fc8d1c7ffdc938a0",
+        "engine": "View",
+        "limitations": [
+          "价格、分类、估值和财务字段混合，时点语义未统一"
+        ],
+        "name": "stock_data",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "mixed_wide_table"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPAS",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TOR",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_OC",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NP",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NRNP",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TSE_NA",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GW",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NOCF",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_BEPS",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NAPS",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_CFPS",
+            "position": 13,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROE",
+            "position": 14,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROA",
+            "position": 15,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GM",
+            "position": 16,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPM",
+            "position": 17,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_PER",
+            "position": 18,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ALR",
+            "position": 19,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_BEPS",
+            "position": 20,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS",
+            "position": 21,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS_LSC",
+            "position": 22,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DNAPS_PSC",
+            "position": 23,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ANAPS_PSC",
+            "position": 24,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NAPS_LSC",
+            "position": 25,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_OCFPS",
+            "position": 26,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NCFPS",
+            "position": 27,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFFPS",
+            "position": 28,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFEPS",
+            "position": 29,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_UPPS",
+            "position": 30,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_CRPS",
+            "position": 31,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_SRPS",
+            "position": 32,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_REPS",
+            "position": 33,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ORPS",
+            "position": 34,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_TORPS",
+            "position": 35,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_EBITPS",
+            "position": 36,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROE",
+            "position": 37,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE",
+            "position": 38,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE",
+            "position": 39,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE_ENR",
+            "position": 40,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE_ENR",
+            "position": 41,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_EBITM",
+            "position": 42,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROA",
+            "position": 43,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROTC",
+            "position": 44,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROIC",
+            "position": 45,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROAAt_EI",
+            "position": 46,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_GM",
+            "position": 47,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_NPM",
+            "position": 48,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_CEPR",
+            "position": 49,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_OPM",
+            "position": 50,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA",
+            "position": 51,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA_IMI",
+            "position": 52,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NPAS",
+            "position": 53,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TOR",
+            "position": 54,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NP",
+            "position": 55,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NRNP",
+            "position": 56,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TORGR",
+            "position": 57,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_GRNPAPC",
+            "position": 58,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_SR",
+            "position": 59,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_TOR",
+            "position": 60,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CER",
+            "position": 61,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_PER",
+            "position": 62,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CSR",
+            "position": 63,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_NPAPC",
+            "position": 64,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_IT_TP",
+            "position": 65,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CR",
+            "position": 66,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_QR",
+            "position": 67,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CQR",
+            "position": 68,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_ALR",
+            "position": 69,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM",
+            "position": 70,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM_IMINA",
+            "position": 71,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_DER",
+            "position": 72,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CashR",
+            "position": 73,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ART",
+            "position": 74,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ARTD",
+            "position": 75,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_IT",
+            "position": 76,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ITD",
+            "position": 77,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TAT",
+            "position": 78,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TATD",
+            "position": 79,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CAT",
+            "position": 80,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CATD",
+            "position": 81,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_APT",
+            "position": 82,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 83,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_fin(`code` String,`date` Date,`CM_NPAS` Float64 CODEC(ZSTD(1)),`CM_TOR` Float64 CODEC(ZSTD(1)),`CM_OC` Float64 CODEC(ZSTD(1)),`CM_NP` Float64 CODEC(ZSTD(1)),`CM_NRNP` Float64 CODEC(ZSTD(1)),`CM_TSE_NA` Float64 CODEC(ZSTD(1)),`CM_GW` Float64 CODEC(ZSTD(1)),`CM_NOCF` Float64 CODEC(ZSTD(1)),`CM_BEPS` Float64 CODEC(ZSTD(1)),`CM_NAPS` Float64 CODEC(ZSTD(1)),`CM_CFPS` Float64 CODEC(ZSTD(1)),`CM_ROE` Float64 CODEC(ZSTD(1)),`CM_ROA` Float64 CODEC(ZSTD(1)),`CM_GM` Float64 CODEC(ZSTD(1)),`CM_NPM` Float64 CODEC(ZSTD(1)),`CM_PER` Float64 CODEC(ZSTD(1)),`CM_ALR` Float64 CODEC(ZSTD(1)),`PSI_BEPS` Float64 CODEC(ZSTD(1)),`PSI_DEPS` Float64 CODEC(ZSTD(1)),`PSI_DEPS_LSC` Float64 CODEC(ZSTD(1)),`PSI_DNAPS_PSC` Float64 CODEC(ZSTD(1)),`PSI_ANAPS_PSC` Float64 CODEC(ZSTD(1)),`PSI_NAPS_LSC` Float64 CODEC(ZSTD(1)),`PSI_OCFPS` Float64 CODEC(ZSTD(1)),`PSI_NCFPS` Float64 CODEC(ZSTD(1)),`PSI_FCFFPS` Float64 CODEC(ZSTD(1)),`PSI_FCFEPS` Float64 CODEC(ZSTD(1)),`PSI_UPPS` Float64 CODEC(ZSTD(1)),`PSI_CRPS` Float64 CODEC(ZSTD(1)),`PSI_SRPS` Float64 CODEC(ZSTD(1)),`PSI_REPS` Float64 CODEC(ZSTD(1)),`PSI_ORPS` Float64 CODEC(ZSTD(1)),`PSI_TORPS` Float64 CODEC(ZSTD(1)),`PSI_EBITPS` Float64 CODEC(ZSTD(1)),`PCP_ROE` Float64 CODEC(ZSTD(1)),`PCP_DROE` Float64 CODEC(ZSTD(1)),`PCP_AROE` Float64 CODEC(ZSTD(1)),`PCP_AROE_ENR` Float64 CODEC(ZSTD(1)),`PCP_DROE_ENR` Float64 CODEC(ZSTD(1)),`PCP_EBITM` Float64 CODEC(ZSTD(1)),`PCP_ROA` Float64 CODEC(ZSTD(1)),`PCP_ROTC` Float64 CODEC(ZSTD(1)),`PCP_ROIC` Float64 CODEC(ZSTD(1)),`PCP_AROAAt_EI` Float64 CODEC(ZSTD(1)),`PCP_GM` Float64 CODEC(ZSTD(1)),`PCP_NPM` Float64 CODEC(ZSTD(1)),`PCP_CEPR` Float64 CODEC(ZSTD(1)),`PCP_OPM` Float64 CODEC(ZSTD(1)),`PCP_ANPMTA` Float64 CODEC(ZSTD(1)),`PCP_ANPMTA_IMI` Float64 CODEC(ZSTD(1)),`GCP_NPAS` Float64 CODEC(ZSTD(1)),`GCP_TOR` Float64 CODEC(ZSTD(1)),`GCP_NP` Float64 CODEC(ZSTD(1)),`GCP_NRNP` Float64 CODEC(ZSTD(1)),`GCP_TORGR` Float64 CODEC(ZSTD(1)),`GCP_GRNPAPC` Float64 CODEC(ZSTD(1)),`EQL_NOCF_SR` Float64 CODEC(ZSTD(1)),`EQL_NOCF_TOR` Float64 CODEC(ZSTD(1)),`EQL_CER` Float64 CODEC(ZSTD(1)),`EQL_PER` Float64 CODEC(ZSTD(1)),`EQL_CSR` Float64 CODEC(ZSTD(1)),`EQL_NOCF_NPAPC` Float64 CODEC(ZSTD(1)),`EQL_IT_TP` Float64 CODEC(ZSTD(1)),`FR_CR` Float64 CODEC(ZSTD(1)),`FR_QR` Float64 CODEC(ZSTD(1)),`FR_CQR` Float64 CODEC(ZSTD(1)),`FR_ALR` Float64 CODEC(ZSTD(1)),`FR_EM` Float64 CODEC(ZSTD(1)),`FR_EM_IMINA` Float64 CODEC(ZSTD(1)),`FR_DER` Float64 CODEC(ZSTD(1)),`FR_CashR` Float64 CODEC(ZSTD(1)),`OCP_ART` Float64 CODEC(ZSTD(1)),`OCP_ARTD` Float64 CODEC(ZSTD(1)),`OCP_IT` Float64 CODEC(ZSTD(1)),`OCP_ITD` Float64 CODEC(ZSTD(1)),`OCP_TAT` Float64 CODEC(ZSTD(1)),`OCP_TATD` Float64 CODEC(ZSTD(1)),`OCP_CAT` Float64 CODEC(ZSTD(1)),`OCP_CATD` Float64 CODEC(ZSTD(1)),`OCP_APT` Float64 CODEC(ZSTD(1)),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:daa040a3f370a7c873e7301c15b089bbbef06a82bd850f38d17d753a83b73772",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "缺少公告日或可见时间，不能直接用于时点安全的财务因子"
+        ],
+        "name": "stock_fin",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "financial"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_code",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_name",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 5,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_index(`code` String,`name` String,`index_code` String,`index_name` String,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY index_name PRIMARY KEY(code,index_code) ORDER BY(code,index_code) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:e6d926050402cb2a42ff989c4f7c49ba2cbaafb8180f3c21c18977e1a77fca45",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_index",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_code",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_name",
+            "position": 4,
+            "type": "String"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_index_v(`code` String,`name` String,`index_code` String,`index_name` String) AS SELECT code,argMax(name,_version) AS name,index_code,argMax(index_name,_version) AS index_name FROM default.stock_index GROUP BY code,index_code",
+        "ddlHash": "sha256:8fc0cb954c39021a8ea10fa45de7ab5b45c079bf83b4ab304aa6d9b8e11ef782",
+        "engine": "View",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "company_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "listing_date",
+            "position": 5,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64())",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 6,
+            "type": "UInt64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "now()",
+            "defaultKind": "DEFAULT",
+            "name": "_updated",
+            "position": 7,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_info(`code` String,`name` String,`company_name` String,`market` String,`listing_date` Date,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()),`_updated` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(_version) PARTITION BY substring(market,1,2) PRIMARY KEY(code,market) ORDER BY(code,market) TTL _updated + toIntervalMonth(36) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:46c2d7d8ceb13cc2e04915da5c26eeaf67b8fb51997f02bc2686065e5b5aa79d",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_info",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "company_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "listing_date",
+            "position": 5,
+            "type": "Date"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_info_v(`code` String,`name` String,`company_name` String,`market` String,`listing_date` Date) AS SELECT code,market,argMax(name,_version) AS name,argMax(company_name,_version) AS company_name,argMax(listing_date,_version) AS listing_date FROM default.stock_info GROUP BY code,market",
+        "ddlHash": "sha256:a0f55a1690f27ecc4adcaaa0b52cc46f0b071c22f1089380300dc224cd546062",
+        "engine": "View",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_info_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "IndustryCode",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "indexClose",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pctChange",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnoverRate",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgPrice",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amountRatio",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "floatMv",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgFloatMv",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividendYield",
+            "position": 13,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64())",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 14,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_index(`IndustryCode` String,`date` DateTime,`indexClose` Float64,`volume` Float64,`pctChange` Float64,`turnoverRate` Float64,`pe` Float64,`pb` Float64,`avgPrice` Float64,`amountRatio` Float64,`floatMv` Float64,`avgFloatMv` Float64,`dividendYield` Float64,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64())) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(IndustryCode,date) ORDER BY(IndustryCode,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:4ecd04adca0886662544758ddc7bd3c20e02b2053f0330bc65a0901f1a3e5f37",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_index",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "IndustryCode",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "indexClose",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pctChange",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnoverRate",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgPrice",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amountRatio",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "floatMv",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgFloatMv",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividendYield",
+            "position": 13,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_index_v(`IndustryCode` String,`date` DateTime,`indexClose` Float64,`volume` Float64,`pctChange` Float64,`turnoverRate` Float64,`pe` Float64,`pb` Float64,`avgPrice` Float64,`amountRatio` Float64,`floatMv` Float64,`avgFloatMv` Float64,`dividendYield` Float64) AS SELECT IndustryCode,date,argMax(indexClose,_version) AS indexClose,argMax(volume,_version) AS volume,argMax(pctChange,_version) AS pctChange,argMax(turnoverRate,_version) AS turnoverRate,argMax(pe,_version) AS pe,argMax(pb,_version) AS pb,argMax(avgPrice,_version) AS avgPrice,argMax(amountRatio,_version) AS amountRatio,argMax(floatMv,_version) AS floatMv,argMax(avgFloatMv,_version) AS avgFloatMv,argMax(dividendYield,_version) AS dividendYield FROM default.sw_index GROUP BY IndustryCode,date",
+        "ddlHash": "sha256:189de5aaa66a88b1b262c0244c5290a014b45f40b223ddcf70837f97440a8480",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "parent_industry",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "component_count",
+            "position": 4,
+            "type": "Int32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_pe",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "ttm_pe",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb_ratio",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_dividend_yield",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "timestamp",
+            "position": 9,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 10,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_industry_data(`industry_code` String,`industry_name` String,`parent_industry` String,`component_count` Int32,`static_pe` Float64,`ttm_pe` Float64,`pb_ratio` Float64,`static_dividend_yield` Float64,`timestamp` DateTime,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY(industry_code,timestamp) TTL timestamp + toIntervalYear(10) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:06dc0d3189306079e6cdbf4807e4170b618e2419b6421c6ccb51ffefb6dbc5d3",
+        "engine": "MergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_data",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "parent_industry",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "component_count",
+            "position": 4,
+            "type": "Int32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_pe",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "ttm_pe",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb_ratio",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_dividend_yield",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "timestamp",
+            "position": 9,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_industry_data_v(`industry_code` String,`industry_name` String,`parent_industry` String,`component_count` Int32,`static_pe` Float64,`ttm_pe` Float64,`pb_ratio` Float64,`static_dividend_yield` Float64,`timestamp` DateTime) AS SELECT industry_code,argMax(industry_name,_version) AS industry_name,argMax(parent_industry,_version) AS parent_industry,argMax(component_count,_version) AS component_count,argMax(static_pe,_version) AS static_pe,argMax(ttm_pe,_version) AS ttm_pe,argMax(pb_ratio,_version) AS pb_ratio,argMax(static_dividend_yield,_version) AS static_dividend_yield,argMax(timestamp,_version) AS timestamp FROM default.sw_industry_data GROUP BY industry_code",
+        "ddlHash": "sha256:f7b46ba97dc007cf71adadc7002a285da6f2579af02f13fa42645a75573d39b6",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_data_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "stock_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "now()",
+            "defaultKind": "DEFAULT",
+            "name": "update_time",
+            "position": 7,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 8,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_industry_stocks(`code` String,`market` LowCardinality(String),`stock_name` String,`sw_first_level` LowCardinality(String),`sw_second_level` LowCardinality(String),`sw_third_level` LowCardinality(String),`update_time` DateTime DEFAULT now(),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) ORDER BY code SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:1a151d8c10fa960bd11cc03267c35e815d386903a3d8e35cbb9585ef96d0844c",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_stocks",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "stock_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "update_time",
+            "position": 7,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_industry_stocks_v(`code` String,`market` String,`stock_name` String,`sw_first_level` String,`sw_second_level` String,`sw_third_level` String,`update_time` DateTime) AS SELECT code,toString(argMax(market,_version)) AS market,argMax(stock_name,_version) AS stock_name,toString(argMax(sw_first_level,_version)) AS sw_first_level,toString(argMax(sw_second_level,_version)) AS sw_second_level,toString(argMax(sw_third_level,_version)) AS sw_third_level,max(update_time) AS update_time FROM default.sw_industry_stocks GROUP BY code",
+        "ddlHash": "sha256:dfdecb3e9bb5e931bf470c0529d7c66aa0f438a778e67d0c0c11b26c4c5b4084",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_stocks_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      }
+    ]
+  },
+  "timeZone": "Asia/Shanghai"
+}

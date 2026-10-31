@@ -24,6 +24,7 @@ from stocks.dataset_publish import (
     read_published_manifest,
 )
 from stocks.dataset_quality import PASSED, QualityReport
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 
 TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
 START, END = date(2024, 1, 1), date(2024, 12, 31)
@@ -59,24 +60,18 @@ class FakeConn:
 
 
 def make_manifest(dataset_id="cn-stock-daily", version="2026-08-11"):
-    class Conn:
-        def execute(self, sql, *a, **k):
-            table = (sql.split("FROM")[-1].strip() if "FROM" in sql
-                     else sql.split()[-1]).split(".")[-1]
-            if sql.startswith("SELECT count()"):
-                return [(100,)]
-            if sql.startswith("SELECT min(date)"):
-                return [(START, END)]
-            if sql.startswith("DESCRIBE"):
-                return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
-            if sql.startswith("SHOW CREATE"):
-                return [(f"CREATE TABLE {table}(a Int)",)]
-            raise RuntimeError(sql)
-
-    report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
-                           date_ranges={})
+    report = QualityReport(
+        status=PASSED,
+        issues=[],
+        row_counts={
+            "stock_daily": 100,
+            "stock_daily_qfq_v": 100,
+            "stock_daily_hfq_v": 100,
+        },
+        date_ranges={},
+    )
     return build_manifest(
-        Conn(),
+        ManifestFixtureConn(),
         DatasetSpec(dataset_id=dataset_id, release_version=version, tables=TABLES,
                     coverage_start=START, coverage_end=END),
         quality_report=report, generated_at=FIXED_TIME,

@@ -112,13 +112,18 @@ class DatasetVersionDetailView(APIView):
 class DatasetRegistrationView(APIView):
     """查看提交给 Helix 登记所需的请求体。
 
-    可用 ``?adjustment_mode=`` 指定复权方式（默认 none），因为 Helix 的登记
-    记录按复权方式分条。
+    可用 ``?adjustment_mode=`` 指定复权方式；不传时沿用生成器的默认推导
+    （可执行日线优先 hfq，目录型数据集使用 none），因为 Helix 的登记记录按
+    复权方式分条。
     """
 
     def get(self, request, dataset_id, version):
-        adjustment_mode = (request.query_params.get("adjustment_mode") or "none").strip()
-        if adjustment_mode not in ADJUSTMENT_MODES:
+        adjustment_mode = request.query_params.get("adjustment_mode")
+        if adjustment_mode is not None:
+            adjustment_mode = adjustment_mode.strip()
+            if not adjustment_mode:
+                adjustment_mode = None
+        if adjustment_mode is not None and adjustment_mode not in ADJUSTMENT_MODES:
             return Response(
                 {"success": False,
                  "message": f"adjustment_mode 必须是 {ADJUSTMENT_MODES} 之一"},

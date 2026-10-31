@@ -6,12 +6,15 @@
 """
 
 import csv
+import json
 import os
 import shutil
 import tempfile
 
 from django.test import SimpleTestCase
+from rest_framework.test import APIRequestFactory
 
+from views import restore_backup
 from views.restore_rows import (
     _get_restore_schema,
     _get_restore_columns,
@@ -88,6 +91,20 @@ class StockFileFilterTests(SimpleTestCase):
                 self.assertTrue(_should_include_restore_csv("600000.csv", table))
                 self.assertFalse(_should_include_restore_csv("junk.csv", table))
 
+    def test_stock_tables_reject_bonds_b_shares_and_indices(self):
+        for table in ("stock_daily", "stock_daily_all", "fq_factor", "stock_fin"):
+            for code in ("110075", "113001", "019018", "900901", "200002", "801010"):
+                with self.subTest(table=table, code=code):
+                    self.assertFalse(
+                        _should_include_restore_csv(f"{code}.csv", table)
+                    )
+
+    def test_non_stock_tables_do_not_apply_a_share_filter(self):
+        self.assertTrue(_should_include_restore_csv("510300.csv", "etf_daily"))
+        self.assertTrue(_should_include_restore_csv("510300.csv", "etf_fq_factor"))
+        self.assertTrue(_should_include_restore_csv("000300.csv", "index_daily"))
+        self.assertTrue(_should_include_restore_csv("801010.SI.csv", "sw_index"))
+
     def test_sw_index_per_index_files_accepted(self):
         # 申万按指数落盘：<6位代码>.csv
         for name in ("801010.csv", "850111.csv", "801811.csv"):
@@ -101,6 +118,29 @@ class StockFileFilterTests(SimpleTestCase):
 
     def test_unknown_table_rejects_everything(self):
         self.assertFalse(_should_include_restore_csv("600000.csv", "no_such_table"))
+
+
+class RestoreSingleStockCodeBoundaryTests(SimpleTestCase):
+    def _post(self, code, table_name):
+        request = APIRequestFactory().post(
+            "/api/restore/process/",
+            {"code": code, "path": "data/daily", "table_name": table_name},
+            format="json",
+        )
+        return restore_backup.RestoreStockData().post(request)
+
+    def test_stock_tables_reject_non_a_share_before_reading_csv(self):
+        for table in ("stock_daily", "stock_daily_all", "fq_factor", "stock_fin"):
+            with self.subTest(table=table):
+                response = self._post("110075", table)
+                self.assertEqual(response.status_code, 400)
+                payload = json.loads(response.content)
+                self.assertIn("非 A 股代码", payload["message"])
+
+    def test_etf_code_is_not_subject_to_stock_filter(self):
+        response = self._post("510300", "etf_daily")
+        # 代码边界校验已放行；当前路径下没有该文件，因此停在 404。
+        self.assertEqual(response.status_code, 404)
 
 
 class DailyRowTests(SimpleTestCase):

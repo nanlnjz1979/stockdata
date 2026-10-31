@@ -1,0 +1,26 @@
+{
+  "cn-etf-daily": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  },
+  "cn-index-daily": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  },
+  "cn-stock-daily": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  },
+  "cn-stock-dimensions": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  },
+  "cn-stock-financials": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  },
+  "cn-sw-industry": {
+    "reason": "未配置 HELIX_API_BASE_URL/HELIX_ADMIN_EMAIL/HELIX_ADMIN_PASSWORD，已保留本地发布",
+    "status": "blocked"
+  }
+}

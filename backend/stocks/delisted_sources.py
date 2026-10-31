@@ -26,6 +26,8 @@ from typing import Dict, Iterable, List, Optional
 
 import requests
 
+from stocks.security_codes import is_a_share_code
+
 logger = logging.getLogger(__name__)
 
 CNINFO_ANNOUNCEMENT_SEARCH = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
@@ -100,16 +102,8 @@ def _clean_name(value) -> str:
 
 
 def _is_a_share(code: str, market: str) -> bool:
-    if not CODE_RE.fullmatch(code or ""):
-        return False
-    if market == "sh":
-        return code.startswith("6")
-    if market == "sz":
-        return code.startswith(("0", "3"))
-    if market == "bj":
-        # 北交所股票在 2024 年从 83/87 切换到 920 开头，两段都要认。
-        return code.startswith(("4", "8", "92"))
-    return False
+    """兼容旧调用签名，统一复用共享 A 股代码边界。"""
+    return is_a_share_code(code, market)
 
 
 def _cninfo_org_id(code: str, session: Optional[requests.Session] = None) -> str:

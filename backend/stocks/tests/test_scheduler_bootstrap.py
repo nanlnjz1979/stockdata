@@ -13,7 +13,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 
 from stocks import scheduler_light
-from stocks.apps import _is_autoreload_parent
+from stocks.apps import _is_autoreload_parent, _is_service_process
 
 
 class AutoreloadParentDetectionTests(SimpleTestCase):
@@ -52,6 +52,38 @@ class AutoreloadParentDetectionTests(SimpleTestCase):
                 self.assertFalse(_is_autoreload_parent(argv, {}))
 
 
+class ServiceProcessDetectionTests(SimpleTestCase):
+    """装载恢复只能由实际承载后台线程的服务进程执行。"""
+
+    def test_runserver_child_and_noreload_are_service_processes(self):
+        self.assertTrue(
+            _is_service_process(
+                ["manage.py", "runserver", "127.0.0.1:8000", "--noreload"], {}
+            )
+        )
+        self.assertTrue(
+            _is_service_process(
+                ["manage.py", "runserver", "127.0.0.1:8000"],
+                {"RUN_MAIN": "true"},
+            )
+        )
+
+    def test_autoreload_parent_and_management_commands_are_not_services(self):
+        for argv in (
+            ["manage.py", "runserver"],
+            ["manage.py", "shell"],
+            ["manage.py", "migrate"],
+            ["manage.py", "test", "stocks.tests"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertFalse(_is_service_process(argv, {}))
+
+    def test_wsgi_server_is_a_service_process(self):
+        self.assertTrue(
+            _is_service_process(["gunicorn", "stockdata.wsgi:application"], {})
+        )
+
+
 class ReadyBootstrapTests(TestCase):
     """``ready()`` 在父进程里不该拉起调度线程。"""
 
@@ -82,6 +114,42 @@ class ReadyBootstrapTests(TestCase):
     def test_child_process_starts_scheduler(self):
         start_scheduler = self._run_ready(is_parent=False)
         start_scheduler.assert_called_once()
+
+    def _run_ready_recoveries(self, is_service_process):
+        from stocks import apps as apps_module
+
+        original = apps_module.StocksConfig._bootstrap_done
+        apps_module.StocksConfig._bootstrap_done = False
+        self.addCleanup(
+            setattr, apps_module.StocksConfig, "_bootstrap_done", original
+        )
+        with self.settings(DISABLE_SCHEDULER=False), mock.patch.object(
+            apps_module, "_is_autoreload_parent", return_value=False
+        ), mock.patch.object(
+            apps_module, "_is_service_process", return_value=is_service_process
+        ), mock.patch(
+            "views.data_archive_api.recover_archive_jobs", return_value={}
+        ) as recover_archive, mock.patch(
+            "views.restore_backup.recover_load_jobs", return_value={}
+        ) as recover_load, mock.patch(
+            "stocks.scheduler_light.start_scheduler", return_value=False
+        ), mock.patch(
+            "stocks.tasks.scheduler.register_schedules", return_value=0
+        ):
+            apps_module.StocksConfig("stocks", apps_module).ready()
+        return recover_archive, recover_load
+
+    def test_management_process_skips_process_local_job_recovery(self):
+        recover_archive, recover_load = self._run_ready_recoveries(False)
+
+        recover_archive.assert_not_called()
+        recover_load.assert_not_called()
+
+    def test_service_process_recovers_process_local_jobs(self):
+        recover_archive, recover_load = self._run_ready_recoveries(True)
+
+        recover_archive.assert_called_once_with()
+        recover_load.assert_called_once_with()
 
 
 class DiscardConnectionsTests(SimpleTestCase):

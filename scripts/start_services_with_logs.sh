@@ -37,6 +37,16 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# 依赖检查公共函数（离线优先，避免每次启动访问 PyPI 触发代理报警）
+source "$SCRIPT_DIR/deps_helper.sh"
+
+# 检查并安装依赖（离线优先；失败时明确报错而不是静默重试）
+ensure_dependencies() {
+    log_info "检查项目依赖..."
+    activate_venv
+    stockdata_ensure_dependencies "${1:-0}"
+}
+
 # 检查项目目录结构是否正确
 check_project_structure() {
     if [ ! -d "$BACKEND_DIR" ] || [ ! -d "$FRONTEND_DIR" ]; then
@@ -137,6 +147,8 @@ show_help() {
     echo "  stop_frontend    停止前端服务"
     echo "  stop_scheduler   停止定时任务调度器"
     echo ""
+    echo "注意: 依赖默认离线校验，齐全则不联网；STOCKDATA_SKIP_PIP=1 可完全跳过"
+    echo ""
     echo "示例:"
     echo "  $0 start                # 启动所有服务"
     echo "  $0 stop                 # 停止所有服务"
@@ -198,12 +210,9 @@ start_backend_service() {
     # 检查并清理端口
     check_port 8000 "后端服务"
     
-    # 启动虚拟环境并安装依赖（如果需要）
-    activate_venv
-    log_info "检查项目依赖..."
-    pip install --upgrade pip >/dev/null 2>&1
-    pip install -r "$BACKEND_DIR/requirements.txt" >/dev/null 2>&1
-    
+    # 启动虚拟环境并安装依赖（如果需要；离线优先，不联网重试）
+    ensure_dependencies || exit 1
+
     log_info "初始化数据库..."
     python "$BACKEND_DIR/manage.py" migrate >/dev/null 2>&1
     
@@ -260,12 +269,9 @@ main() {
             check_port 8000 "后端服务"
             check_port 5500 "前端服务"
             
-            # 启动虚拟环境并安装依赖（如果需要）
-            activate_venv
-            log_info "检查项目依赖..."
-            pip install --upgrade pip >/dev/null 2>&1
-            pip install -r "$BACKEND_DIR/requirements.txt" >/dev/null 2>&1
-            
+            # 启动虚拟环境并安装依赖（如果需要；离线优先，不联网重试）
+            ensure_dependencies || exit 1
+
             log_info "初始化数据库..."
             python "$BACKEND_DIR/manage.py" migrate >/dev/null 2>&1
             

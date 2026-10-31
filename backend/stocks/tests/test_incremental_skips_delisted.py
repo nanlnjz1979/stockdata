@@ -50,10 +50,11 @@ class IncrementalSkipsDelistedTests(TestCase):
     def _generate(self, last_dates):
         orm = QtasksOrm.get_instance()
         task = IncrementalUpdateTask(orm)
+        stocks = [{'code': code, 'listing_date': None} for code in last_dates]
         with patch("stocks.tasks.incremental_update.FileConfig.get", return_value="csv"), \
                 patch("stocks.tasks.incremental_update._get_all_stocks_last_date_cvs",
                       return_value=last_dates), \
-                patch("global_config.stock_info.StockInfo.get_all_stocks", return_value=[]), \
+                patch("global_config.stock_info.StockInfo.get_all_stocks", return_value=stocks), \
                 patch("stocks.tasks.incremental_update.latest_trading_day",
                       return_value=date(2026, 10, 20)), \
                 patch("stocks.tasks.incremental_update.is_all_holiday", return_value=False):

@@ -830,6 +830,10 @@ class EtfUpdateTask(BaseTask):
             return False
         if not rows:
             logger.info("[ETF] %s 没有新日线", code)
+            # 没有新数据 = 不会写 CSV，也就没有可装载的东西。给队列留个标记，
+            # 让它把任务记成「无数据」；否则这类任务会被算进「下载完成」，
+            # 数据集的「已入库」永远追不上，页面上就显示成「待入库」。
+            self.no_new_data = True
             return True
 
         try:

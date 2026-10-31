@@ -797,10 +797,9 @@
     });
   }
 
-  // 初始化各功能
+  // 旧的逐股格式标准化/异常检测逻辑保留用于兼容，但不再初始化。
+  // CSV 文件统一由下方服务端批量体检面板处理。
   initTabs();
-  initFormatStandardization();
-  initOutlierHandling();
   
   const statusTab = document.querySelector('.sidebar .tab[data-target="status"]');
   if (statusTab) statusTab.addEventListener('click', reload);
@@ -1153,7 +1152,7 @@
       const active = IntegrityScanUI.isActiveRun(snapshot);
       const preferred = active
         ? snapshot.run_id
-        : (runs[0]?.run_id || snapshot.run_id || null);
+        : (runs[0]?.run_id || snapshot?.run_id || null);
       if (preferred) {
         await selectRun(preferred);
       } else {
@@ -2988,6 +2987,7 @@
     const downloadCompleted = Number(summary.download_completed) || 0;
     const downloadFailed = Number(summary.download_failed) || 0;
     const csvProduced = Number(summary.csv_produced) || 0;
+    const noDataCount = Number(summary.no_data) || 0;
     const pendingLoadFiles = Number(summary.pending_load_files) || 0;
     const loadedRows = Number(summary.loaded_rows) || 0;
     const loadedCodes = Number(summary.loaded_codes) || 0;
@@ -3029,9 +3029,15 @@
       generated > 0 ? `${datasets.length} 个数据集有任务` : '今天暂无新任务',
       generated > 0 ? 'active' : '',
     );
+    // 「无数据」是抓取成功但本地已是最新的任务，没有 CSV 也不会有入库动作；
+    // 在副标题里点出来，避免用户对着「下载完成」和「已入库」的差额猜。
+    const downloadedNote = [
+      downloadFailed > 0 ? `${incrementalCount(downloadFailed)} 个失败` : '',
+      noDataCount > 0 ? `${incrementalCount(noDataCount)} 个无数据` : '',
+    ].filter(Boolean).join(' · ') || '按实际完成时间';
     setIncrementalMetric(
       'downloaded', downloadCompleted,
-      downloadFailed > 0 ? `${incrementalCount(downloadFailed)} 个失败` : '按实际完成时间',
+      downloadedNote,
       downloadFailed > 0 ? 'danger' : (downloadCompleted > 0 ? 'success' : ''),
     );
     setIncrementalMetric(

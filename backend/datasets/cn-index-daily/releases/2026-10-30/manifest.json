@@ -1,0 +1,244 @@
+{
+  "adjustmentModes": [],
+  "capabilities": {
+    "backtestDailyExecution": false,
+    "catalogOnly": true
+  },
+  "commonBacktestEnd": "2026-10-29",
+  "components": {
+    "timeseries": {
+      "database": "default",
+      "tables": [
+        "index_daily",
+        "stock_index",
+        "stock_index_v"
+      ]
+    }
+  },
+  "coverage": {
+    "end": "2026-10-29",
+    "start": "2010-01-01"
+  },
+  "datasetId": "cn-index-daily",
+  "executionMappings": {
+    "auxiliary": {
+      "indexConstituents": "qv_f99a7bf13eddfac7b11d_stock_index_v",
+      "marketIndexDaily": "qv_c4b127164b23faa5c414_index_daily"
+    },
+    "daily": {}
+  },
+  "frequency": "1d",
+  "generatedAt": "2026-10-30T23:38:01+08:00",
+  "latestCompleteTradingDate": "2026-10-29",
+  "manifestHash": "sha256:12daf6b9b3bacfbe9fbcd052e4b0e2dfecdfe35ec8fb51ea4422fc206eaa161b",
+  "market": "CN_A_SHARE",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-30",
+  "rowCounts": {
+    "index_daily": 1968495,
+    "stock_index": 251579,
+    "stock_index_v": 251579
+  },
+  "schemaVersion": "v2",
+  "sourceCutoffs": {
+    "index_daily": "1793274165223000007",
+    "stock_index": "1792463774969172575"
+  },
+  "sourceType": "clickhouse",
+  "storageMode": "versioned_view",
+  "structureCatalog": {
+    "catalogHash": "sha256:ee2dbe961d81319a44541dc7896eefa0a60a4e0df94ebc6b4fc5438558f650e1",
+    "database": "default",
+    "objects": [
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 3,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "open",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "close",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "high",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "low",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 8,
+            "type": "Int64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 9,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.index_daily(`code` String,`name` String,`date` DateTime,`open` Float64 CODEC(Delta(8),ZSTD(1)),`close` Float64 CODEC(Delta(8),ZSTD(1)),`high` Float64 CODEC(Delta(8),ZSTD(1)),`low` Float64 CODEC(Delta(8),ZSTD(1)),`volume` Int64 CODEC(Delta(8),ZSTD(1)),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:afe7f6a9c10b42cf2c18f9db4eed35b85daaa7b8dc5a3cf8825de2f5a4f0f53d",
+        "engine": "ReplacingMergeTree",
+        "limitations": [],
+        "name": "index_daily",
+        "objectType": "table",
+        "pointInTimeSafe": true,
+        "semanticRole": "daily_market_data"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_code",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_name",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 5,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_index(`code` String,`name` String,`index_code` String,`index_name` String,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY index_name PRIMARY KEY(code,index_code) ORDER BY(code,index_code) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:e6d926050402cb2a42ff989c4f7c49ba2cbaafb8180f3c21c18977e1a77fca45",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_index",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_code",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "index_name",
+            "position": 4,
+            "type": "String"
+          }
+        ],
+        "ddl": "CREATE VIEW default.stock_index_v(`code` String,`name` String,`index_code` String,`index_name` String) AS SELECT code,argMax(name,_version) AS name,index_code,argMax(index_name,_version) AS index_name FROM default.stock_index GROUP BY code,index_code",
+        "ddlHash": "sha256:8fc0cb954c39021a8ea10fa45de7ab5b45c079bf83b4ab304aa6d9b8e11ef782",
+        "engine": "View",
+        "limitations": [
+          "需按具体字段确认生效时间和历史版本"
+        ],
+        "name": "stock_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "security_reference"
+      }
+    ]
+  },
+  "timeZone": "Asia/Shanghai"
+}

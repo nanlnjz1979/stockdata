@@ -101,6 +101,18 @@ class AdjustFactorTaskTests(SimpleTestCase):
         self.assertEqual(result["generated"], 2)
         self.assertEqual(orm.inserted[0]["task_type"], "ADJUST_FACTOR_Update")
 
+    def test_codes_parameter_limits_generation_to_requested_catalog_codes(self):
+        orm = _FakeOrm()
+        result = self._generate(
+            orm,
+            params={"force": True, "codes": "600000,999999,600000"},
+        )
+
+        self.assertEqual(result["generated"], 1)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["unknown_codes"], ["999999"])
+        self.assertEqual([p["code"] for p in orm.params()], ["600000"])
+
     def test_existing_queue_entry_is_not_duplicated(self):
         existing = [{
             "status": "待处理", "task_params": json.dumps({"code": "000001"}),
@@ -330,6 +342,19 @@ class GenerateViewTests(SimpleTestCase):
         _, generate = self._post(
             AdjustFactorGenerateView, "stocks.tasks.AdjustFactorTask.generate", "?force=0")
         self.assertEqual(generate.call_args.kwargs["params"], {})
+
+    def test_adjust_factor_codes_filter_is_forwarded(self):
+        from views.adjust_factor_views import AdjustFactorGenerateView
+
+        _, generate = self._post(
+            AdjustFactorGenerateView,
+            "stocks.tasks.AdjustFactorTask.generate",
+            "?codes=688111,688001,688111",
+        )
+        self.assertEqual(
+            generate.call_args.kwargs["params"]["codes"],
+            ["688111", "688001"],
+        )
 
     def test_adjust_factor_reports_skipped_reason(self):
         from views.adjust_factor_views import AdjustFactorGenerateView

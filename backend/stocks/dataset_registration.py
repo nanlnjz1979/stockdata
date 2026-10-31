@@ -26,6 +26,17 @@ DEFAULT_LICENSE_TYPE = "internal-authorized"
 # Helix 的 adjustmentMode 归一化只认这三个（含中文别名，此处用英文）
 ADJUSTMENT_MODES = ("none", "qfq", "hfq")
 
+# 数据集目录的稳定展示名。Manifest 本身不承载 UI 文案；登记时按 datasetId
+# 自动补全，避免每个版本都要管理员手工填写。
+DATASET_DISPLAY_NAMES = {
+    "cn-stock-daily": "A 股个股日线",
+    "cn-etf-daily": "ETF 日线",
+    "cn-index-daily": "指数日线",
+    "cn-stock-dimensions": "股票维度",
+    "cn-sw-industry": "申万行业",
+    "cn-stock-financials": "股票财务",
+}
+
 
 class RegistrationExportError(RuntimeError):
     """无法产出登记请求体。"""
@@ -49,24 +60,42 @@ def _date_text(value: Any, field_name: str) -> str:
 def build_registration_request(
     manifest: Mapping[str, Any],
     *,
-    adjustment_mode: str = "none",
+    adjustment_mode: Optional[str] = None,
     source_provider: str = DEFAULT_SOURCE_PROVIDER,
     license_type: str = DEFAULT_LICENSE_TYPE,
     service_status: Optional[str] = None,
     quality_report_ref: Optional[str] = None,
+    display_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """从已发布的 Manifest 产出 Helix 登记请求体。
 
     Args:
         manifest: 已发布 Manifest（含 manifestHash）
-        adjustment_mode: 该登记记录对应的复权方式，none/qfq/hfq
+        adjustment_mode: 登记记录默认复权口径；不传时，可执行日线优先 hfq，
+            兼容旧版单口径目录；辅助数据集使用 none
         source_provider / license_type: 来源与授权，Helix 仅存储不校验
         service_status: 服务状态，缺省不传
         quality_report_ref: 质量报告引用；当前 stockdata 无对象存储，缺省不传
+        display_name: 展示名；缺省按 datasetId 从稳定映射补全，未知数据集不传
 
     Returns:
         可直接作为 ``POST /api/v1/admin/datasets`` 请求体的字典
     """
+    if adjustment_mode is None:
+        capabilities = manifest.get("capabilities")
+        executable_daily = (
+            isinstance(capabilities, Mapping)
+            and capabilities.get("backtestDailyExecution") is True
+            and capabilities.get("catalogOnly") is False
+        )
+        declared_modes = manifest.get("adjustmentModes")
+        if executable_daily and isinstance(declared_modes, list) and "hfq" in declared_modes:
+            adjustment_mode = "hfq"
+        elif executable_daily and isinstance(declared_modes, list) and "none" in declared_modes:
+            adjustment_mode = "none"
+        else:
+            adjustment_mode = "none"
+
     if adjustment_mode not in ADJUSTMENT_MODES:
         raise RegistrationExportError(
             f"adjustmentMode 必须是 {ADJUSTMENT_MODES} 之一，收到 {adjustment_mode!r}"
@@ -75,21 +104,44 @@ def build_registration_request(
     coverage = manifest.get("coverage")
     if not isinstance(coverage, Mapping):
         raise RegistrationExportError("Manifest 缺少 coverage")
+    coverage_start = _date_text(coverage.get("start"), "coverage.start")
+    coverage_end = _date_text(coverage.get("end"), "coverage.end")
+    components = manifest.get("components")
+    if not isinstance(components, Mapping) or not components:
+        raise RegistrationExportError("Manifest 缺少 components，无法生成 componentCoverage")
+    component_coverage = {}
+    for component in sorted(components):
+        if not isinstance(component, str) or not component.strip():
+            raise RegistrationExportError("Manifest components 含非法组件名")
+        component_coverage[component] = {
+            "start": coverage_start,
+            "end": coverage_end,
+        }
 
     point_in_time = manifest.get("pointInTime")
     if point_in_time is not None and not isinstance(point_in_time, Mapping):
         raise RegistrationExportError("Manifest 的 pointInTime 必须是对象")
 
+    dataset_id = _text(manifest.get("datasetId"), "datasetId")
+    resolved_display_name = (
+        _text(display_name, "displayName")
+        if display_name is not None
+        else DATASET_DISPLAY_NAMES.get(dataset_id)
+    )
+    if resolved_display_name is not None and len(resolved_display_name) > 120:
+        raise RegistrationExportError("displayName 不能超过 120 个字符")
+
     payload: Dict[str, Any] = {
-        "id": _text(manifest.get("datasetId"), "datasetId"),
+        "id": dataset_id,
         "version": _text(manifest.get("releaseVersion"), "releaseVersion"),
         "manifestHash": _text(manifest.get("manifestHash"), "manifestHash"),
         "adjustmentMode": adjustment_mode,
-        "coverageStart": _date_text(coverage.get("start"), "coverage.start"),
-        "coverageEnd": _date_text(coverage.get("end"), "coverage.end"),
+        "coverageStart": coverage_start,
+        "coverageEnd": coverage_end,
         "qualityStatus": _text(manifest.get("qualityStatus"), "qualityStatus"),
         "sourceProvider": source_provider,
         "licenseType": license_type,
+        "componentCoverage": component_coverage,
         # 整份 Manifest 原样带上，Helix 会做 sourceType/coverage/components 校验
         "manifestJson": dict(manifest),
     }
@@ -105,6 +157,7 @@ def build_registration_request(
         "commonBacktestEnd": manifest.get("commonBacktestEnd"),
         "serviceStatus": service_status,
         "qualityReportRef": quality_report_ref,
+        "displayName": resolved_display_name,
     }
     for key, value in optional.items():
         if value is not None and str(value).strip():

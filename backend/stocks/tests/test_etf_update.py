@@ -409,13 +409,15 @@ class JobOutcomeTests(SimpleTestCase):
             etf_update._running = False
 
     def test_done_when_no_failures(self):
-        with patch.object(etf_update, 'run_update', return_value={
+        with patch('stocks.trading_calendar.is_trading_day', return_value=True), \
+             patch.object(etf_update, 'run_update', return_value={
                 'etfs': 2, 'updated': 1, 'skipped': 1, 'rows': 5, 'failed': []}):
             outcome = etf_update.etf_daily_job()
         self.assertTrue(outcome.startswith('done:'), outcome)
 
     def test_failed_when_any_etf_failed(self):
-        with patch.object(etf_update, 'run_update', return_value={
+        with patch('stocks.trading_calendar.is_trading_day', return_value=True), \
+             patch.object(etf_update, 'run_update', return_value={
                 'etfs': 2, 'updated': 1, 'skipped': 0, 'rows': 5,
                 'failed': [('510300', 'timeout')]}):
             outcome = etf_update.etf_daily_job()
@@ -460,7 +462,8 @@ class JobOutcomeTests(SimpleTestCase):
             seen.update(etf_update.get_progress())
             return {'etfs': 1, 'updated': 1, 'skipped': 0, 'rows': 1, 'failed': []}
 
-        with patch.object(etf_update, 'run_update', side_effect=fake_run_update):
+        with patch('stocks.trading_calendar.is_trading_day', return_value=True), \
+             patch.object(etf_update, 'run_update', side_effect=fake_run_update):
             etf_update.etf_daily_job()
 
         self.assertEqual(seen['phase'], 'running')

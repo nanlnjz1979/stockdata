@@ -34,6 +34,6 @@ AS SELECT
     s.volume,
     s.amount,
     s.turnover
-FROM default.stock_daily AS s
+FROM default.stock_daily AS s FINAL
 ASOF INNER JOIN default.fq_factor AS f FINAL
 ON s.code = f.code AND s.date >= f.date;

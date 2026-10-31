@@ -20,7 +20,9 @@ class IncrementalStatusApiTests(TestCase):
     def request(self, **params):
         query = {'date': self.day.date().isoformat()}
         query.update(params)
-        with patch('views.restore_backup.pending_load_summary', return_value=self.pending):
+        with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
+                patch('views.views._clickhouse_daily_coverage',
+                      return_value=('2026-10-23', 1, 0)):
             return self.client.get(self.url, query)
 
     def make_task(self, task_id, *, task_type='STOCK_Update', status='待处理',
@@ -119,6 +121,76 @@ class IncrementalStatusApiTests(TestCase):
         self.assertEqual(stock['loaded_codes'], 1)
         self.assertEqual(stock['status'], '已完成')
         self.assertEqual(body['items'][0]['load_status'], '已入库')
+
+    def test_loaded_codes_include_tasks_linked_by_load_job(self):
+        for task_id in ('linked-1', 'linked-2'):
+            self.make_task(
+                task_id,
+                status='成功',
+                ended_at=self.day + timedelta(hours=1),
+                load_status='completed',
+                load_job_id='load-linked',
+                loaded_at=self.day + timedelta(hours=2),
+                code='000001',
+            )
+        self.make_job(
+            'load-linked',
+            status=LoadJob.STATUS_COMPLETED,
+            ended_at=self.day + timedelta(hours=2),
+            loaded_rows=120,
+            source_task_ids='[]',
+        )
+
+        body = self.request().json()
+
+        self.assertEqual(body['summary']['loaded_codes'], 1)
+
+    def test_loaded_codes_are_unique_across_load_jobs(self):
+        for job_id, task_id in (('load-a', 'task-a'), ('load-b', 'task-b')):
+            self.make_task(
+                task_id,
+                status='成功',
+                ended_at=self.day + timedelta(hours=1),
+                load_status='completed',
+                load_job_id=job_id,
+                loaded_at=self.day + timedelta(hours=2),
+                code='000001',
+            )
+            self.make_job(
+                job_id,
+                status=LoadJob.STATUS_COMPLETED,
+                ended_at=self.day + timedelta(hours=2),
+            )
+
+        body = self.request().json()
+
+        self.assertEqual(body['summary']['loaded_codes'], 1)
+
+    def test_no_data_tasks_are_not_counted_as_completed(self):
+        """抓取成功但没有新数据的任务：不算下载完成，明细里也不该显示「已产出」。
+
+        这类任务不会写 CSV，永远不会有入库记录；以前它算进 download_completed，
+        数据集就一直显示「下载完成 3424 / 已入库 3414」，看上去像有数据没进库。
+        """
+        self.make_task(
+            'loaded', status='成功', ended_at=self.day + timedelta(hours=1),
+            load_status='completed', loaded_at=self.day + timedelta(hours=2),
+        )
+        self.make_task(
+            'noop', status='成功', ended_at=self.day + timedelta(hours=1),
+            load_status='no_data',
+        )
+
+        body = self.request().json()
+
+        self.assertEqual(body['summary']['download_completed'], 1)
+        self.assertEqual(body['summary']['no_data'], 1)
+        stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
+        self.assertEqual(stock['download_completed'], 1)
+        self.assertEqual(stock['no_data'], 1)
+        noop = next(item for item in body['items'] if item['task_id'] == 'noop')
+        self.assertEqual(noop['csv_status'], '无数据')
+        self.assertEqual(noop['load_status'], '无需入库')
 
     def test_download_success_load_failure_is_not_counted_as_loaded(self):
         self.make_task(

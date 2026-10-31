@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 from typing import Any, Dict, Optional
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from .base import BaseTask
 # 复用全量下载的 CSV 落盘目录常量与建目录逻辑
@@ -24,7 +24,8 @@ from .download_daily import (
 from stocks.price_scale import frame_first_close, is_amplified, select_unadjusted_frame
 from global_config.utils import is_all_holiday, norm_date, save_to_csv
 from global_config.file_config import FileConfig
-from stocks.trading_calendar import latest_trading_day
+from stocks.trading_calendar import is_trading_day, latest_trading_day
+from stocks.security_codes import is_a_share_code
 # 导入全局路径工具
 from stocks.utils import join_path
 # 依赖：Akshare 数据源
@@ -73,6 +74,50 @@ def _previous_close(code, start_date, conn):
     return None
 
 
+def _empty_result_is_suspicious(code, start_date, end_date, conn):
+    """所有数据源都返回空时，判断这是「确实没数据」还是「抓取被限流」。
+
+    正常无数据只有三种情况：区间终点不是交易日、该股当天在无成交名单里
+    （停牌/退市）、库里没有任何历史（新股还没上市交易）。其余情况下空结果
+    基本是数据源限流——2026-10-29 实测东财断连的同时新浪返回空表，任务被
+    记成「成功」，当天行情就静默漏掉了，只能事后对账才发现。
+
+    返回 True 表示应按失败重试。判断不了（交易日历、无成交名单、历史价任一
+    不可用）时返回 False，保持原来「空即无数据」的行为，避免误报刷屏。
+    """
+    day_text = norm_date(end_date)
+    if not day_text or len(day_text) != 8 or not day_text.isdigit():
+        return False
+    try:
+        day = datetime.strptime(day_text, '%Y%m%d').date()
+    except ValueError:
+        return False
+
+    try:
+        if not is_trading_day(day):
+            return False
+    except Exception as exc:
+        logger.warning(
+            "交易日历不可用，空结果按无数据处理 code=%s day=%s error=%s",
+            code, day, format_fetch_error(exc),
+        )
+        return False
+
+    try:
+        from stocks.models import StockNoTradeDaily
+        if StockNoTradeDaily.objects.filter(code=code, trade_date=day).exists():
+            return False
+    except Exception as exc:
+        logger.warning(
+            "无成交名单不可用，空结果按无数据处理 code=%s day=%s error=%s",
+            code, day, format_fetch_error(exc),
+        )
+        return False
+
+    # 有历史成交、当天开市、又不在无成交名单：说明这只股票本该有行情
+    return _previous_close(code, start_date, conn) is not None
+
+
 def _reject_amplified_daily(fetcher, code, start_date, end_date, primary, conn):
     """Refuse a batch whose first close is on a different scale from stored history.
 
@@ -119,6 +164,21 @@ def _reject_amplified_daily(fetcher, code, start_date, end_date, primary, conn):
         previous,
     )
     return chosen
+
+
+def _is_non_trading_day(date_text: str) -> bool:
+    """判断某天是否确定不是交易日。
+
+    「确定非交易日」才返回 True：交易日历不可用、日期超出覆盖范围时返回
+    False（宁可多生成一个任务，也不要漏掉真缺口）。
+    """
+    try:
+        from stocks.trading_calendar import is_trading_day
+
+        return not is_trading_day(date_text)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[增量任务生成] 无法判定 %s 是否交易日: %s", date_text, exc)
+        return False
 
 
 def _task_params_key(params: Any) -> str:
@@ -350,6 +410,48 @@ def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
     return result
 
 
+def _listing_date_or_default(value: Any) -> datetime:
+    """把上市日归一为“增量起点前一天”；缺失或损坏时使用保守默认值。
+
+    generate() 统一按 ``last_date + 1 day`` 计算起点。这里故意返回上市日的前一天，
+    使尚无日线的新代码包含上市首日；缺失上市日时则从 2020-01-01 开始。
+    """
+    if isinstance(value, datetime):
+        listing_date = value.replace(tzinfo=None)
+    elif isinstance(value, date):
+        listing_date = datetime.combine(value, datetime.min.time())
+    elif isinstance(value, str):
+        listing_date = None
+        text = value.strip()
+        for pattern in ('%Y-%m-%d', '%Y%m%d', '%Y-%m-%d %H:%M:%S'):
+            try:
+                listing_date = datetime.strptime(text, pattern)
+                break
+            except ValueError:
+                continue
+    else:
+        listing_date = None
+    if listing_date is None:
+        listing_date = datetime(2020, 1, 1)
+    return listing_date - timedelta(days=1)
+
+
+def _include_listed_stocks_without_daily(
+    last_dates: Dict[str, datetime], stocks: list[dict[str, Any]]
+) -> Dict[str, datetime]:
+    """把 stock_info 中尚无任何行情记录的新代码补入增量扫描集合。
+
+    ClickHouse 的 ``stock_daily`` 聚合只能看到已经抓过的代码。若生成逻辑只遍历
+    这份结果，新上市或首次纳入基础信息、但日线仍为 0 行的股票永远不会生成首个
+    增量任务。上市日缺失时使用 2020-01-01，避免把空值误当成“无需更新”。
+    """
+    for stock in stocks:
+        code = stock.get('code')
+        if code and code not in last_dates:
+            last_dates[code] = _listing_date_or_default(stock.get('listing_date'))
+    return last_dates
+
+
 class IncrementalUpdateTask(BaseTask):
     """
     增量更新任务：根据stock_daily表中已有的数据，只更新最后日期到今天的数据。
@@ -386,29 +488,23 @@ class IncrementalUpdateTask(BaseTask):
 
         # 获取所有股票的最后交易日日期
         from global_config.stock_info import StockInfo
-        if FileConfig.get('data_source') == 'csv' :
+        stocks = StockInfo.get_all_stocks(raise_on_error=True)
+        known_stock_codes = {
+            str(stock.get('code'))
+            for stock in (stocks or [])
+            if is_a_share_code(stock.get('code'), stock.get('market'))
+        }
+        if not known_stock_codes:
+            raise RuntimeError('stock_info 股票主目录为空，拒绝生成增量更新任务')
+
+        if FileConfig.get('data_source') == 'csv':
             last_dates = _get_all_stocks_last_date_cvs()
-
-            listing_date = StockInfo.get_all_stocks()
-
-            # 获取所有股票的最后交易日日期
-            # 将listing_date中存在但last_dates中不存在的股票补充进去
-            for stock in listing_date:
-                code = stock.get('code')
-                list_date = stock.get('listing_date')
-                if code and code not in last_dates and list_date:
-                    # 确保list_date是datetime对象
-                    if isinstance(list_date, str):
-                        try:
-                            list_date = datetime.strptime(list_date.split(' ')[0], '%Y-%m-%d')
-                        except:
-                            try:
-                                list_date = datetime.strptime(list_date, '%Y%m%d')
-                            except:
-                                list_date = datetime(2020, 1, 1)
-                    last_dates[code] = list_date
+            _include_listed_stocks_without_daily(last_dates, stocks)
         else:
             last_dates = _get_all_stocks_last_date(conn=conn)
+            # ClickHouse 模式同样必须以 stock_info 为主目录补全新代码；否则
+            # stock_daily 中没有首行时，这些股票永远不会进入生成队列。
+            _include_listed_stocks_without_daily(last_dates, stocks)
 
         with _GENERATE_LOCK:
             active_task_param_keys = set()
@@ -439,12 +535,21 @@ class IncrementalUpdateTask(BaseTask):
             skip_non_trading = 0
             skip_duplicate = 0
             skip_delisted = 0
+            skip_non_stock = 0
             for code, last_date in last_dates.items():
 
                 # 已确认退市：跳过，不生成增量任务
                 if code in delisted:
                     skip_delisted += 1
                     logger.debug("股票 %s 已确认退市（%s），跳过生成任务", code, delisted[code])
+                    continue
+
+                # stock_daily 和历史 CSV 可能混入 ETF、指数、可转债等代码。
+                # 增量更新只处理 stock_info 的可信 A 股主目录；不在主目录里的
+                # 代码单独计数，避免把非股票代码重新放回 STOCK_Update 队列。
+                if not is_a_share_code(code) or code not in known_stock_codes:
+                    skip_non_stock += 1
+                    logger.info("代码 %s 不是可信 A 股，跳过增量任务生成", code)
                     continue
 
                 # 计算起始日期（最后交易日的次日）
@@ -455,9 +560,23 @@ class IncrementalUpdateTask(BaseTask):
                     start_date = '20200101'
 
                 # 起止日期相同表示没有可生成的增量区间，避免创建空跑任务。
-                if start_date >= end_date:
+                if start_date > end_date:
                     skip_no_range += 1
                     logger.debug("股票 %s 无新增日期区间(%s~%s)，跳过生成任务", code, start_date, end_date)
+                    continue
+
+                # start == end 时要分两种情况：
+                # - 那天是非交易日（如假期最后一天）：区间里没有真正的交易日，
+                #   生成任务只会空跑，跳过（这是 002813 用例的意图）；
+                # - 那天是交易日：说明库里就缺这一天，是真缺口，必须补抓。
+                #   早先一律跳过，导致 2026-10-28 有 1052 只股票永远停在
+                #   前一交易日（抓取失败后没再补）。
+                if start_date == end_date and _is_non_trading_day(start_date):
+                    skip_no_range += 1
+                    logger.debug(
+                        "股票 %s 区间(%s~%s)全为非交易日，跳过生成任务",
+                        code, start_date, end_date,
+                    )
                     continue
 
                 # 判断起止日期是否均为非交易日，若是则跳过
@@ -504,13 +623,14 @@ class IncrementalUpdateTask(BaseTask):
 
             logger.info(
                 "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d "
-                "skipped_duplicate=%d skipped_delisted=%d total=%d",
+                "skipped_duplicate=%d skipped_delisted=%d skipped_non_stock=%d total=%d",
                 "(预览)" if dry_run else "",
                 len(task_ids),
                 skip_no_range,
                 skip_non_trading,
                 skip_duplicate,
                 skip_delisted,
+                skip_non_stock,
                 len(last_dates),
             )
             return {
@@ -519,6 +639,7 @@ class IncrementalUpdateTask(BaseTask):
                 "skipped_non_trading": skip_non_trading,
                 "skipped_duplicate": skip_duplicate,
                 "skipped_delisted": skip_delisted,
+                "skipped_non_stock": skip_non_stock,
                 "total": len(last_dates),
                 "dry_run": dry_run,
             }
@@ -544,7 +665,7 @@ class IncrementalUpdateTask(BaseTask):
             self.params_str = params_str
         params = self._parse_params()
         
-        code = params.get('code')
+        code = str(params.get('code') or '').strip()
         start_date = params.get('start_date')
         end_date = params.get('end_date')
         # stock_daily 没有复权类型维度，增量任务统一只抓取不复权行情。
@@ -557,16 +678,20 @@ class IncrementalUpdateTask(BaseTask):
             logger.error("增量更新任务缺少必要参数: %s", params)
             return False
 
+        # 执行期再次校验，不能相信历史任务表。此前债券代码从污染主目录入队后，
+        # run() 仍会调用行情源并把结果写入 daily_append，最终被当作股票装载。
+        if not is_a_share_code(code):
+            message = f"code={code} 非 A 股代码，拒绝执行"
+            logger.error("[增量任务执行] %s", message)
+            self.record_error(message)
+            return False
+
         normalized_start_date = norm_date(start_date)
         normalized_end_date = norm_date(end_date)
-        if normalized_start_date and normalized_end_date and normalized_start_date == normalized_end_date:
-            logger.debug(
-                "[增量任务执行] 无新增日期区间，直接标记成功 code=%s range=%s~%s",
-                code,
-                start_date,
-                end_date,
-            )
-            return True
+        # start == end 不代表「没有新增区间」：它表示只差一天（库里缺这一天），
+        # 正是需要补抓的场景。早先一律当空区间跳过，导致补抓任务秒退、
+        # 标记成功却什么都没抓，缺口永远补不上（2026-10-28 实测 1052 只）。
+        # 真正的空区间是 start > end，生成阶段已经过滤掉了。
 
         try:
             # 用于存储结果
@@ -597,6 +722,14 @@ class IncrementalUpdateTask(BaseTask):
                         adjust=adj
                     )
                     if df is None or df.empty:
+                        # 空结果不等于「没数据」：数据源限流时同样会返回空表，
+                        # 记成成功会把当天行情静默漏掉。交易日 + 有历史 + 不在
+                        # 无成交名单时按失败处理，交给队列重试一次。
+                        if _empty_result_is_suspicious(code, start_date, end_date, conn):
+                            raise RuntimeError(
+                                f"所有数据源都返回空 code={code} range={start_date}~{end_date}，"
+                                "按抓取失败处理（可能是数据源限流）"
+                            )
                         logger.debug("股票 %s 在 %s~%s 无数据，跳过 adjust=%s", code, start_date, end_date, adj)
                         continue
 

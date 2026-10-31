@@ -1065,127 +1065,172 @@
             </div>
           </div>
 
-          <div class="card">
-            <div class="tabs">
-              <button class="tab-btn active" data-tab="data-format">数据格式标准化</button>
-              <button class="tab-btn" data-tab="outlier-handling">CSV异常值处理</button>
-            </div>
+          <div class="card csv-scan-card" id="csvInspectionPanel">
+            <header class="csv-scan-head">
+              <div class="csv-scan-heading">
+                <div class="csv-scan-eyebrow">
+                  <span>CSV 数据体检</span>
+                  <span class="csv-scan-safe"><i class="ri-shield-check-line" aria-hidden="true"></i>只检查，不改原文件</span>
+                </div>
+                <h3>格式标准化 + 异常值定位</h3>
+                <p class="csv-scan-lede">一次读取同时完成格式标准化与异常检查；每个问题定位到股票、行号、字段、原值和期望规则。</p>
+              </div>
+              <div class="csv-scan-actions">
+                <label class="csv-scan-select-label" for="csvRunSelect">运行记录</label>
+                <select id="csvRunSelect" class="input" aria-label="选择 CSV 体检运行记录">
+                  <option value="">暂无运行记录</option>
+                </select>
+                <button class="btn" id="csvStartBtn" type="button">
+                  <i class="ri-play-circle-line" aria-hidden="true"></i>开始体检
+                </button>
+                <button class="btn outline danger" id="csvStopBtn" type="button" disabled>
+                  <i class="ri-stop-circle-line" aria-hidden="true"></i>停止
+                </button>
+              </div>
+            </header>
 
-            <!-- 数据格式标准化 -->
-            <div class="tab-content active" id="data-format">
-              <div class="status">数据格式标准化状态</div>
-              <div id="formatStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
-                <div class="stat-card">
-                  <div class="stat-number" id="formatTotal">0</div>
-                  <div class="stat-label">已处理股票</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="formatStandardized">0</div>
-                  <div class="stat-label">格式正常</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="formatNonStandard">0</div>
-                  <div class="stat-label">格式异常</div>
-                </div>
-              </div>
-              <div style="margin-top: 20px;">
-                <button class="btn" id="standardizeFormatBtn">执行格式标准化</button>
-                <div id="formatProgress" style="margin-top: 16px; display: none;">
-                  <div class="progress-container">
-                    <div class="progress-bar" id="formatProgressBar" style="width: 0%"></div>
-                  </div>
-                  <div id="formatProgressText" style="margin-top: 8px; font-size: 14px;">标准化中...</div>
-                </div>
-                
-                <!-- 格式标准化检查结果列表 -->
-                <div id="formatResultsContainer" style="margin-top: 20px; max-height: 500px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; display: none;">
-                  <div style="padding: 12px; background: var(--inset); border-bottom: 1px solid var(--border);">
-                    <h4 style="margin: 0 0 10px 0; font-size: 16px; color: var(--text);">格式标准化检查结果</h4>
-                  </div>
-                  <div style="padding: 0 12px;">
-                    <div style="overflow-x: auto;">
-                      <div style="max-height: 400px; overflow-y: auto; border: 1px solid var(--border);">
-                        <table class="table" style="width: 100%; border-collapse: collapse;">
-                          <!-- 表头部分，设置sticky定位 -->
-                          <thead>
-                            <tr>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 100px;">检查时间</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 100px;">股票代码</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 150px;">股票名称</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 80px;">状态</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 400px;">检查详情</th>
-                              <th style="padding: 10px; text-align: left; border-bottom: 2px solid var(--border); position: sticky; top: 0; background: var(--panel-stock); min-width: 200px;">问题</th>
-                            </tr>
-                          </thead>
-                          <!-- 内容部分 -->
-                          <tbody id="formatResultsTable">
-                            <!-- 检查结果将通过JavaScript动态填充 -->
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            
-            <!-- CSV异常值处理 -->
-            <div class="tab-content" id="outlier-handling">
-              <div class="status">CSV异常值检测与处理状态</div>
-              <div id="outlierStats" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
-                <div class="stat-card">
-                  <div class="stat-number" id="outlierDetected">0</div>
-                  <div class="stat-label">待检测股票</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="outlierHandled">0</div>
-                  <div class="stat-label">已检测股票</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-number" id="outlierRemaining">0</div>
-                  <div class="stat-label">剩余股票</div>
-                </div>
-              </div>
-              <div style="margin-top: 20px;">
-                <button class="btn" id="detectOutliersBtn">检测异常值</button>
-                <div id="outlierProgress" style="margin-top: 16px; display: none;">
-                  <div class="progress-container">
-                    <div class="progress-bar" id="outlierProgressBar" style="width: 0%"></div>
-                  </div>
-                  <div id="outlierProgressText" style="margin-top: 8px; font-size: 14px;">处理中...</div>
-                </div>
-                <!-- 股票列表容器 -->
-                <div id="stockListContainer" style="margin-top: 16px; max-height: 400px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; padding: 16px; display: none; background-color: var(--panel-stock);">
-                  <h4 style="margin-top: 0; margin-bottom: 16px; color: var(--text);">检测结果列表</h4>
-                  <div style="display: flex; align-items: center; font-weight: bold; padding: 8px 0; border-bottom: 2px solid var(--border); margin-bottom: 8px; font-size: 12px;">
-                    <div style="width: 10%;">股票代码</div>
-                    <div style="width: 15%;">股票名字</div>
-                    <div style="width: 10%; text-align: center;">准确性</div>
-                    <div style="width: 10%; text-align: center;">逻辑性</div>
-                    <div style="width: 10%; text-align: center;">格式</div>
-                    <div style="width: 10%; text-align: center;">停牌</div>
-                    <div style="width: 15%; text-align: center;">增强校验</div>
-                    <div style="width: 10%;">检测时间</div>
-                  </div>
-                  <div id="stockListContent" style="font-family: Arial, sans-serif;">
-                    <!-- 检测结果将动态显示在这里 -->
-                  </div>
-                </div>
-                <style>
-                  /* 股票检测结果样式 */
-                  .stock-result-item {
-                    transition: background-color 0.2s;
-                  }
-                  .stock-result-item:hover {
-                    background-color: var(--inset);
-                  }
-                </style>
-              </div>
-            </div>
-            
+            <div class="csv-scan-notice" id="csvSyncNotice" role="status" hidden></div>
 
+            <section class="csv-scan-overview" aria-live="polite">
+              <div class="csv-scan-progress-copy">
+                <div class="csv-scan-progress-line">
+                  <strong class="csv-scan-percent" id="csvProgressValue">—</strong>
+                  <span class="csv-scan-status is-neutral" id="csvStatusBadge">
+                    <i class="ri-time-line" id="csvStatusIcon" aria-hidden="true"></i>
+                    <span id="csvStatusText">未运行</span>
+                  </span>
+                </div>
+                <div class="csv-scan-stage-label" id="csvStageLabel">尚未开始体检</div>
+                <div class="csv-scan-message" id="csvMessage">点击「开始体检」扫描 CSV 目录</div>
+                <div class="csv-scan-runtime">
+                  <span>已耗时 <strong id="csvElapsed">—</strong></span>
+                  <span>预计剩余 <strong id="csvEta">—</strong></span>
+                  <span>当前范围 <strong id="csvDataDir">—</strong></span>
+                </div>
+              </div>
+              <div class="csv-scan-progress-panel">
+                <div class="csv-scan-progress-caption">
+                  <span>总进度</span>
+                  <span id="csvProgressDetail">—</span>
+                </div>
+                <div class="csv-scan-progress-track" id="csvProgressTrack"
+                     role="progressbar" aria-label="CSV 体检总体进度"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="csv-scan-progress-bar" id="csvProgressBar"></div>
+                </div>
+                <div class="csv-scan-file">
+                  <span>最近完成文件</span>
+                  <strong id="csvCurrentFile">—</strong>
+                </div>
+              </div>
+            </section>
+
+            <ol class="csv-scan-stage-timeline" id="csvStageTimeline" aria-label="CSV 体检阶段">
+              <li class="csv-scan-stage is-pending" data-stage="preparing">
+                <span class="csv-scan-stage-index">1</span>
+                <span class="csv-scan-stage-copy"><strong>准备文件</strong><small>扫描目录</small></span>
+              </li>
+              <li class="csv-scan-stage is-pending" data-stage="scanning">
+                <span class="csv-scan-stage-index">2</span>
+                <span class="csv-scan-stage-copy"><strong>读取与检查</strong><small>标准化 + 规则</small></span>
+              </li>
+              <li class="csv-scan-stage is-pending" data-stage="summarizing">
+                <span class="csv-scan-stage-index">3</span>
+                <span class="csv-scan-stage-copy"><strong>汇总结果</strong><small>生成定位明细</small></span>
+              </li>
+            </ol>
+
+            <section class="csv-scan-results" aria-label="CSV 检查结果">
+              <div class="csv-scan-section-head">
+                <div>
+                  <h4>检查结果</h4>
+                  <p>数据失败与程序检查异常分开统计；跳过项不参与通过率计算。</p>
+                </div>
+                <div class="csv-scan-rate">
+                  <span>数据通过率</span>
+                  <strong id="csvPassRate">—</strong>
+                  <small id="csvPassRateHint">仅统计正常、警告、数据失败</small>
+                </div>
+              </div>
+              <div class="csv-scan-result-grid">
+                <div class="csv-scan-result is-pass"><strong id="csvPassed">—</strong><span>正常</span></div>
+                <div class="csv-scan-result is-warning"><strong id="csvWarning">—</strong><span>警告</span></div>
+                <div class="csv-scan-result is-danger"><strong id="csvFailed">—</strong><span>数据失败</span></div>
+                <div class="csv-scan-result is-error"><strong id="csvErrors">—</strong><span>检查异常</span></div>
+                <div class="csv-scan-result is-skipped"><strong id="csvSkipped">—</strong><span>跳过</span></div>
+                <div class="csv-scan-result"><strong id="csvChecked">—</strong><span>已检查 / 总数 <b id="csvTotal">—</b></span></div>
+              </div>
+            </section>
+
+            <section class="csv-scan-format" aria-label="格式标准化概览">
+              <div class="csv-scan-section-head">
+                <div>
+                  <h4>标准化概览</h4>
+                  <p>仅用于本次检查，不会回写 CSV；数值会兼容千分位、全角逗号和百分号。</p>
+                </div>
+                <span class="csv-scan-format-note"><i class="ri-file-list-3-line" aria-hidden="true"></i>表头 / 代码 / 日期 / 数值</span>
+              </div>
+              <div class="csv-scan-format-grid">
+                <div><strong id="csvFormatOk">—</strong><span>格式通过文件</span></div>
+                <div><strong id="csvTotalRecords">—</strong><span>检查记录</span></div>
+                <div><strong id="csvStandardizedRecords">—</strong><span>需标准化记录</span></div>
+                <div class="csv-scan-field-chips">
+                  <span>表头 <strong id="csvHeaderNorm">—</strong></span>
+                  <span>代码 <strong id="csvCodeNorm">—</strong></span>
+                  <span>日期 <strong id="csvDateNorm">—</strong></span>
+                  <span>数值 <strong id="csvNumericNorm">—</strong></span>
+                </div>
+              </div>
+            </section>
+
+            <section class="csv-scan-findings" aria-label="CSV 异常明细">
+              <div class="csv-scan-section-head csv-scan-findings-head">
+                <div>
+                  <h4>异常明细</h4>
+                  <p>可按严重度、规则和股票筛选；样例行号从 CSV 表头后第 2 行开始计。</p>
+                </div>
+                <div class="csv-scan-findings-actions">
+                  <select id="csvSeverityFilter" class="input" aria-label="筛选严重度">
+                    <option value="">全部严重度</option>
+                    <option value="failed">数据失败</option>
+                    <option value="warning">警告</option>
+                    <option value="error">检查异常</option>
+                    <option value="skipped">跳过</option>
+                  </select>
+                  <select id="csvRuleFilter" class="input" aria-label="筛选规则">
+                    <option value="">全部规则</option>
+                  </select>
+                  <input id="csvSearchInput" class="input" type="search" placeholder="代码 / 名称" aria-label="搜索股票代码或名称">
+                  <button class="btn outline" id="csvRefreshBtn" type="button">刷新明细</button>
+                  <button class="btn outline" id="csvExportBtn" type="button" disabled>导出定位 CSV</button>
+                </div>
+              </div>
+              <div class="csv-scan-empty" id="csvFindingsEmpty">暂无异常记录</div>
+              <div class="csv-scan-table-wrap" id="csvFindingsWrap" hidden>
+                <table class="csv-scan-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">股票</th>
+                      <th scope="col">严重度</th>
+                      <th scope="col">规则 / 说明</th>
+                      <th scope="col">样例定位</th>
+                      <th scope="col">命中</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csvFindingsBody"></tbody>
+                </table>
+              </div>
+              <div class="csv-scan-more" id="csvFindingsMoreWrap" hidden>
+                <button class="btn outline" id="csvFindingsMore" type="button">加载更多</button>
+                <span id="csvFindingsMeta"></span>
+              </div>
+            </section>
+
+            <footer class="csv-scan-footnote">
+              <span><i class="ri-information-line" aria-hidden="true"></i>硬失败：缺列、无法解析、代码/日期不一致、OHLC 逻辑错误。</span>
+              <span>警告：额外列、日期乱序、疑似未复权跳变、量价关系异常、零成交量。</span>
+            </footer>
           </div>
-
 
         </section>
 
@@ -1487,7 +1532,7 @@
           <div class="section-subhead">增量更新<span class="subhint">按缺口生成任务 · 由上面启动的队列执行</span></div>
           <div class="grid grid-3">
             <div class="card" id="updateStockDailyCard">
-              <h3>股票日线更新<i class="ri-information-line card-info" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
+              <h3>股票日线更新<i class="ri-question-line card-info" data-info-key="stock_daily" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
               <div class="freshness" data-freshness="stock_daily">数据最新：--</div>
               <div class="pending-load" data-pending="stock_daily"></div>
               <div class="mini-load" data-mini-load="stock_daily"></div>
@@ -1499,7 +1544,7 @@
               <div id="updateStockDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card" id="updateIndexDailyCard">
-              <h3>指数日线更新<i class="ri-information-line card-info" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
+              <h3>指数日线更新<i class="ri-question-line card-info" data-info-key="index_daily" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
               <div class="freshness" data-freshness="index_daily">数据最新：--</div>
               <div class="pending-load" data-pending="index_daily"></div>
               <div class="mini-load" data-mini-load="index_daily"></div>
@@ -1511,7 +1556,7 @@
               <div id="updateIndexDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card" id="updateEtfCard">
-              <h3>ETF 日线更新<i class="ri-information-line card-info" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
+              <h3>ETF 日线更新<i class="ri-question-line card-info" data-info-key="etf_daily" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
               <div class="freshness" data-freshness="etf_daily">数据最新：--</div>
               <div class="freshness" id="etfCoverage">历史覆盖：--</div>
               <div class="pending-load" data-pending="etf_daily"></div>
@@ -1536,7 +1581,7 @@
               <div id="etfBackfillStatus" class="status" style="margin-top:8px;">历史缺失时用；与增量互不影响</div>
             </div>
             <div class="card" id="updateFactorCard">
-              <h3>复权因子更新<i class="ri-information-line card-info" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
+              <h3>复权因子更新<i class="ri-question-line card-info" data-info-key="fq_factor" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
               <div class="freshness" data-freshness="fq_factor">股票因子：--</div>
               <div class="pending-load" data-pending="fq_factor"></div>
               <div class="freshness" data-freshness="etf_fq_factor" data-freshness-label="ETF 复权因子">ETF 复权因子：--</div>
@@ -1554,7 +1599,7 @@
               <div id="etfFactorsProgress" class="manual-job-progress"></div>
             </div>
             <div class="card" id="updateFinancialDataCard">
-              <h3>金融数据更新<i class="ri-information-line card-info" title="逐只抓取财务数据写 CSV，队列跑空后自动装载进 stock_fin。默认只补本地缺失的股票；勾选强制刷新则重下全部"></i></h3>
+              <h3>金融数据更新<i class="ri-question-line card-info" data-info-key="stock_fin" title="逐只抓取财务数据写 CSV，队列跑空后自动装载进 stock_fin。默认只补本地缺失的股票；勾选强制刷新则重下全部"></i></h3>
               <div class="freshness" data-freshness="stock_fin">数据最新：--</div>
               <div class="pending-load" data-pending="stock_fin"></div>
               <div class="mini-load" data-mini-load="stock_fin"></div>
@@ -1570,7 +1615,7 @@
               <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card" id="updateIndexComponentsCard">
-              <h3>指数成份更新<i class="ri-information-line card-info" title="逐指数抓取成份股写 CSV，队列跑空后自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
+              <h3>指数成份更新<i class="ri-question-line card-info" data-info-key="stock_index" title="逐指数抓取成份股写 CSV，队列跑空后自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
               <div class="freshness" data-freshness="stock_index">数据最新：--</div>
               <div class="pending-load" data-pending="stock_index"></div>
               <div class="mini-load" data-mini-load="stock_index"></div>
@@ -1590,7 +1635,7 @@
           <div class="section-subhead">一次性更新<span class="subhint">首次建库、重建、发布 · 不判断缺口</span></div>
           <div class="grid grid-3">
             <div class="card">
-              <h3>股票日线 · 全量重建<i class="ri-information-line card-info" title="把全部股票日线重新抓一遍入队。耗时很长，只在首次建库或数据损坏后使用"></i></h3>
+              <h3>股票日线 · 全量重建<i class="ri-question-line card-info" data-info-key="stock_daily_full" title="把全部股票日线重新抓一遍入队。耗时很长，只在首次建库或数据损坏后使用"></i></h3>
               <div class="task-actions">
                 <button class="btn once outline" id="updateFull" type="button" title="把全部股票日线重新抓一遍入队。4800 余只全量重抓耗时很长。只入队不执行">
                   生成全量任务
@@ -1599,7 +1644,7 @@
               <div id="updateFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card">
-              <h3>指数日线 · 全量重建<i class="ri-information-line card-info" title="把全部指数日线重新抓一遍入队，写 CSV 后由队列跑空时自动装载。新浪接口一次返回全部历史，指数数量不多，通常几分钟内完成"></i></h3>
+              <h3>指数日线 · 全量重建<i class="ri-question-line card-info" data-info-key="index_daily_full" title="把全部指数日线重新抓一遍入队，写 CSV 后由队列跑空时自动装载。新浪接口一次返回全部历史，指数数量不多，通常几分钟内完成"></i></h3>
               <div class="task-actions">
                 <button class="btn once outline" id="updateIndexFull" type="button" title="把全部指数日线重新抓一遍入队，写 CSV 后队列跑空时自动装载。只入队不执行">
                   生成全量任务
@@ -1608,7 +1653,7 @@
               <div id="updateIndexFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
             <div class="card">
-              <h3>数据集发布<i class="ri-information-line card-info" title="把最新完整交易日发布为 Manifest 版本（cn-stock-daily、cn-etf-daily），质量不达标会拒绝发布。与每日 07:00 的自动发布同一条链路"></i></h3>
+              <h3>数据集发布<i class="ri-question-line card-info" data-info-key="dataset_publish" title="把最新完整交易日发布为 Manifest 版本（cn-stock-daily、cn-etf-daily），质量不达标会拒绝发布。与每日 07:00 的自动发布同一条链路"></i></h3>
               <div class="task-actions">
                 <button class="btn once" id="publishDataset" type="button" title="把最新完整交易日发布为 Manifest 版本，质量不达标会拒绝发布。与每日 07:00 的自动发布同一条链路">
                   发布数据集
@@ -2764,7 +2809,7 @@
             <!-- 指数行情：行业指数日频序列（时间序列，每日更新） -->
             <div class="tab-content" id="sw_update">
               <h3>行业指数日频行情</h3>
-              <p class="sw-desc">每个行业指数每天的行情与估值（收盘指数、涨跌幅、市盈率、市净率、换手率等）→ 写入 <code>sw_index</code>。<strong>时间序列，每日更新</strong>，已挂定时任务每天 18:00 自动跑。</p>
+              <p class="sw-desc"><strong>含行业指数与风格指数</strong>：申万一级/二级/三级行业指数与风格指数每天的行情与估值（收盘指数、涨跌幅、市盈率、市净率、换手率等）→ 写入 <code>sw_index</code>。<strong>时间序列，每日更新</strong>，已挂定时任务每天 18:00 自动跑。</p>
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0;">
                 <label class="manual-job-field" title="留空 = 从各指数已有数据增量；填写则从该日期补齐历史">
                   <span>起点</span>
@@ -2789,6 +2834,7 @@
         </section>
       </div>
     </main>
+  </div>
 
   <div class="toast" id="toast" style="display:none"></div>
 
@@ -2814,10 +2860,12 @@
     document.addEventListener('DOMContentLoaded', function() {
       var files = [
         'js/core.js',
+        'js/dataset-info.js',
         'js/market-data.js',
         'js/delisted-registry.js',
         'js/analysis-dashboard.js',
         'js/integrity-scan-ui.js',
+        'js/csv-inspection-ui.js',
         'js/status-update.js',
         'js/tasks-config.js',
         'js/backup-sync.js'

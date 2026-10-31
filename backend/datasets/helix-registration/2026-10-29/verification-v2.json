@@ -1,0 +1,96 @@
+{
+  "actualCount": 29,
+  "actualNames": [
+    "cn_trade_calendar",
+    "cn_trade_calendar_snapshots",
+    "dataset_manifest_versions",
+    "etf_daily",
+    "etf_daily_hfq_v",
+    "etf_daily_qfq_v",
+    "etf_daily_v",
+    "etf_fq_factor",
+    "etf_info",
+    "etf_info_v",
+    "fq_factor",
+    "fq_factor_v",
+    "index_daily",
+    "stock_daily",
+    "stock_daily_hfq_v",
+    "stock_daily_qfq_v",
+    "stock_daily_v",
+    "stock_data",
+    "stock_fin",
+    "stock_index",
+    "stock_index_v",
+    "stock_info",
+    "stock_info_v",
+    "sw_index",
+    "sw_index_v",
+    "sw_industry_data",
+    "sw_industry_data_v",
+    "sw_industry_stocks",
+    "sw_industry_stocks_v"
+  ],
+  "catalogHash": "sha256:0bbfd3a0f3b022b9eb019839bc36317f45d2b57e1b8407e7069b4380f2163826",
+  "datasets": {
+    "cn-stock-dimensions": {
+      "capabilities": {
+        "backtestDailyExecution": false,
+        "catalogOnly": true
+      },
+      "catalogHashMatchLive": true,
+      "computedManifestHash": "sha256:0a81e6e358bc62241c2eb14b3b9d2a94b2101c464e90c96e82f329868755c318",
+      "coverageEndMatchLive": true,
+      "declaredCoverageEnd": "2026-10-28",
+      "liveTableCoverageEnds": {
+        "etf_fq_factor": "2026-10-28",
+        "fq_factor": "2026-10-28",
+        "stock_daily": "2026-10-28"
+      },
+      "manifestCatalogHash": "sha256:0bbfd3a0f3b022b9eb019839bc36317f45d2b57e1b8407e7069b4380f2163826",
+      "manifestHash": "sha256:0a81e6e358bc62241c2eb14b3b9d2a94b2101c464e90c96e82f329868755c318",
+      "manifestHashMatch": true,
+      "manifestObjectCount": 29,
+      "objectNamesMatchLive": true,
+      "version": "2026-10-29-v2"
+    },
+    "cn-stock-financials": {
+      "capabilities": {
+        "backtestDailyExecution": false,
+        "catalogOnly": true
+      },
+      "catalogHashMatchLive": true,
+      "computedManifestHash": "sha256:7b26c56ef6a380dad13bb2e0fcec640983d02198752d2d513f24822201ece51b",
+      "coverageEndMatchLive": true,
+      "declaredCoverageEnd": "2026-09-30",
+      "liveTableCoverageEnds": {
+        "stock_fin": "2026-09-30"
+      },
+      "manifestCatalogHash": "sha256:0bbfd3a0f3b022b9eb019839bc36317f45d2b57e1b8407e7069b4380f2163826",
+      "manifestHash": "sha256:7b26c56ef6a380dad13bb2e0fcec640983d02198752d2d513f24822201ece51b",
+      "manifestHashMatch": true,
+      "manifestObjectCount": 29,
+      "objectNamesMatchLive": true,
+      "version": "2026-10-29-v2"
+    },
+    "cn-sw-industry": {
+      "capabilities": {
+        "backtestDailyExecution": false,
+        "catalogOnly": true
+      },
+      "catalogHashMatchLive": true,
+      "computedManifestHash": "sha256:52cab2651150fcb53a0958ea1c1cc2a2c5e166cf346265932c2c6b72a377d987",
+      "coverageEndMatchLive": true,
+      "declaredCoverageEnd": "2026-10-28",
+      "liveTableCoverageEnds": {
+        "sw_index": "2026-10-28"
+      },
+      "manifestCatalogHash": "sha256:0bbfd3a0f3b022b9eb019839bc36317f45d2b57e1b8407e7069b4380f2163826",
+      "manifestHash": "sha256:52cab2651150fcb53a0958ea1c1cc2a2c5e166cf346265932c2c6b72a377d987",
+      "manifestHashMatch": true,
+      "manifestObjectCount": 29,
+      "objectNamesMatchLive": true,
+      "version": "2026-10-29-v2"
+    }
+  }
+}

@@ -18,6 +18,15 @@ from stocks.csv_contract import (
     get_restore_required_columns,
     get_restore_schema,
 )
+from stocks.security_codes import is_a_share_code
+
+
+STOCK_CODE_TABLES = frozenset({
+    'stock_daily',
+    'stock_daily_all',
+    'fq_factor',
+    'stock_fin',
+})
 
 
 def _resolve_restore_dir(path):
@@ -70,8 +79,11 @@ def _should_include_restore_csv(filename, table_name):
     if filename.lower() == 'all.csv':
         return False
 
-    if table_name in ('stock_daily', 'stock_daily_all', 'fq_factor', 'stock_fin',
-                      'sw_index', 'etf_daily', 'index_daily', 'etf_fq_factor'):
+    code = os.path.splitext(filename)[0]
+    if table_name in STOCK_CODE_TABLES:
+        return is_a_share_code(code)
+
+    if table_name in ('sw_index', 'etf_daily', 'index_daily', 'etf_fq_factor'):
         return _is_stock_restore_file(filename)
 
     if table_name == 'stock_index':

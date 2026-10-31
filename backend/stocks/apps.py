@@ -36,6 +36,22 @@ def _is_autoreload_parent(argv=None, environ=None):
     return environ.get("RUN_MAIN") != "true"
 
 
+def _is_service_process(argv=None, environ=None):
+    """当前进程是否会实际承载 Web 请求和进程内后台线程。
+
+    ``runserver`` 的自动重载父进程只负责监视文件；``manage.py`` 的 shell、migrate、
+    test 等命令会完成 ``django.setup()``，但不会执行装载线程。启动恢复若在这些
+    入口运行，就会把另一个真实服务进程里仍在执行的任务误判为重启遗留任务。
+    """
+    argv = sys.argv if argv is None else argv
+    environ = os.environ if environ is None else environ
+    if "runserver" in argv:
+        return not _is_autoreload_parent(argv, environ)
+    if any(arg.endswith("manage.py") for arg in argv):
+        return False
+    return True
+
+
 def _configure_sqlite(sender, connection, **kwargs):
     """SQLite 连接建立时打开 WAL。
 
@@ -89,28 +105,32 @@ class StocksConfig(AppConfig):
             logger.info("runserver 自动重载父进程，调度线程交由子进程启动")
             return
 
-        # 启动期不阻塞服务：任何失败都只记日志，服务照常可用
-        try:
-            from views.data_archive_api import recover_archive_jobs
+        # 只有实际服务进程可以回收进程内后台任务。管理命令虽然也会执行
+        # AppConfig.ready()，但它们没有装载线程，贸然恢复会把另一个服务进程里
+        # 正在运行的任务误标为中断。
+        if _is_service_process():
+            # 启动期不阻塞服务：任何失败都只记日志，服务照常可用
+            try:
+                from views.data_archive_api import recover_archive_jobs
 
-            logger.info("归档任务启动恢复: %s", recover_archive_jobs())
-        except OperationalError as exc:
-            # ``ready()`` also runs before ``migrate`` creates the app tables.
-            # Recovery is retried on the first real service process after migration.
-            logger.info("归档任务恢复跳过，数据库尚未完成迁移: %s", exc)
-        except Exception as exc:
-            logger.error("恢复归档任务失败: %s", exc)
+                logger.info("归档任务启动恢复: %s", recover_archive_jobs())
+            except OperationalError as exc:
+                # ``ready()`` also runs before ``migrate`` creates the app tables.
+                # Recovery is retried on the first real service process after migration.
+                logger.info("归档任务恢复跳过，数据库尚未完成迁移: %s", exc)
+            except Exception as exc:
+                logger.error("恢复归档任务失败: %s", exc)
 
-        # CSV → ClickHouse 装载同样跑在进程内的 daemon 线程里，重启后库里会留下
-        # queued/running 的僵尸行，界面一直显示「排队中」且队列不再推进。
-        try:
-            from views.restore_backup import recover_load_jobs
+            # CSV → ClickHouse 装载同样跑在进程内的 daemon 线程里，重启后库里会留下
+            # queued/running 的僵尸行，界面一直显示「排队中」且队列不再推进。
+            try:
+                from views.restore_backup import recover_load_jobs
 
-            logger.info("装载任务启动恢复: %s", recover_load_jobs())
-        except OperationalError as exc:
-            logger.info("装载任务恢复跳过，数据库尚未完成迁移: %s", exc)
-        except Exception as exc:
-            logger.error("恢复装载任务失败: %s", exc)
+                logger.info("装载任务启动恢复: %s", recover_load_jobs())
+            except OperationalError as exc:
+                logger.info("装载任务恢复跳过，数据库尚未完成迁移: %s", exc)
+            except Exception as exc:
+                logger.error("恢复装载任务失败: %s", exc)
 
         try:
             # 先注册计划再启动调度线程，否则首次启动时调度器可能查不到任何计划。

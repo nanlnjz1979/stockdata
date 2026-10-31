@@ -1,6 +1,6 @@
 """无成交名单采集、覆盖护栏与调度测试。"""
 
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, TestCase
@@ -110,6 +110,22 @@ class SyncStockNoTradeTests(TestCase):
             "missing": [code for code in codes if code not in mapping],
             "duplicates": [],
         }
+
+    @patch(
+        "stocks.tasks.stock_no_trade.timezone.now",
+        return_value=datetime(2026, 10, 29, 15, 10),
+    )
+    def test_sync_defaults_to_local_date_with_use_tz_false(self, _now):
+        result = sync_stock_no_trade(
+            fetch=self.fetch({
+                "600200": quote("600200", quote_time="20261029150000"),
+                "000001": quote("000001", quote_time="20261029150000"),
+            }),
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(result["trade_date"], "2026-10-29")
+        self.assertEqual(result["status"], "success")
 
     def test_success_replaces_rows_and_writes_one_run_per_market(self):
         result = sync_stock_no_trade(
@@ -301,6 +317,18 @@ class FetchBatchTests(SimpleTestCase):
 
 
 class TradingDayJobTests(SimpleTestCase):
+    @patch(
+        "stocks.tasks.stock_no_trade.timezone.now",
+        return_value=datetime(2026, 10, 29, 15, 10),
+    )
+    @patch("stocks.tasks.stock_no_trade.is_trading_day", return_value=False)
+    def test_job_defaults_to_local_date_with_use_tz_false(
+        self, _is_trading_day, _now
+    ):
+        result = sync_stock_no_trade_job(fetch=MagicMock())
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["trade_date"], "2026-10-29")
+
     @patch("stocks.tasks.stock_no_trade.is_trading_day", return_value=False)
     def test_non_trading_day_is_skipped_without_fetching(self, _is_trading_day):
         result = sync_stock_no_trade_job(trade_date=TRADE_DATE, fetch=MagicMock())

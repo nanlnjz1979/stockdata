@@ -19,7 +19,7 @@
 import hashlib
 import logging
 import re
-from typing import Dict, Mapping
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from stocks.manifest_hash import canonical_json
 
@@ -188,3 +188,192 @@ def components_ddl_sha256(conn, tables: Mapping[str, str],
         resolved[mode] = normalized
 
     return _ddl_digest({"database": database, "components": resolved})
+
+
+def fetch_database_objects(conn, database: str = DEFAULT_DATABASE) -> List[Dict[str, Any]]:
+    """读取库内全部可见对象及引擎。
+
+    结构目录必须覆盖整个库，而不是只覆盖当前数据集使用的三张表。查询结果按对象名
+    排序，保证不同进程生成的 Manifest 逐字节稳定。
+    """
+    _require_identifier(database, "database")
+    try:
+        rows = conn.execute(
+            "SELECT name, engine FROM system.tables "
+            "WHERE database = %(database)s ORDER BY name",
+            {"database": database},
+        )
+    except Exception as exc:
+        raise DdlIntrospectionError(f"无法读取 {database} 的对象列表: {exc}") from exc
+
+    objects = []
+    for row in rows or []:
+        if len(row) < 2:
+            raise DdlIntrospectionError(f"{database} 的 system.tables 返回了不完整行")
+        name = _require_identifier(str(row[0]), "object")
+        objects.append({"name": name, "engine": str(row[1] or "")})
+    return objects
+
+
+def fetch_database_columns(conn, database: str = DEFAULT_DATABASE) -> Dict[str, List[Dict[str, Any]]]:
+    """读取库内全部对象的列顺序、类型、默认值和注释。"""
+    _require_identifier(database, "database")
+    try:
+        rows = conn.execute(
+            "SELECT table, position, name, type, default_kind, default_expression, comment "
+            "FROM system.columns WHERE database = %(database)s ORDER BY table, position",
+            {"database": database},
+        )
+    except Exception as exc:
+        raise DdlIntrospectionError(f"无法读取 {database} 的列结构: {exc}") from exc
+
+    columns: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows or []:
+        if len(row) < 7:
+            raise DdlIntrospectionError(f"{database} 的 system.columns 返回了不完整行")
+        table = _require_identifier(str(row[0]), "object")
+        columns.setdefault(table, []).append({
+            "position": int(row[1]),
+            "name": str(row[2]),
+            "type": str(row[3]),
+            "defaultKind": str(row[4] or ""),
+            "defaultExpression": str(row[5] or ""),
+            "comment": str(row[6] or ""),
+        })
+    return columns
+
+
+def _object_type(name: str, engine: str) -> str:
+    if engine == "View" or name.endswith("_v"):
+        return "view"
+    if "View" in engine:
+        return "materialized_view"
+    if engine == "Dictionary":
+        return "dictionary"
+    return "table"
+
+
+def _semantic_metadata(name: str) -> Dict[str, Any]:
+    """为已知对象声明用途与时点限制；未知对象明确标为 unclassified/unknown。"""
+    daily_prefixes = ("stock_daily", "etf_daily", "index_daily")
+    if name.startswith(daily_prefixes):
+        return {"role": "daily_market_data", "pointInTimeSafe": True, "limitations": []}
+    if name.startswith("stock_fin"):
+        return {
+            "role": "financial",
+            "pointInTimeSafe": False,
+            "limitations": ["缺少公告日或可见时间，不能直接用于时点安全的财务因子"],
+        }
+    if name.startswith(("sw_index", "sw_industry_data", "sw_industry_stocks")):
+        return {
+            "role": "industry_reference",
+            "pointInTimeSafe": False,
+            "limitations": ["行业成分表可能是当前映射，不能视为历史成分快照"],
+        }
+    if name.startswith(("stock_index", "stock_info", "etf_info", "fq_factor", "etf_fq_factor")):
+        return {
+            "role": "security_reference",
+            "pointInTimeSafe": False,
+            "limitations": ["需按具体字段确认生效时间和历史版本"],
+        }
+    if name.startswith("cn_trade_calendar"):
+        return {"role": "trading_calendar", "pointInTimeSafe": True, "limitations": []}
+    if name == "stock_data":
+        return {
+            "role": "mixed_wide_table",
+            "pointInTimeSafe": False,
+            "limitations": ["价格、分类、估值和财务字段混合，时点语义未统一"],
+        }
+    if name.startswith("dataset_") or name.startswith("csv_archive"):
+        return {"role": "dataset_control", "pointInTimeSafe": False, "limitations": []}
+    return {
+        "role": "unclassified",
+        "pointInTimeSafe": False,
+        "limitations": ["尚未声明字段级时点语义"],
+    }
+
+
+def _normalize_object_names(object_names: Optional[Iterable[str]]) -> Optional[Tuple[str, ...]]:
+    if object_names is None:
+        return None
+    if isinstance(object_names, str):
+        raise DdlIntrospectionError("object_names 必须是对象名集合，不能是字符串")
+    try:
+        requested = [_require_identifier(name, "object") for name in object_names]
+    except TypeError as exc:
+        raise DdlIntrospectionError("object_names 必须是可迭代的对象名集合") from exc
+    if not requested:
+        raise DdlIntrospectionError("object_names 不能为空")
+    if len(requested) != len(set(requested)):
+        raise DdlIntrospectionError("object_names 不能包含重复对象")
+    return tuple(sorted(requested))
+
+
+def collect_structure_catalog(
+    conn,
+    database: str = DEFAULT_DATABASE,
+    *,
+    object_names: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """收集数据集对象的完整、确定性结构目录。
+
+    目录包含对象类型、引擎、按顺序排列的列、规范化 DDL、单对象 DDL hash 和时点
+    语义。行数不属于结构身份，因此不进入 ``catalogHash``。传入
+    ``object_names`` 时只收录该数据集拥有的对象；不传时保留全库内省能力供运维工具
+    使用。
+    """
+    _require_identifier(database, "database")
+    all_objects = fetch_database_objects(conn, database)
+    requested = _normalize_object_names(object_names)
+    if requested is None:
+        objects = all_objects
+    else:
+        by_name = {item["name"]: item for item in all_objects}
+        missing = [name for name in requested if name not in by_name]
+        if missing:
+            raise DdlIntrospectionError(
+                f"{database} 缺少数据集声明的对象: {', '.join(missing)}"
+            )
+        objects = [by_name[name] for name in requested]
+
+    columns_by_object = fetch_database_columns(conn, database)
+    selected_names = {item["name"] for item in objects}
+    catalog_objects = []
+    for item in objects:
+        name = item["name"]
+        engine = item["engine"]
+        normalized = normalize_ddl(fetch_create_statement(conn, database, name))
+        if not normalized:
+            raise DdlIntrospectionError(f"{database}.{name} 规范化后为空")
+        semantics = _semantic_metadata(name)
+        catalog_objects.append({
+            "name": name,
+            "objectType": _object_type(name, engine),
+            "engine": engine,
+            "columns": columns_by_object.get(name, []) if name in selected_names else [],
+            "ddl": normalized,
+            "ddlHash": _ddl_digest({
+                "database": database,
+                "table": name,
+                "ddl": normalized,
+            }),
+            "semanticRole": semantics["role"],
+            "pointInTimeSafe": semantics["pointInTimeSafe"],
+            "limitations": semantics["limitations"],
+        })
+
+    catalog = {"database": database, "objects": catalog_objects}
+    catalog["catalogHash"] = structure_catalog_sha256(catalog)
+    return catalog
+
+
+def structure_catalog_sha256(catalog: Mapping[str, Any]) -> str:
+    """计算结构目录摘要；键顺序和空白不影响结果，对象顺序由生成器固定。"""
+    if not isinstance(catalog, Mapping):
+        raise DdlIntrospectionError("结构目录必须是对象")
+    payload = dict(catalog)
+    payload.pop("catalogHash", None)
+    objects = payload.get("objects")
+    if not isinstance(objects, list) or not objects:
+        raise DdlIntrospectionError("结构目录 objects 不能为空")
+    return _ddl_digest(payload)

@@ -23,10 +23,21 @@ class FakeConn:
     def __init__(self, count=100):
         self.count = count
         self.rows = []
+        self.created_views = []
+        self.objects = {
+            "stock_daily": "ReplacingMergeTree",
+            "fq_factor": "ReplacingMergeTree",
+            "stock_daily_v": "View",
+            "stock_daily_qfq_v": "View",
+            "stock_daily_hfq_v": "View",
+        }
 
     def execute(self, sql, params=None, *args, **kwargs):
         stripped = " ".join(sql.split())
         if stripped.startswith("CREATE TABLE"):
+            return []
+        if stripped.startswith("CREATE VIEW"):
+            self.created_views.append(stripped)
             return []
         if stripped.startswith("INSERT INTO"):
             self.rows.append(tuple(params[0]))
@@ -39,13 +50,57 @@ class FakeConn:
                        and (version is None or r[1] == version)]
             matched.reverse()
             return [tuple(r[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9)) for r in matched]
+        if stripped.startswith("SELECT name, engine, total_rows, create_table_query"):
+            return [
+                (
+                    name,
+                    engine,
+                    self.count,
+                    (
+                        f"CREATE VIEW default.{name} AS "
+                        "SELECT * FROM default.stock_daily"
+                        if engine == "View"
+                        else f"CREATE TABLE default.{name} (code String) "
+                        "ENGINE = ReplacingMergeTree ORDER BY code"
+                    ),
+                )
+                for name, engine in sorted(self.objects.items())
+            ]
+        if stripped.startswith("SELECT name, engine FROM system.tables"):
+            return [(name, engine) for name, engine in sorted(self.objects.items())]
+        if stripped.startswith("SELECT table, position"):
+            return [
+                (name, position, column, "String", "", "", "")
+                for name in sorted(self.objects)
+                for position, column in enumerate(
+                    ["code", "date", "open", "high", "low", "close", "volume"],
+                    start=1,
+                )
+            ]
         if stripped.startswith("SELECT count()"):
             return [(self.count,)]
+        if stripped.startswith("SELECT toString(max(_version))"):
+            return [("101" if ".fq_factor" in stripped else "202",)]
+        if stripped.startswith("SELECT as_select FROM system.tables"):
+            return []
         if stripped.startswith("SELECT min(date)"):
             return [(START, END)]
+        if stripped.startswith("SELECT date FROM"):
+            return []
+        if stripped.startswith("SELECT r.code"):
+            return []
+        if stripped.startswith("SELECT 1 FROM"):
+            return [(1,)] if self.count else []
         if stripped.startswith("DESCRIBE"):
-            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
+            return [(c,) for c in [
+                "code", "date", "open", "high", "low", "close", "volume", "_version",
+            ]]
         if stripped.startswith("SHOW CREATE"):
+            table = stripped.split()[-1].split(".")[-1]
+            if self.objects.get(table) == "View":
+                return [
+                    (f"CREATE VIEW default.{table} AS SELECT * FROM default.stock_daily",)
+                ]
             return [("CREATE TABLE t(a Int)",)]
         raise RuntimeError(f"unexpected SQL: {sql}")
 
@@ -108,6 +163,24 @@ class SuccessfulPublishTests(CommandTestCase):
                               "releases", "2026-08-11", "manifest.json")
         self.assertTrue(os.path.exists(target))
 
+    def test_default_publish_creates_versioned_execution_views(self):
+        self.run_command()
+        target = os.path.join(self.base, "datasets", "cn-stock-daily",
+                              "releases", "2026-08-11", "manifest.json")
+        with open(target, encoding="utf-8") as manifest_file:
+            import json
+            manifest = json.load(manifest_file)
+
+        self.assertEqual(manifest["storageMode"], "versioned_view")
+        self.assertEqual(manifest["sourceCutoffs"], {
+            "fq_factor": "101",
+            "stock_daily": "202",
+        })
+        self.assertEqual(set(manifest["executionMappings"]["daily"]), {
+            "none", "qfq", "hfq",
+        })
+        self.assertEqual(len(self.conn.created_views), 3)
+
     def test_quality_status_reported(self):
         self.run_command()
         self.assertIn("质量检查: passed", self.output)
@@ -124,6 +197,7 @@ class DryRunTests(CommandTestCase):
         self.assertIn("dry-run", self.output)
         self.assertFalse(os.path.exists(os.path.join(self.base, "datasets")))
         self.assertEqual(self.conn.rows, [])
+        self.assertEqual(self.conn.created_views, [])
 
     def test_dry_run_prints_manifest(self):
         self.run_command("--dry-run")

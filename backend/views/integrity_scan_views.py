@@ -111,7 +111,9 @@ class IntegrityRunsView(APIView):
             limit = min(200, max(1, int(request.GET.get('limit', 30))))
         except (TypeError, ValueError):
             limit = 30
-        runs = IntegrityRun.objects.order_by('-id')[:limit]
+        runs = IntegrityRun.objects.filter(
+            kind=IntegrityRun.KIND_MARKET
+        ).order_by('-id')[:limit]
         return Response({'success': True, 'items': [_run_summary(r) for r in runs]})
 
 
@@ -119,7 +121,9 @@ class IntegrityRunDetailView(APIView):
     """单次运行汇总 + 分页问题明细。"""
 
     def get(self, request, run_id):
-        run = IntegrityRun.objects.filter(pk=run_id).first()
+        run = IntegrityRun.objects.filter(
+            pk=run_id, kind=IntegrityRun.KIND_MARKET
+        ).first()
         if not run:
             return Response({'success': False, 'message': '未找到该次巡检'},
                             status=status.HTTP_404_NOT_FOUND)
@@ -153,7 +157,9 @@ class IntegrityRunExportView(APIView):
     """导出某次运行的问题明细为 CSV。"""
 
     def get(self, request, run_id):
-        run = IntegrityRun.objects.filter(pk=run_id).first()
+        run = IntegrityRun.objects.filter(
+            pk=run_id, kind=IntegrityRun.KIND_MARKET
+        ).first()
         if not run:
             return Response({'success': False, 'message': '未找到该次巡检'},
                             status=status.HTTP_404_NOT_FOUND)
@@ -182,7 +188,9 @@ class IntegrityRunRepairView(APIView):
     """
 
     def post(self, request, run_id):
-        run = IntegrityRun.objects.filter(pk=run_id).first()
+        run = IntegrityRun.objects.filter(
+            pk=run_id, kind=IntegrityRun.KIND_MARKET
+        ).first()
         if not run:
             return Response({'success': False, 'message': '未找到该次巡检'},
                             status=status.HTTP_404_NOT_FOUND)
@@ -219,7 +227,9 @@ class IntegrityTrendView(APIView):
         except (TypeError, ValueError):
             days = 30
 
-        runs = IntegrityRun.objects.order_by('-id')[:days]
+        runs = IntegrityRun.objects.filter(
+            kind=IntegrityRun.KIND_MARKET
+        ).order_by('-id')[:days]
         items = []
         for run in reversed(list(runs)):  # 时间正序，便于画图
             checked = run.checked or 0

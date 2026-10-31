@@ -88,6 +88,13 @@ _health = {
     "last_tick_at": None,
 }
 
+# 僵尸记录清理不能只在启动时执行：如果启动时记录尚未达到阈值，而进程之后
+# 长期不重启，旧进程遗留的「运行中」记录会永久不结束。每小时检查一次既能让
+# 记录在超过阈值后自动收敛，也避免每 30 秒都产生一次数据库写查询。
+STALE_CLEANUP_INTERVAL = timedelta(hours=1)
+_stale_cleanup_lock = threading.Lock()
+_last_stale_cleanup_at = None
+
 
 def _reset_health():
     """启动调度线程时把健康状态清零（模块级状态，测试间也要复位）。"""
@@ -432,7 +439,8 @@ def close_stale_runs(older_than_hours=STALE_RUN_HOURS, now=None):
     ``ManualJobView`` 的「已有任务在跑」判断命中（虽然有按 func 的孤儿判死兜底，
     但那是逐条判断、只对自己那个 func 生效）。
 
-    只在调度线程启动时调用一次：僵尸记录总是伴随一次崩溃产生，重启即清。
+    由启动流程和调度线程按固定间隔调用：僵尸记录通常伴随崩溃产生，但启动时
+    尚未达到阈值的记录需要由后续周期检查继续收口。
     """
     from stocks.models import TaskRun
 
@@ -445,6 +453,24 @@ def close_stale_runs(older_than_hours=STALE_RUN_HOURS, now=None):
         logger.warning("[调度器] 清理了 %d 条僵尸执行记录（超过 %s 小时未结束）",
                        count, older_than_hours)
     return count
+
+
+def _maybe_close_stale_runs(now=None):
+    """按固定间隔清理僵尸执行记录；失败时等待下个间隔再重试。"""
+    global _last_stale_cleanup_at
+
+    now = now or timezone.now()
+    with _stale_cleanup_lock:
+        last = _last_stale_cleanup_at
+        if last is not None and now - last < STALE_CLEANUP_INTERVAL:
+            return 0
+        try:
+            count = close_stale_runs(now=now)
+        except Exception:
+            logger.exception("[调度器] 周期清理僵尸执行记录失败")
+            return 0
+        _last_stale_cleanup_at = now
+        return count
 
 
 def _record_run(job_name, func_path, args, kwargs):
@@ -473,19 +499,34 @@ def _outcome_is_success(outcome):
     return True
 
 
+def _claim_task_run(job_id, started_at=None):
+    """原子领取一条排队任务；只有把 started 从 NULL 写成功的线程继续执行。"""
+    from stocks.models import TaskRun
+
+    started_at = started_at or timezone.now()
+    return bool(
+        TaskRun.objects.filter(
+            id=job_id,
+            started__isnull=True,
+            stopped__isnull=True,
+        ).update(started=started_at)
+    )
+
+
 def _execute_job(job_id):
     """在后台线程中执行任务并回写结果。"""
     from stocks.models import TaskRun
 
     close_old_connections()
+    if not _claim_task_run(job_id):
+        logger.info("任务已被其他执行线程领取，跳过重复提交 id=%s", job_id)
+        return
+
     try:
         run = TaskRun.objects.get(id=job_id)
     except TaskRun.DoesNotExist:
         logger.warning("任务记录已不存在 id=%s", job_id)
         return
-
-    started_at = timezone.now()
-    TaskRun.objects.filter(id=job_id).update(started=started_at)
 
     success = False
     result_text = ""
@@ -556,14 +597,16 @@ def _loop():
     """
     logger.info("轻量调度器已启动，轮询间隔 %s 秒", POLL_INTERVAL_SECONDS)
     while not _stop_event.is_set():
+        now = timezone.now()
         try:
             close_old_connections()
             _tick()
         except Exception as exc:
-            _mark_tick_failure(timezone.now(), exc)
+            _mark_tick_failure(now, exc)
             _discard_connections()
         else:
-            _mark_tick_success(timezone.now())
+            _mark_tick_success(now)
+            _maybe_close_stale_runs(now=now)
         _stop_event.wait(_next_wait_seconds())
     logger.info("轻量调度器已停止")
 
@@ -597,13 +640,38 @@ def _resume_pending_queue():
         logger.info("[调度器] 队列已在运行，无需恢复: %s", result.get("message"))
 
 
+def _resume_queued_task_runs():
+    """重新提交旧进程留下的排队记录，返回提交条数。"""
+    from stocks.models import TaskRun
+
+    if _executor is None:
+        return 0
+
+    queued_ids = list(
+        TaskRun.objects.filter(
+            started__isnull=True,
+            stopped__isnull=True,
+        ).order_by("created_at", "id").values_list("id", flat=True)
+    )
+    submitted = 0
+    for run_id in queued_ids:
+        try:
+            _executor.submit(_execute_job, run_id)
+            submitted += 1
+        except Exception:
+            logger.exception("[调度器] 恢复排队任务失败 id=%s", run_id)
+    if submitted:
+        logger.warning("[调度器] 已恢复排队任务 %d 条", submitted)
+    return submitted
+
+
 def start_scheduler():
     """启动调度线程（幂等）。由 AppConfig.ready() 调用。
 
     多 worker 部署时只有拿到跨进程文件锁的进程会真正启动调度线程，其余进程记一条
     info 日志后安静退出，避免重复触发同一批定时任务。
     """
-    global _scheduler_thread, _executor, _started
+    global _scheduler_thread, _executor, _started, _last_stale_cleanup_at
 
     with _lock:
         if _started and _scheduler_thread and _scheduler_thread.is_alive():
@@ -617,11 +685,15 @@ def start_scheduler():
         _executor = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="sched-job")
         _stop_event.clear()
         _reset_health()
+        _last_stale_cleanup_at = None
         # 只由持锁进程清理：别的进程可能正在跑手动任务，不该由它来判断谁死了
+        _maybe_close_stale_runs(now=timezone.now())
+        # 上一次进程可能在写入 TaskRun 后、线程开始执行前退出。只有持锁进程
+        # 可以恢复这些记录，否则多 worker 部署会重复执行同一任务。
         try:
-            close_stale_runs()
+            _resume_queued_task_runs()
         except Exception:
-            logger.exception("[调度器] 清理僵尸执行记录失败")
+            logger.exception("[调度器] 恢复排队任务失败")
         # 只有持锁进程负责恢复队列，否则多进程部署下每个进程都会去拉一次
         try:
             _resume_pending_queue()

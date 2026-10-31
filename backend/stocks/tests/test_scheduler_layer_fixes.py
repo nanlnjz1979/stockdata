@@ -147,7 +147,10 @@ class GenerateLockTests(SimpleTestCase):
         with patch.object(incremental_update, "_GENERATE_LOCK") as lock, \
              patch("stocks.tasks.incremental_update.FileConfig.get", return_value="csv"), \
              patch("stocks.tasks.incremental_update._get_all_stocks_last_date_cvs", return_value={}), \
-             patch("global_config.stock_info.StockInfo.get_all_stocks", return_value=[]), \
+             patch(
+                 "global_config.stock_info.StockInfo.get_all_stocks",
+                 return_value=[{"code": "600000", "market": "SH"}],
+             ), \
              patch("stocks.tasks.incremental_update.latest_trading_day", return_value=date(2026, 9, 30)):
             task.generate("STOCK_Update", "desc", {})
         lock.__enter__.assert_called_once()

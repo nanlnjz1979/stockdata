@@ -17,6 +17,7 @@ from django.utils import timezone
 from stocks.models import IntegrityFinding, IntegrityRun
 from stocks.tasks import IntegrityScanTask
 from stocks.tasks.IntegrityScanTask import (
+    _check_batch,
     _check_cross_table,
     _check_one,
     _find_missing_dates,
@@ -157,40 +158,160 @@ class CheckOneTests(TestCase):
         self.assertEqual(finding['issues'][0]['code'], "stale")
 
 
+class CheckBatchTests(SimpleTestCase):
+    """批量检查：一只股票的多次读取合并为每批少量聚合查询。"""
+
+    class Conn:
+        def __init__(self, stats_rows, gap_rows=None):
+            self.stats_rows = stats_rows
+            self.gap_rows = gap_rows or []
+            self.calls = []
+
+        def execute(self, sql, params=None, *a, **kwargs):
+            self.calls.append((sql, params, kwargs))
+            if 'arrayZip' in sql:
+                return self.gap_rows
+            return self.stats_rows
+
+    def test_missing_and_quality_issues_are_returned_per_code(self):
+        conn = self.Conn([
+            ('600000', 10, date(2026, 9, 1), date(2026, 9, 30),
+             2, 1, 0, 0, 0),
+            ('600002', 5, date(2026, 9, 1), date(2026, 9, 30),
+             0, 0, 0, 0, 0),
+        ], [
+            ('600000', []),
+            ('600002', []),
+        ])
+
+        findings = _check_batch(
+            conn,
+            ['600000', '600001', '600002'],
+            {'600000': 'A', '600001': 'B', '600002': 'C'},
+            None,
+            None,
+        )
+        by_code = {finding['code']: finding for finding in findings}
+
+        self.assertEqual(set(by_code), {'600000', '600001'})
+        self.assertEqual(by_code['600000']['severity'], 'failed')
+        self.assertIn('bad_price', {i['code'] for i in by_code['600000']['issues']})
+        self.assertIn('bad_range', {i['code'] for i in by_code['600000']['issues']})
+        self.assertEqual(by_code['600001']['status'], 'missing')
+        self.assertEqual(by_code['600001']['issues'][0]['code'], 'no_data')
+
+    def test_gap_rows_are_filtered_by_trading_calendar(self):
+        conn = self.Conn(
+            [('600000', 2, date(2026, 9, 28), date(2026, 10, 9),
+              0, 0, 0, 0, 0)],
+            [('600000', [(date(2026, 9, 28), date(2026, 10, 9), 11)])],
+        )
+        calendar = {
+            date(2026, 9, 29): True,
+            date(2026, 9, 30): True,
+            date(2026, 10, 1): False,
+        }
+
+        findings = _check_batch(
+            conn, ['600000'], {'600000': 'A'}, calendar, None
+        )
+
+        self.assertEqual(len(findings), 1)
+        issue = findings[0]['issues'][0]
+        self.assertEqual(issue['code'], 'date_gap')
+        self.assertEqual(issue['dates'], ['2026-09-29', '2026-09-30'])
+
+    def test_batch_queries_use_final_and_cap_clickhouse_threads(self):
+        conn = self.Conn(
+            [('600000', 1, date(2026, 9, 30), date(2026, 9, 30),
+              0, 0, 0, 0, 0)],
+            [('600000', [])],
+        )
+
+        _check_batch(conn, ['600000'], {'600000': 'A'}, {}, None)
+
+        self.assertEqual(len(conn.calls), 2)
+        for sql, _params, kwargs in conn.calls:
+            self.assertIn('FINAL', sql)
+            self.assertEqual(kwargs['settings']['max_threads'], 2)
+
+
+class ScanBatchRuntimeTests(TestCase):
+    """扫描阶段应按批次调用批量检查，并按股票数推进进度。"""
+
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state'].update({
+            'running': False,
+            'run_id': None,
+            'thread': None,
+            'status': 'success',
+            'stage': 'done',
+        })
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def test_run_scan_processes_codes_in_configured_batches(self):
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
+        batches = []
+
+        def check_batch(conn, codes, name_map, calendar, latest_open):
+            batches.append(tuple(codes))
+            if codes[0] == '600000':
+                return [{
+                    'code': '600000',
+                    'name': 'A',
+                    'status': 'partial',
+                    'severity': 'failed',
+                    'total_records': 1,
+                    'last_date': '2026-09-30',
+                    'issues': [{'code': 'bad_price', 'message': 'bad'}],
+                }]
+            return []
+
+        codes = ['600000', '600001', '600002', '600003', '600004']
+        with patch.object(IntegrityScanTask, 'DEFAULT_SCAN_BATCH_SIZE', 2), \
+             patch.object(IntegrityScanTask, 'DEFAULT_SCAN_WORKERS', 1), \
+             patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda conn: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value={}), \
+             patch.object(IntegrityScanTask, '_check_cross_table', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_batch', side_effect=check_batch):
+            IntegrityScanTask.run_scan(run.id, codes, {code: code for code in codes})
+
+        run.refresh_from_db()
+        self.assertEqual(sorted(batches), [
+            ('600000', '600001'),
+            ('600002', '600003'),
+            ('600004',),
+        ])
+        self.assertEqual(run.checked, 5)
+        self.assertEqual(run.passed, 4)
+        self.assertEqual(run.failed, 1)
+
+
 class ScanRunPersistenceTests(TestCase):
     """一次巡检落库后，汇总与明细都写对。"""
 
     def test_persist_summary_and_findings(self):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
 
-        class Conn:
-            def __init__(self):
-                self.seq = {
-                    '600000': [
-                        [(0, None, None)],           # 无数据 -> missing
-                    ],
-                    '600001': [
-                        [(5, date(2026, 9, 1), date(2026, 9, 30))],
-                        [(date(2026, 9, 30),)],
-                        [(0, 0, 0, 0, 0)],            # 干净 -> passed（不落 finding）
-                    ],
-                }
+        def check_batch(conn, codes, name_map, calendar, latest_open):
+            if '600000' not in codes:
+                return []
+            return [{
+                'code': '600000',
+                'name': 'A',
+                'status': 'missing',
+                'severity': 'failed',
+                'total_records': 0,
+                'last_date': '',
+                'issues': [{'code': 'no_data', 'message': '没有找到日数据记录'}],
+            }]
 
-            def execute(self, sql, params=None, *a, **k):
-                code = (params or {}).get('code')
-                return self.seq.get(code, []).pop(0) if self.seq.get(code) else []
-
-        conn = Conn()
-
-        def fake_get_conn():
-            return conn
-
-        def fake_put_conn(c):
-            pass
-
-        with patch.object(IntegrityScanTask, 'get_conn', fake_get_conn), \
-             patch.object(IntegrityScanTask, 'put_conn', fake_put_conn), \
-             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None):
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_batch', side_effect=check_batch):
             IntegrityScanTask.run_scan(run.id, ['600000', '600001'], {'600000': 'A', '600001': 'B'})
 
         run.refresh_from_db()
@@ -232,15 +353,15 @@ class ScanProgressRuntimeTests(TestCase):
             observed.append(IntegrityScanTask._ctrl['state']['stage'])
             return None
 
-        def check_one(conn, code, name, calendar, latest_open):
+        def check_batch(conn, codes, name_map, calendar, latest_open):
             observed.append(IntegrityScanTask._ctrl['state']['stage'])
-            return None
+            return []
 
         with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
              patch.object(IntegrityScanTask, 'put_conn', lambda conn: None), \
              patch.object(IntegrityScanTask, '_load_calendar_dates', return_value={}), \
              patch.object(IntegrityScanTask, '_check_cross_table', side_effect=cross_table), \
-             patch.object(IntegrityScanTask, '_check_one', side_effect=check_one):
+             patch.object(IntegrityScanTask, '_check_batch', side_effect=check_batch):
             IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
 
         run.refresh_from_db()
@@ -258,11 +379,13 @@ class ScanProgressRuntimeTests(TestCase):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
         codes = [f'{index:06d}' for index in range(200)]
 
-        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+        with patch.object(IntegrityScanTask, 'DEFAULT_SCAN_BATCH_SIZE', 50), \
+             patch.object(IntegrityScanTask, 'DEFAULT_SCAN_WORKERS', 2), \
+             patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
              patch.object(IntegrityScanTask, 'put_conn', lambda conn: None), \
              patch.object(IntegrityScanTask, '_load_calendar_dates', return_value={}), \
              patch.object(IntegrityScanTask, '_check_cross_table', return_value=None), \
-             patch.object(IntegrityScanTask, '_check_one', return_value=None):
+             patch.object(IntegrityScanTask, '_check_batch', return_value=[]):
             IntegrityScanTask.run_scan(run.id, codes, {})
 
         run.refresh_from_db()
@@ -372,6 +495,27 @@ class ScanStatusSnapshotTests(TestCase):
         self.assertIsNone(data['eta_seconds'])
         self.assertTrue(data['stale'])
 
+    def test_latest_completed_run_wins_over_older_abandoned_run(self):
+        IntegrityRun.objects.create(
+            trigger='manual',
+            status=IntegrityRun.STATUS_RUNNING,
+            total=100,
+            checked=20,
+        )
+        latest = IntegrityRun.objects.create(
+            trigger='manual',
+            status=IntegrityRun.STATUS_SUCCESS,
+            total=100,
+            checked=100,
+            passed=100,
+        )
+
+        response = self.client.get('/api/stocks/integrity/scan/current')
+        data = response.json()['data']
+
+        self.assertEqual(data['run_id'], latest.id)
+        self.assertEqual(data['display_status'], 'success')
+
     def test_active_in_memory_run_returns_live_snapshot(self):
         now = timezone.now()
         IntegrityScanTask._ctrl['state'].update({
@@ -447,8 +591,10 @@ class CrossTableCheckTests(TestCase):
         def __init__(self, max_dates=None, missing=None):
             self.max_dates = max_dates or {}
             self.missing = missing or {}
+            self.calls = []
 
         def execute(self, sql, params=None, *a, **k):
+            self.calls.append(sql)
             # 精确匹配整条 SQL，避免 stock_daily 前缀撞上 stock_daily_qfq_v
             normalized = sql.strip()
             for table, value in self.max_dates.items():
@@ -456,6 +602,10 @@ class CrossTableCheckTests(TestCase):
                     return [(value,)] if value is not None else [(None,)]
             for table, codes in self.missing.items():
                 if f"DISTINCT code FROM {table}" in sql:
+                    if normalized.startswith('SELECT count()'):
+                        return [(len(codes),)]
+                    if 'LIMIT 1000' in sql:
+                        codes = codes[:1000]
                     return [(c,) for c in codes]
             return []
 
@@ -562,6 +712,31 @@ class CrossTableCheckTests(TestCase):
         self.assertEqual(industry['codes'], ['600010', '600011', '600012'])
         self.assertEqual(finding['severity'], 'warning')
 
+    def test_index_check_uses_stock_universe_and_reports_full_count(self):
+        sample = [f"600{i:03d}" for i in range(1000)]
+        conn = self.Conn(
+            max_dates={
+                'stock_daily': date(2026, 9, 30),
+                'stock_daily_qfq_v': date(2026, 9, 30),
+                'stock_daily_hfq_v': date(2026, 9, 30),
+            },
+            missing={
+                'sw_industry_stocks': [],
+                'stock_index': sample + [f"688{i:03d}" for i in range(200)],
+            },
+        )
+
+        finding = _check_cross_table(conn, None, None)
+
+        index = next(i for i in finding['issues'] if i['code'] == 'index_missing_data')
+        self.assertEqual(index['count'], 1200)
+        self.assertEqual(len(index['codes']), 1000)
+        self.assertTrue(index['codes_truncated'])
+        self.assertIn('1200 只', index['message'])
+        index_queries = [sql for sql in conn.calls if 'FROM stock_index' in sql]
+        self.assertTrue(index_queries)
+        self.assertTrue(all('DISTINCT code FROM stock_info' in sql for sql in index_queries))
+
 
 class CrossTableInRunTests(TestCase):
     """跨表 finding 作为一条特殊记录写入某次运行。"""
@@ -582,7 +757,7 @@ class CrossTableInRunTests(TestCase):
              patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
              patch.object(IntegrityScanTask, '_load_calendar_dates',
                           return_value={date(2026, 9, 30): True}), \
-             patch.object(IntegrityScanTask, '_check_one', return_value=None):
+             patch.object(IntegrityScanTask, '_check_batch', return_value=[]):
             IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
 
         findings = IntegrityFinding.objects.filter(run=run)
@@ -618,7 +793,7 @@ class ShutdownRaceTests(TestCase):
         with patch.object(IntegrityScanTask, 'get_conn', lambda: Conn()), \
              patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
              patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
-             patch.object(IntegrityScanTask, '_check_one', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_batch', return_value=[]), \
              patch.object(IntegrityScanTask, 'ThreadPoolExecutor', ShutdownExecutor):
             IntegrityScanTask.run_scan(run.id, ['600000'], {'600000': 'A'})
 
@@ -680,13 +855,13 @@ class ScanErrorCountingTests(TestCase):
     def test_exception_counted_as_error(self):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
 
-        def boom(conn, code, name, calendar, latest_open):
+        def boom(conn, codes, name_map, calendar, latest_open):
             raise RuntimeError("clickhouse down")
 
         with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
              patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
              patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
-             patch.object(IntegrityScanTask, '_check_one', side_effect=boom):
+             patch.object(IntegrityScanTask, '_check_batch', side_effect=boom):
             IntegrityScanTask.run_scan(run.id, ['600000', '600001'], {'600000': 'A', '600001': 'B'})
 
         run.refresh_from_db()

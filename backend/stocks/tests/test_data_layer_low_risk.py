@@ -96,6 +96,9 @@ class MakeSymbolTests(SimpleTestCase):
     def test_sz_b_share_prefix(self):
         self.assertEqual(make_symbol("200011"), "sz200011")
 
+    def test_sh_star_market_cd_prefix(self):
+        self.assertEqual(make_symbol("689009"), "sh689009")
+
     def test_known_prefixes_unchanged(self):
         self.assertEqual(make_symbol("600000"), "sh600000")
         self.assertEqual(make_symbol("000001"), "sz000001")

@@ -36,6 +36,9 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# 依赖检查公共函数（离线优先，避免每次启动访问 PyPI 触发代理报警）
+source "$SCRIPT_DIR/deps_helper.sh"
+
 stop_port_processes() {
     local port="$1"
     local service_name="$2"
@@ -93,20 +96,17 @@ activate_venv() {
 }
 
 # 安装依赖
+#   默认：离线优先，依赖齐全时完全不联网；
+#   $1 = 1：手动安装模式，跳过缓存并执行完整在线安装。
 install_dependencies() {
     log_info "检查并安装后端依赖..."
-    
+
     activate_venv
-    
-    pip install --upgrade pip
-    
-    pip install -r "$BACKEND_DIR/requirements.txt"
-    if [ $? -ne 0 ]; then
+
+    if ! stockdata_ensure_dependencies "${1:-0}"; then
         log_error "安装依赖失败"
         exit 1
     fi
-    
-    log_info "依赖安装成功"
 }
 
 # 初始化数据库
@@ -256,6 +256,8 @@ show_help() {
     echo "  help      显示此帮助信息"
     echo ""
     echo "注意: 脚本会自动检测项目目录结构，确保脚本位于项目根目录下"
+    echo "  启动时依赖默认走离线校验，齐全则不联网；仅 install 命令会联网安装"
+    echo "  环境变量 STOCKDATA_SKIP_PIP=1 可完全跳过依赖检查与安装"
     echo ""
     echo "示例:"
     echo "  $0 start    # 启动所有服务"
@@ -368,7 +370,11 @@ main() {
             
         install)
             check_venv
-            install_dependencies
+            activate_venv
+            # 仅手动安装时升级 pip，快速失败且不刷屏；失败不影响项目运行
+            pip install --upgrade pip --retries 1 --timeout 10 --disable-pip-version-check \
+                >/dev/null 2>&1 || log_warning "pip 升级跳过（网络/代理不可用），不影响项目运行"
+            install_dependencies 1
             ;;
             
         init)

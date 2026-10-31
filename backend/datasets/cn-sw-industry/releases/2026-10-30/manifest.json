@@ -1,0 +1,640 @@
+{
+  "adjustmentModes": [],
+  "capabilities": {
+    "backtestDailyExecution": false,
+    "catalogOnly": true
+  },
+  "commonBacktestEnd": "2026-10-29",
+  "components": {
+    "industry": {
+      "database": "default",
+      "tables": [
+        "sw_index",
+        "sw_index_v",
+        "sw_industry_data",
+        "sw_industry_data_v",
+        "sw_industry_stocks",
+        "sw_industry_stocks_v"
+      ]
+    }
+  },
+  "coverage": {
+    "end": "2026-10-29",
+    "start": "2010-01-01"
+  },
+  "datasetId": "cn-sw-industry",
+  "executionMappings": {
+    "auxiliary": {
+      "industryClassification": "qv_cc2b316e6e17bf3879b2_sw_industry_data_v",
+      "industryConstituents": "qv_f7c3b745470c908e9b76_sw_industry_stocks_v",
+      "industryIndex": "qv_583f2c646d04de9a6cd3_sw_index_v"
+    },
+    "daily": {}
+  },
+  "frequency": "1d",
+  "generatedAt": "2026-10-30T23:37:59+08:00",
+  "latestCompleteTradingDate": "2026-10-29",
+  "manifestHash": "sha256:066fa92f7606763f23c891650a65717618da21e217a1bfb2b33d3b0aa05678e8",
+  "market": "CN_A_SHARE",
+  "pointInTime": {
+    "financials": false,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-30",
+  "rowCounts": {
+    "sw_index": 595841,
+    "sw_index_v": 595841,
+    "sw_industry_data": 10954,
+    "sw_industry_data_v": 10954,
+    "sw_industry_stocks": 5213,
+    "sw_industry_stocks_v": 5213
+  },
+  "schemaVersion": "v2",
+  "sourceCutoffs": {
+    "sw_index": "1793282232592000000",
+    "sw_industry_data": "1793111778490000334",
+    "sw_industry_stocks": "1793133056169004717"
+  },
+  "sourceType": "clickhouse",
+  "storageMode": "versioned_view",
+  "structureCatalog": {
+    "catalogHash": "sha256:08cea664c9967d85b64417593db7d734067221a693dac3c91a6b79c347466368",
+    "database": "default",
+    "objects": [
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "IndustryCode",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "indexClose",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pctChange",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnoverRate",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgPrice",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amountRatio",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "floatMv",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgFloatMv",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividendYield",
+            "position": 13,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64())",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 14,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_index(`IndustryCode` String,`date` DateTime,`indexClose` Float64,`volume` Float64,`pctChange` Float64,`turnoverRate` Float64,`pe` Float64,`pb` Float64,`avgPrice` Float64,`amountRatio` Float64,`floatMv` Float64,`avgFloatMv` Float64,`dividendYield` Float64,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64())) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(IndustryCode,date) ORDER BY(IndustryCode,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:4ecd04adca0886662544758ddc7bd3c20e02b2053f0330bc65a0901f1a3e5f37",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_index",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "IndustryCode",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "indexClose",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "volume",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pctChange",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "turnoverRate",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pe",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgPrice",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "amountRatio",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "floatMv",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "avgFloatMv",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "dividendYield",
+            "position": 13,
+            "type": "Float64"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_index_v(`IndustryCode` String,`date` DateTime,`indexClose` Float64,`volume` Float64,`pctChange` Float64,`turnoverRate` Float64,`pe` Float64,`pb` Float64,`avgPrice` Float64,`amountRatio` Float64,`floatMv` Float64,`avgFloatMv` Float64,`dividendYield` Float64) AS SELECT IndustryCode,date,argMax(indexClose,_version) AS indexClose,argMax(volume,_version) AS volume,argMax(pctChange,_version) AS pctChange,argMax(turnoverRate,_version) AS turnoverRate,argMax(pe,_version) AS pe,argMax(pb,_version) AS pb,argMax(avgPrice,_version) AS avgPrice,argMax(amountRatio,_version) AS amountRatio,argMax(floatMv,_version) AS floatMv,argMax(avgFloatMv,_version) AS avgFloatMv,argMax(dividendYield,_version) AS dividendYield FROM default.sw_index GROUP BY IndustryCode,date",
+        "ddlHash": "sha256:189de5aaa66a88b1b262c0244c5290a014b45f40b223ddcf70837f97440a8480",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_index_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "parent_industry",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "component_count",
+            "position": 4,
+            "type": "Int32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_pe",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "ttm_pe",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb_ratio",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_dividend_yield",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "timestamp",
+            "position": 9,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 10,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_industry_data(`industry_code` String,`industry_name` String,`parent_industry` String,`component_count` Int32,`static_pe` Float64,`ttm_pe` Float64,`pb_ratio` Float64,`static_dividend_yield` Float64,`timestamp` DateTime,`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY(industry_code,timestamp) TTL timestamp + toIntervalYear(10) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:06dc0d3189306079e6cdbf4807e4170b618e2419b6421c6ccb51ffefb6dbc5d3",
+        "engine": "MergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_data",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "industry_name",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "parent_industry",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "component_count",
+            "position": 4,
+            "type": "Int32"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_pe",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "ttm_pe",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "pb_ratio",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "static_dividend_yield",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "timestamp",
+            "position": 9,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_industry_data_v(`industry_code` String,`industry_name` String,`parent_industry` String,`component_count` Int32,`static_pe` Float64,`ttm_pe` Float64,`pb_ratio` Float64,`static_dividend_yield` Float64,`timestamp` DateTime) AS SELECT industry_code,argMax(industry_name,_version) AS industry_name,argMax(parent_industry,_version) AS parent_industry,argMax(component_count,_version) AS component_count,argMax(static_pe,_version) AS static_pe,argMax(ttm_pe,_version) AS ttm_pe,argMax(pb_ratio,_version) AS pb_ratio,argMax(static_dividend_yield,_version) AS static_dividend_yield,argMax(timestamp,_version) AS timestamp FROM default.sw_industry_data GROUP BY industry_code",
+        "ddlHash": "sha256:f7b46ba97dc007cf71adadc7002a285da6f2579af02f13fa42645a75573d39b6",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_data_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "stock_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "LowCardinality(String)"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "now()",
+            "defaultKind": "DEFAULT",
+            "name": "update_time",
+            "position": 7,
+            "type": "DateTime"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 8,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.sw_industry_stocks(`code` String,`market` LowCardinality(String),`stock_name` String,`sw_first_level` LowCardinality(String),`sw_second_level` LowCardinality(String),`sw_third_level` LowCardinality(String),`update_time` DateTime DEFAULT now(),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) ORDER BY code SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:1a151d8c10fa960bd11cc03267c35e815d386903a3d8e35cbb9585ef96d0844c",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_stocks",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      },
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "market",
+            "position": 2,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "stock_name",
+            "position": 3,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_first_level",
+            "position": 4,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_second_level",
+            "position": 5,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "sw_third_level",
+            "position": 6,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "update_time",
+            "position": 7,
+            "type": "DateTime"
+          }
+        ],
+        "ddl": "CREATE VIEW default.sw_industry_stocks_v(`code` String,`market` String,`stock_name` String,`sw_first_level` String,`sw_second_level` String,`sw_third_level` String,`update_time` DateTime) AS SELECT code,toString(argMax(market,_version)) AS market,argMax(stock_name,_version) AS stock_name,toString(argMax(sw_first_level,_version)) AS sw_first_level,toString(argMax(sw_second_level,_version)) AS sw_second_level,toString(argMax(sw_third_level,_version)) AS sw_third_level,max(update_time) AS update_time FROM default.sw_industry_stocks GROUP BY code",
+        "ddlHash": "sha256:dfdecb3e9bb5e931bf470c0529d7c66aa0f438a778e67d0c0c11b26c4c5b4084",
+        "engine": "View",
+        "limitations": [
+          "行业成分表可能是当前映射，不能视为历史成分快照"
+        ],
+        "name": "sw_industry_stocks_v",
+        "objectType": "view",
+        "pointInTimeSafe": false,
+        "semanticRole": "industry_reference"
+      }
+    ]
+  },
+  "timeZone": "Asia/Shanghai"
+}

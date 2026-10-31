@@ -33,7 +33,9 @@ class RecordOutcomeTests(SimpleTestCase):
 
     def _cleanup(self):
         _queue_ctrl['consecutive_failures'] = {}
-        _queue_ctrl['state'].pop('circuit_break_message', None)
+        # 重置为空串而不是 pop：模块级 state 是进程内共享的，pop 掉键会
+        # 污染同进程里后续跑的测试（test_queue_alert_surface 断言键存在）。
+        _queue_ctrl['state']['circuit_break_message'] = ''
 
     def test_failures_accumulate_until_limit(self):
         self.assertFalse(_record_task_outcome('ETF_Update', False))

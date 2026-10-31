@@ -35,6 +35,6 @@ AS SELECT
     s.low / f.qfq AS low,
     s.volume,
     s.amount
-FROM default.etf_daily AS s
+FROM default.etf_daily AS s FINAL
 ASOF INNER JOIN default.etf_fq_factor AS f FINAL
 ON s.code = f.code AND s.date >= f.date;

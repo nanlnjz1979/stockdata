@@ -68,6 +68,7 @@ class AdjustFactorGenerateView(APIView):
       - 默认按手工触发处理：无视「周六/过期」限制，全量生成
       - ``force=0``：改按定时计划的口径，非周六且因子未过期时返回 0 个
       - ``dry_run=1``：只预览将生成的条数
+      - ``codes=688111,688001``：只补指定代码；缺省时仍全量生成
 
     抓取只写 CSV，装载要等队列跑空后统一做，所以界面上看到「队列执行完成」
     之后数据才真正进 ClickHouse。
@@ -82,8 +83,20 @@ class AdjustFactorGenerateView(APIView):
         dry_run = str(
             request.query_params.get("dry_run") or data.get("dry_run") or ""
         ).lower() in ("1", "true", "yes")
+        raw_codes = request.query_params.get("codes") or data.get("codes")
+        if isinstance(raw_codes, str):
+            codes = [code.strip() for code in raw_codes.split(',') if code.strip()]
+        elif isinstance(raw_codes, (list, tuple, set)):
+            codes = [str(code).strip() for code in raw_codes if str(code).strip()]
+        elif raw_codes is None:
+            codes = []
+        else:
+            codes = [str(raw_codes).strip()]
         # 缺省视为手工触发；只有显式 force=0 才退回「周六/过期」的定时口径
         force = raw_force.lower() not in ("0", "false", "no")
+        params = {"force": True} if force else {}
+        if codes:
+            params["codes"] = list(dict.fromkeys(codes))
 
         conn = None
         try:
@@ -92,7 +105,7 @@ class AdjustFactorGenerateView(APIView):
             result = AdjustFactorTask(orm).generate(
                 AdjustFactorTask.taskID(),
                 "刷新复权因子",
-                params={"force": True} if force else {},
+                params=params,
                 priority=1,
                 conn=conn,
                 dry_run=dry_run,

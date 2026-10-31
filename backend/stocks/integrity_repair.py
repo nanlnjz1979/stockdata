@@ -18,6 +18,8 @@ import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
+from stocks.security_codes import is_a_share_code
+
 logger = logging.getLogger(__name__)
 
 # 与 IncrementalUpdateTask 保持一致的任务类型
@@ -78,6 +80,21 @@ def _start_for_finding(f) -> str:
     return _DEFAULT_START
 
 
+def _load_known_stock_codes() -> set[str]:
+    """加载可信 A 股主目录；主目录不可用时失败关闭，禁止生成猜测性补数任务。"""
+    from global_config.stock_info import StockInfo
+
+    stocks = StockInfo.get_all_stocks(raise_on_error=True)
+    codes = {
+        str(stock.get('code'))
+        for stock in (stocks or [])
+        if is_a_share_code(stock.get('code'), stock.get('market'))
+    }
+    if not codes:
+        raise RuntimeError('stock_info 股票主目录为空，拒绝生成补数任务')
+    return codes
+
+
 def build_repair_tasks(run, *, dry_run: bool = True,
                        codes: Optional[List[str]] = None) -> Dict[str, int]:
     """为某次巡检的问题股票生成补数任务。
@@ -88,7 +105,8 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         codes: 只修复这些代码；None 表示该次运行的全部问题股票
 
     Returns:
-        dict: generated / skipped_duplicate / skipped_no_range / skipped_dataset / total
+        dict: generated / skipped_duplicate / skipped_no_range / skipped_dataset /
+              skipped_non_stock / total
     """
     from stocks.tasks.tasksOrm import QtasksOrm
     from stocks.trading_calendar import latest_trading_day
@@ -126,6 +144,8 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         else:
             targets.append((f.code, _start_for_finding(f)))
 
+    known_stock_codes = _load_known_stock_codes() if targets else set()
+
     orm = QtasksOrm.get_instance()
 
     # 收集已存在的同类型待处理/处理中任务参数，用于去重
@@ -142,12 +162,18 @@ def build_repair_tasks(run, *, dry_run: bool = True,
     generated = 0
     skipped_duplicate = 0
     skipped_no_range = 0
+    skipped_non_stock = 0
     seen_codes = set()
 
     for code, start_date in targets:
         if not code or code in seen_codes:
             continue
         seen_codes.add(code)
+
+        if not is_a_share_code(code) or code not in known_stock_codes:
+            skipped_non_stock += 1
+            logger.info("[修复] 跳过非 A 股主目录代码 code=%s", code)
+            continue
 
         if start_date >= end_date:
             skipped_no_range += 1
@@ -184,6 +210,7 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         'skipped_duplicate': skipped_duplicate,
         'skipped_no_range': skipped_no_range,
         'skipped_dataset': dataset_count,
+        'skipped_non_stock': skipped_non_stock,
         'total': len(targets),
         'dry_run': dry_run,
         'end_date': end_date,

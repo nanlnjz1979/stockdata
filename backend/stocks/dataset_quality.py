@@ -6,7 +6,8 @@
 - 行数非零：每张 none/qfq/hfq 表都必须有数据
 - 字段齐备：日线必须含 QWe 执行协议固定的字段投影
 - 无未来数据泄漏：max(date) 不得超过 coverage.end
-- 复权覆盖一致：qfq/hfq 的日期范围不得短于 none
+- 复权覆盖一致：qfq/hfq 的日期范围不得短于 none，且 raw 的每个
+  ``(code, date)`` 键都必须在两个复权视图中存在
 - 覆盖范围一致：各表的 min(date) 不得晚于 coverage.start
 
 判定分三级（内部值）：
@@ -21,8 +22,9 @@
 """
 
 import logging
+import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Mapping, Optional, Sequence
 
 from stocks.ddl_introspection import SAFE_IDENTIFIER, DdlIntrospectionError
@@ -38,6 +40,21 @@ FAILED = "failed"
 
 SEVERITY_BLOCKING = "blocking"
 SEVERITY_WARNING = "warning"
+
+# 稳定视图会对全历史做 GROUP BY/ASOF JOIN，不能在其上执行无界聚合。质量检查
+# 只探测声明区间的首尾窗口；复权键缺口也只检查最近一段可执行窗口。
+_START_PROBE_DAYS = 31
+_END_PROBE_DAYS = 31
+_START_TOLERANCE_DAYS = 7
+_RECENT_KEY_PROBE_DAYS = 31
+
+_OBJECT_REFERENCE_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+("
+    r"(?:`[^`]+`|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\.(?:`[^`]+`|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*))?"
+    r")",
+    re.IGNORECASE,
+)
 
 
 class QualityCheckError(RuntimeError):
@@ -108,23 +125,169 @@ def _require_identifier(value: str, field_name: str) -> str:
     return value
 
 
-def _fetch_row_count(conn, database: str, table: str) -> int:
-    rows = conn.execute(f"SELECT count() FROM {database}.{table}")
-    if not rows:
-        return 0
-    return int(rows[0][0] or 0)
+def _fetch_object_metadata(conn, database: str) -> Dict[str, Dict[str, object]]:
+    """读取一次库内对象元数据，避免对每个视图重复查询 system.tables。"""
+    rows = conn.execute(
+        "SELECT name, engine, total_rows, create_table_query "
+        "FROM system.tables WHERE database = %(database)s ORDER BY name",
+        {"database": database},
+    )
+    metadata: Dict[str, Dict[str, object]] = {}
+    for row in rows or []:
+        if len(row) < 4:
+            raise QualityCheckError("system.tables 返回了不完整的对象元数据")
+        name = _require_identifier(str(row[0]), "object")
+        metadata[name] = {
+            "engine": str(row[1] or ""),
+            "total_rows": None if row[2] is None else int(row[2]),
+            "ddl": str(row[3] or ""),
+        }
+    return metadata
 
 
-def _fetch_date_range(conn, database: str, table: str) -> Optional[tuple]:
-    rows = conn.execute(f"SELECT min(date), max(date) FROM {database}.{table}")
+def _unquote_identifier(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('`', '"'):
+        return value[1:-1]
+    return value
+
+
+_SQL_IDENTIFIER = r'(?:`[^`]+`|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)'
+_CTE_DEFINITION_RE = re.compile(
+    rf"(?:\bWITH\b|,)\s*({_SQL_IDENTIFIER})\s+"
+    rf"(?:\([^)]*\)\s*)?(?:MATERIALIZED\s+)?AS\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _cte_names(ddl: str) -> set:
+    """提取视图 DDL 中的 CTE 名称。
+
+    ClickHouse 的 ``system.tables.create_table_query`` 保留原始 ``WITH``
+    定义。CTE 是查询内的派生对象，不是物理表；递归计算 backing 行数时必须
+    排除它们，同时仍要扫描 CTE 定义体中的真实表引用。
+    """
+    return {
+        _unquote_identifier(match.group(1))
+        for match in _CTE_DEFINITION_RE.finditer(ddl)
+    }
+
+
+def _view_dependencies(ddl: str, database: str) -> List[str]:
+    """从视图 DDL 提取 backing 物理对象名；外库引用由调用方拒绝。"""
+    dependencies: List[str] = []
+    cte_names = _cte_names(ddl)
+    for match in _OBJECT_REFERENCE_RE.finditer(ddl):
+        reference = match.group(1)
+        parts = [_unquote_identifier(part) for part in reference.split(".", 1)]
+        if len(parts) == 2:
+            referenced_database, name = parts
+            if referenced_database != database:
+                raise QualityCheckError(
+                    f"视图引用跨库对象 {referenced_database}.{name}，无法建立本地行数上界"
+                )
+        else:
+            name = parts[0]
+        if name in cte_names:
+            continue
+        if name not in dependencies:
+            dependencies.append(name)
+    return dependencies
+
+
+def _backing_row_scale(
+    database: str,
+    table: str,
+    metadata: Mapping[str, Mapping[str, object]],
+    cache: Dict[str, int],
+    visiting: Optional[set] = None,
+) -> int:
+    """返回对象的保守物理行数上界，供 Manifest rowCounts 与超时估算使用。
+
+    普通表的 ``total_rows`` 是物理行规模；稳定视图本身没有行数，递归取其
+    backing 表中最大的物理规模。视图即使因 join 少行，这个值也不会低估读取量。
+    """
+    if table in cache:
+        return cache[table]
+    spec = metadata.get(table)
+    if spec is None:
+        raise QualityCheckError(f"{database}.{table} 不在 system.tables 中")
+
+    visiting = set(visiting or ())
+    if table in visiting:
+        raise QualityCheckError(f"视图依赖存在循环: {database}.{table}")
+    visiting.add(table)
+
+    engine = str(spec.get("engine") or "")
+    if "View" not in engine:
+        scale = int(spec.get("total_rows") or 0)
+    else:
+        dependencies = _view_dependencies(str(spec.get("ddl") or ""), database)
+        if not dependencies:
+            raise QualityCheckError(f"无法从视图 DDL 解析 backing 表: {database}.{table}")
+        scale = max(
+            _backing_row_scale(database, dependency, metadata, cache, visiting)
+            for dependency in dependencies
+        )
+
+    cache[table] = scale
+    return scale
+
+
+def _fetch_bounded_date_span(
+    conn,
+    database: str,
+    table: str,
+    *,
+    window_start: date,
+    window_end: date,
+) -> Optional[tuple]:
+    """读取窗口内的 min/max，绝不触发稳定视图的全历史聚合。"""
+    rows = conn.execute(
+        f"SELECT min(date), max(date) FROM {database}.{table} "
+        f"WHERE date >= toDate('{window_start.isoformat()}') "
+        f"AND date <= toDate('{window_end.isoformat()}')"
+    )
     if not rows or rows[0][0] is None:
         return None
     return (rows[0][0], rows[0][1])
 
 
+def _fetch_future_date(conn, database: str, table: str, coverage_end: date) -> Optional[date]:
+    rows = conn.execute(
+        f"SELECT date FROM {database}.{table} "
+        f"WHERE date > toDate('{coverage_end.isoformat()}') LIMIT 1"
+    )
+    if not rows:
+        return None
+    return _as_date(rows[0][0])
+
+
 def _fetch_columns(conn, database: str, table: str) -> List[str]:
     rows = conn.execute(f"DESCRIBE TABLE {database}.{table}")
     return [str(row[0]) for row in rows or []]
+
+
+def _fetch_recent_missing_adjustment_key_samples(
+    conn,
+    database: str,
+    raw_table: str,
+    adjusted_table: str,
+    start: date,
+    end: date,
+) -> List[tuple]:
+    """在最近一段日期内取缺失键样例，避免全历史 join 造成高内存占用。"""
+    rows = conn.execute(
+        "SELECT r.code, r.date "
+        f"FROM (SELECT code, date FROM {database}.{raw_table} "
+        f"WHERE date >= toDate('{start.isoformat()}') "
+        f"AND date <= toDate('{end.isoformat()}')) AS r "
+        f"LEFT ANTI JOIN (SELECT code, date FROM {database}.{adjusted_table} "
+        f"WHERE date >= toDate('{start.isoformat()}') "
+        f"AND date <= toDate('{end.isoformat()}')) AS a "
+        "ON r.code = a.code AND r.date = a.date "
+        "ORDER BY r.date DESC, r.code ASC LIMIT 5"
+    )
+    return list(rows or [])
 
 
 def _as_date(value) -> Optional[date]:
@@ -179,16 +342,24 @@ def check_dataset_quality(
     row_counts: Dict[str, int] = {}
     date_ranges: Dict[str, Dict[str, str]] = {}
 
+    try:
+        metadata = _fetch_object_metadata(conn, database)
+    except Exception as exc:
+        raise QualityCheckError(f"无法读取 {database} 的对象元数据: {exc}") from exc
+    row_scale_cache: Dict[str, int] = {}
+
     for mode, table in tables.items():
         _require_identifier(mode, "adjustment mode")
         _require_identifier(table, "table")
 
         try:
-            count = _fetch_row_count(conn, database, table)
+            count = _backing_row_scale(
+                database, table, metadata, row_scale_cache,
+            )
         except DdlIntrospectionError:
             raise
         except Exception as exc:
-            raise QualityCheckError(f"无法统计 {database}.{table}: {exc}") from exc
+            raise QualityCheckError(f"无法读取 {database}.{table} 的物理行数上界: {exc}") from exc
 
         row_counts[table] = count
         if count == 0:
@@ -201,51 +372,72 @@ def check_dataset_quality(
             continue
 
         try:
-            span = _fetch_date_range(conn, database, table)
+            start_span = _fetch_bounded_date_span(
+                conn,
+                database,
+                table,
+                window_start=coverage_start,
+                window_end=coverage_start + timedelta(days=_START_PROBE_DAYS - 1),
+            )
+            end_span = _fetch_bounded_date_span(
+                conn,
+                database,
+                table,
+                window_start=coverage_end - timedelta(days=_END_PROBE_DAYS - 1),
+                window_end=coverage_end,
+            )
+            future_date = _fetch_future_date(conn, database, table, coverage_end)
         except Exception as exc:
-            raise QualityCheckError(f"无法读取 {database}.{table} 的日期范围: {exc}") from exc
+            raise QualityCheckError(f"无法探测 {database}.{table} 的日期覆盖: {exc}") from exc
 
-        if span is None:
-            issues.append(QualityIssue(
-                code="empty_table",
-                severity=SEVERITY_BLOCKING,
-                message=f"{table} 的 date 全为空",
-                table=table,
-            ))
-            continue
-
-        first, last = _as_date(span[0]), _as_date(span[1])
+        first = _as_date(start_span[0]) if start_span else None
+        last = _as_date(end_span[1]) if end_span else None
         date_ranges[table] = {
             "start": first.isoformat() if first else "",
             "end": last.isoformat() if last else "",
         }
 
-        # 未来数据泄漏：不得超过声明的覆盖结束日
-        if last and last > coverage_end:
+        if first is None:
             issues.append(QualityIssue(
-                code="future_data",
+                code="coverage_start_gap",
                 severity=SEVERITY_BLOCKING,
-                message=f"{table} 含超出 coverage.end({coverage_end}) 的数据，最晚 {last}",
+                message=(
+                    f"{table} 在 coverage.start({coverage_start}) 后 "
+                    f"{_START_PROBE_DAYS} 天内没有数据"
+                ),
+                table=table,
+            ))
+        elif first > coverage_start + timedelta(days=_START_TOLERANCE_DAYS):
+            issues.append(QualityIssue(
+                code="coverage_start_gap",
+                severity=SEVERITY_BLOCKING,
+                message=(
+                    f"{table} 最早数据 {first} 晚于 coverage.start({coverage_start}) "
+                    f"超过 {_START_TOLERANCE_DAYS} 个自然日"
+                ),
                 table=table,
             ))
 
-        # 覆盖起点：不得晚于声明的起始日
-        if first and first > coverage_start:
+        # 未来数据泄漏：不得超过声明的覆盖结束日
+        if future_date is not None:
             issues.append(QualityIssue(
-                code="coverage_start_gap",
-                severity=SEVERITY_WARNING,
-                message=f"{table} 最早数据 {first} 晚于 coverage.start({coverage_start})",
+                code="future_data",
+                severity=SEVERITY_BLOCKING,
+                message=(
+                    f"{table} 含超出 coverage.end({coverage_end}) 的数据，"
+                    f"至少存在 {future_date}"
+                ),
                 table=table,
             ))
 
         # 覆盖终点：声明覆盖到 coverage.end，就必须真有数据到那一天。只查「有没有
         # 超出 coverage.end 的数据」会放过另一种坏 Manifest——版本号发到 12-31，
         # 实际数据只到 10-20，下游按声明区间取数会拿到空区间。
-        if last and last < coverage_end:
+        if last is None or last < coverage_end:
             issues.append(QualityIssue(
                 code="coverage_end_gap",
                 severity=SEVERITY_BLOCKING,
-                message=f"{table} 最晚数据 {last} 未覆盖到 coverage.end({coverage_end})",
+                message=f"{table} 最后 {_END_PROBE_DAYS} 天内没有数据覆盖到 coverage.end({coverage_end})",
                 table=table,
             ))
 
@@ -272,6 +464,39 @@ def check_dataset_quality(
             table = tables.get(mode)
             if not table:
                 continue
+            raw_table = tables.get("none")
+            if raw_table:
+                try:
+                    sample_end = _as_date(base_end)
+                    sample_start = sample_end - timedelta(days=_RECENT_KEY_PROBE_DAYS - 1)
+                    samples = _fetch_recent_missing_adjustment_key_samples(
+                        conn,
+                        database,
+                        raw_table,
+                        table,
+                        sample_start,
+                        sample_end,
+                    )
+                except Exception as exc:
+                    raise QualityCheckError(
+                        f"无法检查 {database}.{raw_table} 到 "
+                        f"{database}.{table} 的复权键覆盖: {exc}"
+                    ) from exc
+                if samples:
+                    formatted = ", ".join(
+                        f"{code}@{_as_date(key_date) or key_date}"
+                        for code, key_date in samples
+                    )
+                    issues.append(QualityIssue(
+                        code="adjustment_key_coverage",
+                        severity=SEVERITY_BLOCKING,
+                        message=(
+                            f"{mode} 视图 {table} 在最近 "
+                            f"{_RECENT_KEY_PROBE_DAYS} 天缺少 raw {raw_table} "
+                            f"的复权键；样例: {formatted}"
+                        ),
+                        table=table,
+                    ))
             span = date_ranges.get(table)
             if not span or not span.get("end"):
                 continue
@@ -294,6 +519,58 @@ def check_dataset_quality(
     status = _status_for(issues)
     return QualityReport(status=status, issues=issues,
                          row_counts=row_counts, date_ranges=date_ranges)
+
+
+def check_catalog_component_quality(
+    conn,
+    tables: Sequence[str],
+    *,
+    database: str = "default",
+) -> QualityReport:
+    """检查辅助组件中每张表的可访问性与非空性。
+
+    辅助数据（维表、财务、行业、指数等）没有统一的 ``date`` 列，不能套用日线
+    覆盖区间检查。这里只做不依赖业务字段的门禁；完整列与 DDL 由结构目录负责，
+    时点限制由对象的语义元数据显式声明。
+    """
+    if not tables:
+        raise QualityCheckError("未提供任何辅助数据表")
+    _require_identifier(database, "database")
+
+    issues: List[QualityIssue] = []
+    row_counts: Dict[str, int] = {}
+    try:
+        metadata = _fetch_object_metadata(conn, database)
+    except Exception as exc:
+        raise QualityCheckError(f"无法读取 {database} 的对象元数据: {exc}") from exc
+    row_scale_cache: Dict[str, int] = {}
+    for table in tables:
+        _require_identifier(table, "table")
+        try:
+            count = _backing_row_scale(
+                database, table, metadata, row_scale_cache,
+            )
+        except Exception as exc:
+            raise QualityCheckError(f"无法读取 {database}.{table} 的物理行数上界: {exc}") from exc
+        row_counts[table] = count
+        try:
+            exists = bool(conn.execute(f"SELECT 1 FROM {database}.{table} LIMIT 1"))
+        except Exception as exc:
+            raise QualityCheckError(f"无法探测 {database}.{table} 是否有数据: {exc}") from exc
+        if count == 0 or not exists:
+            issues.append(QualityIssue(
+                code="empty_table",
+                severity=SEVERITY_BLOCKING,
+                message=f"{table} 无数据，不能作为数据集发布",
+                table=table,
+            ))
+
+    return QualityReport(
+        status=_status_for(issues),
+        issues=issues,
+        row_counts=row_counts,
+        date_ranges={},
+    )
 
 
 def _status_for(issues: Sequence[QualityIssue]) -> str:

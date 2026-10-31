@@ -846,3 +846,36 @@ class LoadJobRecoveryTests(TestCase):
 
         self.assertEqual(payload['job_id'], 'job-a')
         self.assertEqual(payload['queued_count'], 0)
+
+    def test_status_endpoint_reads_persisted_job_after_memory_is_lost(self):
+        LoadJob.objects.create(
+            job_id='job-persisted',
+            dataset_id='stock_daily',
+            table_name='stock_daily',
+            status=LoadJob.STATUS_COMPLETED,
+            stage='completed',
+            loaded_rows=120,
+            table_latest_date='2026-10-23',
+            source_task_ids='["task-a"]',
+        )
+
+        response = APIClient().get(
+            '/api/restore/pipeline/status',
+            {'job_id': 'job-persisted'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'])
+        self.assertEqual(response.json()['job']['job_id'], 'job-persisted')
+        self.assertEqual(response.json()['job']['status'], 'completed')
+        self.assertEqual(response.json()['job']['loaded_rows'], 120)
+        self.assertEqual(response.json()['job']['source_task_ids'], ['task-a'])
+
+    def test_status_endpoint_returns_404_for_unknown_job(self):
+        response = APIClient().get(
+            '/api/restore/pipeline/status',
+            {'job_id': 'does-not-exist'},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(response.json()['success'])

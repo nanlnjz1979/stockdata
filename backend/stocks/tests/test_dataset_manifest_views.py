@@ -17,6 +17,7 @@ from rest_framework.test import APIClient, APIRequestFactory
 from stocks.dataset_manifest import DatasetSpec, build_manifest
 from stocks.dataset_publish import publish_manifest
 from stocks.dataset_quality import PASSED, QualityReport
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 from views.dataset_manifest_views import (
     DatasetRegistrationView,
     DatasetVersionDetailView,
@@ -28,19 +29,7 @@ START, END = date(2024, 1, 1), date(2024, 12, 31)
 FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
 
 
-class BuildConn:
-    def execute(self, sql, *args, **kwargs):
-        table = (sql.split("FROM")[-1].strip() if "FROM" in sql
-                 else sql.split()[-1]).split(".")[-1]
-        if sql.startswith("SELECT count()"):
-            return [(100,)]
-        if sql.startswith("SELECT min(date)"):
-            return [(START, END)]
-        if sql.startswith("DESCRIBE"):
-            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
-        if sql.startswith("SHOW CREATE"):
-            return [(f"CREATE TABLE {table}(a Int)",)]
-        raise RuntimeError(sql)
+BuildConn = ManifestFixtureConn
 
 
 class MemoryConn:
@@ -74,8 +63,12 @@ class MemoryConn:
 
 
 def make_manifest(version="2026-08-11"):
-    report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
-                           date_ranges={})
+    report = QualityReport(
+        status=PASSED,
+        issues=[],
+        row_counts={table: 100 for table in TABLES.values()},
+        date_ranges={},
+    )
     return build_manifest(
         BuildConn(),
         DatasetSpec(dataset_id="cn-stock-daily", release_version=version,
@@ -174,7 +167,8 @@ class RegistrationViewTests(ViewTestCase):
         request = body["request"]
         self.assertEqual(request["id"], "cn-stock-daily")
         self.assertEqual(request["manifestHash"], self.manifest["manifestHash"])
-        self.assertEqual(request["adjustmentMode"], "none")
+        self.assertEqual(request["adjustmentMode"], "hfq")
+        self.assertEqual(request["displayName"], "A 股个股日线")
         self.assertEqual(body["endpoint"], "POST /api/v1/admin/datasets")
 
     def test_adjustment_mode_selectable(self):

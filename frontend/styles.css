@@ -2342,6 +2342,679 @@ small.muted { color: var(--muted); }
   .scan-metric-grid-results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* CSV 数据体检：总进度是主锚点，结果、标准化和异常定位按阅读顺序展开 */
+.csv-scan-card {
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 14px;
+}
+.csv-scan-card [hidden] { display: none !important; }
+.csv-scan-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px 22px 20px;
+  background:
+    radial-gradient(circle at 8% 0%, var(--primary-light), transparent 36%),
+    linear-gradient(135deg, var(--surface), var(--panel));
+  border-bottom: 1px solid var(--border);
+}
+.csv-scan-heading { min-width: 0; max-width: 760px; }
+.csv-scan-eyebrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-bottom: 8px;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.csv-scan-safe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  color: var(--success-fg);
+  background: var(--success-bg);
+  border: 1px solid color-mix(in srgb, var(--success-fg) 24%, transparent);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.csv-scan-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 23px;
+  line-height: 1.25;
+  letter-spacing: -.02em;
+}
+.csv-scan-lede {
+  max-width: 720px;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.csv-scan-actions {
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) auto auto;
+  grid-template-areas:
+    "label start stop"
+    "select start stop";
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 390px;
+}
+.csv-scan-select-label {
+  grid-area: label;
+  align-self: end;
+  color: var(--muted);
+  font-size: 11px;
+}
+.csv-scan-actions .input {
+  grid-area: select;
+  min-width: 0;
+  min-height: 36px;
+}
+.csv-scan-actions #csvStartBtn { grid-area: start; }
+.csv-scan-actions #csvStopBtn { grid-area: stop; }
+.csv-scan-actions .btn { min-height: 36px; white-space: nowrap; }
+.csv-scan-actions .btn.is-busy { cursor: progress; opacity: .72; }
+.csv-scan-notice {
+  margin: 14px 22px 0;
+  padding: 9px 11px;
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border: 1px solid color-mix(in srgb, var(--danger-fg) 24%, transparent);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.csv-scan-notice.is-warning {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn-fg) 24%, transparent);
+}
+.csv-scan-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr);
+  gap: 18px;
+  margin: 20px 22px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background:
+    linear-gradient(120deg, var(--primary-light), transparent 42%),
+    var(--inset);
+}
+.csv-scan-progress-copy { min-width: 0; }
+.csv-scan-progress-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.csv-scan-percent {
+  color: var(--text);
+  font-size: clamp(42px, 5vw, 52px);
+  font-weight: 760;
+  line-height: .95;
+  letter-spacing: -.055em;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 4px 9px;
+  color: var(--muted);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.csv-scan-status.is-running {
+  color: var(--primary);
+  background: var(--primary-light);
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+}
+.csv-scan-status.is-success {
+  color: var(--success-fg);
+  background: var(--success-bg);
+  border-color: color-mix(in srgb, var(--success-fg) 30%, transparent);
+}
+.csv-scan-status.is-warning {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn-fg) 30%, transparent);
+}
+.csv-scan-status.is-error {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger-fg) 30%, transparent);
+}
+.csv-scan-spin { animation: csv-scan-spin 1.1s linear infinite; }
+@keyframes csv-scan-spin { to { transform: rotate(360deg); } }
+.csv-scan-stage-label {
+  margin-top: 13px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+}
+.csv-scan-message {
+  min-height: 20px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.csv-scan-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 16px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.csv-scan-runtime span { display: inline-flex; min-width: 0; gap: 4px; }
+.csv-scan-runtime strong {
+  max-width: min(420px, 48vw);
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-scan-progress-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.csv-scan-progress-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 9px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.csv-scan-progress-caption span:last-child {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-scan-progress-track {
+  height: 11px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.csv-scan-progress-bar {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--primary) 42%, transparent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform .35s ease;
+}
+.csv-scan-file {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.csv-scan-file strong {
+  overflow: hidden;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-scan-stage-timeline {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 22px 20px;
+  padding: 0;
+  list-style: none;
+}
+.csv-scan-stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.csv-scan-stage-index {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-stage-copy { display: flex; min-width: 0; flex-direction: column; }
+.csv-scan-stage-copy strong { color: inherit; font-size: 12px; }
+.csv-scan-stage-copy small { margin-top: 2px; font-size: 10px; }
+.csv-scan-stage.is-completed {
+  color: var(--success-fg);
+  background: var(--success-bg);
+  border-color: color-mix(in srgb, var(--success-fg) 32%, transparent);
+}
+.csv-scan-stage.is-running {
+  color: var(--primary);
+  background: var(--primary-light);
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.csv-scan-stage.is-queued { color: var(--muted); border-style: dashed; }
+.csv-scan-stage.is-stopped {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn-fg) 36%, transparent);
+}
+.csv-scan-stage.is-failed {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger-fg) 36%, transparent);
+}
+.csv-scan-stage.is-completed .csv-scan-stage-index {
+  color: var(--surface);
+  background: var(--success-fg);
+  border-color: var(--success-fg);
+}
+.csv-scan-stage.is-running .csv-scan-stage-index {
+  color: var(--surface);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.csv-scan-results,
+.csv-scan-format,
+.csv-scan-findings { margin: 0 22px 20px; }
+.csv-scan-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 12px;
+}
+.csv-scan-section-head h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+}
+.csv-scan-section-head p {
+  max-width: 760px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.csv-scan-rate {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 0 9px;
+  text-align: right;
+}
+.csv-scan-rate > span { color: var(--muted); font-size: 11px; }
+.csv-scan-rate strong {
+  color: var(--success-fg);
+  font-size: 24px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-rate small {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.csv-scan-result-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.csv-scan-result {
+  min-width: 0;
+  padding: 11px 12px;
+  background: var(--inset);
+  border: 1px solid transparent;
+  border-radius: 9px;
+}
+.csv-scan-result strong {
+  display: block;
+  color: var(--text);
+  font-size: 21px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-result span {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.csv-scan-result span b { color: var(--text); font-weight: 600; }
+.csv-scan-result.is-pass strong { color: var(--success-fg); }
+.csv-scan-result.is-warning strong { color: var(--warn-fg); }
+.csv-scan-result.is-danger strong { color: var(--danger-fg); }
+.csv-scan-result.is-error strong { color: var(--danger-fg); }
+.csv-scan-result.is-skipped strong { color: var(--muted); }
+.csv-scan-result.is-warning { background: var(--warn-bg); }
+.csv-scan-result.is-danger,
+.csv-scan-result.is-error { background: var(--danger-bg); }
+.csv-scan-result.is-pass { background: var(--success-bg); }
+.csv-scan-format {
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.csv-scan-format-note {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.csv-scan-format-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(90px, .45fr)) minmax(300px, 1.65fr);
+  gap: 8px;
+}
+.csv-scan-format-grid > div:not(.csv-scan-field-chips) {
+  min-width: 0;
+  padding: 10px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.csv-scan-format-grid > div > strong {
+  display: block;
+  color: var(--text);
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-format-grid > div > span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.csv-scan-field-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.csv-scan-field-chips span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  color: var(--muted);
+  background: var(--inset);
+  border-radius: 999px;
+  font-size: 10px;
+}
+.csv-scan-field-chips strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-findings-head { align-items: center; }
+.csv-scan-findings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.csv-scan-findings-actions .input {
+  min-height: 34px;
+  font-size: 12px;
+}
+.csv-scan-findings-actions #csvSeverityFilter { width: 120px; }
+.csv-scan-findings-actions #csvRuleFilter { width: 180px; }
+.csv-scan-findings-actions #csvSearchInput { width: 150px; }
+.csv-scan-findings-actions .btn { min-height: 34px; white-space: nowrap; }
+.csv-scan-empty {
+  padding: 34px 16px;
+  color: var(--muted);
+  text-align: center;
+  background: var(--inset);
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.csv-scan-table-wrap {
+  max-height: 570px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.csv-scan-table {
+  width: 100%;
+  min-width: 1040px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11px;
+}
+.csv-scan-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 9px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-weight: 650;
+}
+.csv-scan-table th:nth-child(1) { width: 16%; }
+.csv-scan-table th:nth-child(2) { width: 9%; }
+.csv-scan-table th:nth-child(3) { width: 24%; }
+.csv-scan-table th:nth-child(4) { width: 44%; }
+.csv-scan-table th:nth-child(5) { width: 7%; text-align: right; }
+.csv-scan-table td {
+  padding: 10px;
+  color: var(--text);
+  border-bottom: 1px solid var(--border-soft);
+  vertical-align: top;
+}
+.csv-scan-table tbody tr:last-child td { border-bottom: 0; }
+.csv-scan-table tbody tr:hover td { background: var(--inset); }
+.csv-scan-stock-cell { background: color-mix(in srgb, var(--panel) 62%, transparent); }
+.csv-scan-stock { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.csv-scan-stock strong {
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.csv-scan-stock span { color: var(--text); }
+.csv-scan-stock small { margin-top: 3px; color: var(--muted); line-height: 1.45; }
+.csv-scan-severity {
+  display: inline-flex;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.csv-scan-severity.is-failed,
+.csv-scan-severity.is-error { color: var(--danger-fg); background: var(--danger-bg); }
+.csv-scan-severity.is-warning { color: var(--warn-fg); background: var(--warn-bg); }
+.csv-scan-severity.is-skipped { color: var(--muted); background: var(--inset); }
+.csv-scan-rule { min-width: 0; }
+.csv-scan-rule strong { display: block; color: var(--text); font-size: 12px; }
+.csv-scan-rule code {
+  display: inline-block;
+  margin-top: 3px;
+  color: var(--chip-fg);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.csv-scan-rule p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.csv-scan-samples {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.csv-scan-samples li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.csv-scan-samples code {
+  max-width: 240px;
+  overflow: hidden;
+  padding: 1px 4px;
+  color: var(--text);
+  background: var(--inset);
+  border-radius: 4px;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-scan-row {
+  flex: none;
+  color: var(--primary);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-sample-empty,
+.csv-scan-sample-more { color: var(--muted); font-size: 10px; }
+.csv-scan-hit {
+  color: var(--text) !important;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.csv-scan-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.csv-scan-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 12px 22px 14px;
+  color: var(--muted);
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 1.55;
+}
+.csv-scan-footnote span { display: inline-flex; align-items: baseline; gap: 5px; }
+@media (max-width: 1100px) {
+  .csv-scan-head { align-items: stretch; flex-direction: column; }
+  .csv-scan-actions { width: 100%; min-width: 0; }
+  .csv-scan-overview { grid-template-columns: 1fr; }
+  .csv-scan-result-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .csv-scan-format-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .csv-scan-field-chips { grid-column: 1 / -1; }
+  .csv-scan-findings-head { align-items: stretch; flex-direction: column; }
+  .csv-scan-findings-actions { justify-content: flex-start; }
+}
+@media (max-width: 720px) {
+  .csv-scan-head { padding: 20px 16px 16px; }
+  .csv-scan-heading h3 { font-size: 20px; }
+  .csv-scan-actions {
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      "label label"
+      "select select"
+      "start stop";
+  }
+  .csv-scan-actions .input { width: 100%; }
+  .csv-scan-actions .btn { width: 100%; }
+  .csv-scan-overview { margin: 16px; padding: 14px; }
+  .csv-scan-percent { font-size: 42px; }
+  .csv-scan-runtime { flex-direction: column; }
+  .csv-scan-runtime strong { max-width: 100%; }
+  .csv-scan-stage-timeline { grid-template-columns: 1fr; margin: 0 16px 16px; }
+  .csv-scan-results,
+  .csv-scan-format,
+  .csv-scan-findings { margin: 0 16px 16px; }
+  .csv-scan-section-head { align-items: stretch; flex-direction: column; }
+  .csv-scan-rate { grid-template-columns: 1fr auto; text-align: left; }
+  .csv-scan-rate small { grid-column: 1 / -1; }
+  .csv-scan-result-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .csv-scan-format { padding: 13px; }
+  .csv-scan-format-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .csv-scan-format-note { display: none; }
+  .csv-scan-findings-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .csv-scan-findings-actions .input,
+  .csv-scan-findings-actions .btn { width: 100%; }
+  .csv-scan-findings-actions #csvSearchInput { grid-column: 1 / -1; }
+  .csv-scan-footnote { padding-inline: 16px; }
+}
+@media (max-width: 430px) {
+  .csv-scan-actions { grid-template-columns: 1fr; grid-template-areas: "label" "select" "start" "stop"; }
+  .csv-scan-result-grid,
+  .csv-scan-format-grid,
+  .csv-scan-findings-actions { grid-template-columns: 1fr; }
+  .csv-scan-field-chips { grid-column: auto; }
+  .csv-scan-findings-actions #csvSearchInput { grid-column: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .csv-scan-spin { animation: none; }
+  .csv-scan-progress-bar { transition: none; }
+}
+
 /* 巡检是数据状态页的主任务；下方工具页签只做轻微视觉降级 */
 #status > .card + .card {
   margin-top: 16px;
@@ -2750,9 +3423,61 @@ button.stock-constituent-row:hover { background: var(--inset); }
   color: var(--muted);
   opacity: 0.55;
   vertical-align: -1px;
-  cursor: help;
+  cursor: pointer;
 }
-.card-info:hover { opacity: 1; color: var(--fg, inherit); }
+.card-info:hover { opacity: 1; color: var(--primary); }
+
+/* 数据说明浮窗：点击卡片标题旁的 ? 弹出，说明这块数据是什么。
+   位置用 fixed + JS 计算，贴不到视口边缘时会被收进可视区。 */
+.dataset-info-popup {
+  position: absolute;
+  z-index: 2200;
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dataset-info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.dataset-info-head strong { font-size: 15px; font-weight: 600; }
+.dataset-info-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dataset-info-close:hover { background: var(--panel-2); color: var(--text); }
+.dataset-info-summary { margin: 0 0 10px; color: var(--text); }
+.dataset-info-rows { margin: 0; }
+.dataset-info-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.dataset-info-row:first-child { border-top: 0; }
+.dataset-info-row dt { color: var(--muted); font-size: 12px; }
+.dataset-info-row dd { margin: 0; overflow-wrap: anywhere; }
 
 /* 卡片上的迷你装载状态：装载进行中/失败时才显示，正常时隐藏不占地方 */
 .mini-load {

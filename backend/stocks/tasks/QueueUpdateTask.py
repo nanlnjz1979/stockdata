@@ -143,6 +143,26 @@ def _last_failure_error_locked() -> str:
     return str(task.get("error_message") or "")[:300]
 
 
+def _is_environment_broken_error(error_text: str) -> bool:
+    """判断失败原因是否为进程递归状态损坏（区别于数据源故障）。
+
+    2026-10-28 故障：长驻 worker 进程里所有抓取瞬间 RecursionError，熔断
+    文案却写「疑似数据源故障」，把排查方向带偏了。data_fetch 的
+    _retry_wrapper 捕获 RecursionError 时会带专用标记；这里同时兼容原始
+    的 RecursionError 文案（未经过 _retry_wrapper 的路径）。
+    """
+    if not error_text:
+        return False
+    try:
+        from global_config.data_fetch import ENVIRONMENT_BROKEN_MARKER
+    except Exception:
+        ENVIRONMENT_BROKEN_MARKER = "进程递归状态异常"
+    return (
+        ENVIRONMENT_BROKEN_MARKER in error_text
+        or "maximum recursion depth" in error_text
+    )
+
+
 def _record_task_outcome(task_type: str, ok: bool) -> bool:
     """记录一次任务成败，返回是否已达到熔断条件。
 
@@ -520,6 +540,9 @@ def _worker_thread():
                 except Exception as e:
                     logger.error("[队列任务] thread=%s task_id=%s type=%s code=%s 执行失败: %s", thread_id, task.task_id, task.task_type, log_code, str(e))
                     ok = False
+                # 成功但没产出 CSV（抓取时发现本地已是最新）：没有可装载的东西。
+                # 单独记成 no_data，避免它算进「下载完成」把数据集顶成「待入库」。
+                no_new_data = bool(ok and getattr(task, 'no_new_data', False))
 
                 # 更新任务状态
                 try:
@@ -530,6 +553,8 @@ def _worker_thread():
                         error_text = str(getattr(task, 'last_error', '') or '').strip()
                         if error_text:
                             orm.update_task_error(task.task_id, error_text)
+                    if no_new_data:
+                        orm.update_task_load_state([task.task_id], load_status='no_data')
                     status_finalized = True
                     elapsed = (time.perf_counter() - current_task_started_at) if current_task_started_at else 0
                     task_ended_wall = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -593,15 +618,28 @@ def _worker_thread():
                 # 熔断在重试入队之后触发：当前失败任务照常留下失败记录与重试机会，
                 # 但队列整体停下来，待处理任务保持原状等人工或下个调度周期。
                 if circuit_broken:
+                    # 先读最近失败原因再定性：递归爆栈说明进程状态已损坏，
+                    # 重启队列无效、必须重启后端进程（2026-10-28 故障复盘：
+                    # 熔断文案误报「数据源故障」，排查方向被带偏）；其余才按
+                    # 数据源故障提示。
+                    with _queue_ctrl['thread_lock']:
+                        last_failure_error = _last_failure_error_locked()
+                    if _is_environment_broken_error(last_failure_error):
+                        failure_kind = '疑似进程环境异常（递归爆栈）'
+                        recovery_hint = '重启后端进程后才能恢复，仅重启队列无效'
+                    else:
+                        failure_kind = '疑似数据源持续故障'
+                        recovery_hint = '检查数据源后可重新启动'
                     logger.error(
-                        "[队列熔断] type=%s 连续失败 %d 条且零成功，疑似数据源持续故障，"
-                        "自动停止队列；剩余任务保留在待处理", taskType, CONSECUTIVE_FAILURE_LIMIT)
+                        "[队列熔断] type=%s 连续失败 %d 条且零成功，%s，"
+                        "自动停止队列；剩余任务保留在待处理",
+                        taskType, CONSECUTIVE_FAILURE_LIMIT, failure_kind)
                     try:
                         from stocks.notifications import send_alert
                         send_alert(
                             '队列熔断',
                             f'任务类型 {taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
-                            f'队列已自动停止，剩余任务保留待处理，请检查数据源后重新启动',
+                            f'队列已自动停止，剩余任务保留待处理，{failure_kind}，{recovery_hint}',
                             level='error',
                         )
                     except Exception:
@@ -612,7 +650,7 @@ def _worker_thread():
                     with _queue_ctrl['thread_lock']:
                         _queue_ctrl['state']['circuit_break_message'] = (
                             f'已熔断停止：{taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
-                            f'疑似数据源故障；剩余任务保留待处理，检查数据源后可重新启动'
+                            f'{failure_kind}；剩余任务保留待处理，{recovery_hint}'
                         )
                         _queue_ctrl['state']['message'] = _queue_ctrl['state']['circuit_break_message']
                         # 界面上要能说清「哪类任务、什么阈值、错在哪一条」，
@@ -620,10 +658,10 @@ def _worker_thread():
                         _queue_ctrl['state']['circuit_break_task_type'] = taskType
                         _queue_ctrl['state']['circuit_break_limit'] = CONSECUTIVE_FAILURE_LIMIT
                         _queue_ctrl['state']['circuit_break_at'] = timezone.now().isoformat()
-                        _queue_ctrl['state']['last_failure_error'] = _last_failure_error_locked()
+                        _queue_ctrl['state']['last_failure_error'] = last_failure_error
                         logger.error(
                             "[队列熔断] 最近失败原因: %s",
-                            _queue_ctrl['state']['last_failure_error'] or '(任务表里没有错误信息)',
+                            last_failure_error or '(任务表里没有错误信息)',
                         )
                     break
 

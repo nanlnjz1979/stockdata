@@ -53,6 +53,27 @@ def _factor_is_stale() -> bool:
         return False
 
 
+def _normalize_requested_codes(value) -> list[str]:
+    """把手工补数的 ``codes`` 参数规整成去重、保序的代码列表。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        values = value.split(',')
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = [value]
+
+    codes: list[str] = []
+    seen = set()
+    for item in values:
+        code = str(item or '').strip()
+        if code and code not in seen:
+            seen.add(code)
+            codes.append(code)
+    return codes
+
+
 
 class AdjustFactorTask(BaseTask):
     """复权因子刷新（队列任务，与 INDEX_Update 同一套模式）。
@@ -91,8 +112,18 @@ class AdjustFactorTask(BaseTask):
         from global_config.stock_info import StockInfo
 
         basics = StockInfo.get_all_stocks()
-        codes = [item.get("code") for item in basics if item.get("code")]
+        catalog_codes = [str(item.get("code")) for item in basics if item.get("code")]
+        requested_codes = _normalize_requested_codes(params.get("codes"))
+        unknown_codes: list[str] = []
+        if requested_codes:
+            catalog_set = set(catalog_codes)
+            codes = [code for code in requested_codes if code in catalog_set]
+            unknown_codes = [code for code in requested_codes if code not in catalog_set]
+        else:
+            codes = catalog_codes
         if not codes:
+            if requested_codes:
+                raise RuntimeError("请求的股票代码不在 A 股基础信息目录中")
             raise RuntimeError("股票基础信息为空，无法生成复权因子任务")
 
         active = active_codes(self.orm, task_type)
@@ -115,10 +146,11 @@ class AdjustFactorTask(BaseTask):
             generated += 1
             active.add(code)
 
-        logger.info("[复权因子任务] 生成完成%s generated=%d skipped_duplicate=%d total=%d",
-                    "(预览)" if dry_run else "", generated, skipped, len(codes))
+        logger.info("[复权因子任务] 生成完成%s generated=%d skipped_duplicate=%d total=%d unknown=%d",
+                    "(预览)" if dry_run else "", generated, skipped, len(codes), len(unknown_codes))
         return {"generated": generated, "skipped_duplicate": skipped,
-                "total": len(codes), "dry_run": dry_run}
+                "total": len(codes), "dry_run": dry_run,
+                "unknown_codes": unknown_codes}
 
     def run(self, conn=None, params_str=None) -> bool:
         """抓一只股票的复权因子写 CSV；没有有效数据也算失败（与线程版口径一致）。"""
@@ -126,12 +158,17 @@ class AdjustFactorTask(BaseTask):
         code = params.get("code")
         if not code:
             logger.error("[复权因子任务] 缺少 code: %s", params)
+            self.record_error(f"缺少 code 参数: {params}")
             return False
         from views.adjust_factor_views import fetch_adjust_factor_csv
 
         success, _count, error = fetch_adjust_factor_csv(code)
         if not success:
             logger.error("[复权因子] %s 失败: %s", code, error)
+            # 失败原因落进任务表（record_error -> last_error -> 队列 worker
+            # 写 error_message）：2026-10-28 复权因子熔断时面板只显示
+            # 「任务表里没有错误信息」，就是因为这里没记录。
+            self.record_error(str(error or "未知错误"))
         return success
 
     @classmethod

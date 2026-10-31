@@ -8636,7 +8636,7 @@
         },
         {
             "code": "600017",
-            "name": "XD日照港",
+            "name": "日照港",
             "company_name": "日照港股份有限公司",
             "market": "SH",
             "listing_date": "2006-10-17"
@@ -10421,7 +10421,7 @@
         },
         {
             "code": "600360",
-            "name": "XD华微电",
+            "name": "华微电子",
             "company_name": "吉林华微电子股份有限公司",
             "market": "SH",
             "listing_date": "2001-03-16"
@@ -10953,7 +10953,7 @@
         },
         {
             "code": "600479",
-            "name": "XD千金药",
+            "name": "千金药业",
             "company_name": "株洲千金药业股份有限公司",
             "market": "SH",
             "listing_date": "2004-03-12"
@@ -14362,7 +14362,7 @@
         },
         {
             "code": "601229",
-            "name": "XD上海银",
+            "name": "上海银行",
             "company_name": "上海银行股份有限公司",
             "market": "SH",
             "listing_date": "2016-11-16"
@@ -18072,7 +18072,7 @@
         },
         {
             "code": "603588",
-            "name": "高能环境",
+            "name": "高能时代",
             "company_name": "北京高能时代环境技术股份有限公司",
             "market": "SH",
             "listing_date": "2014-12-29"
@@ -20456,6 +20456,4332 @@
             "company_name": "北京菜市口百货股份有限公司",
             "market": "SH",
             "listing_date": "2021-09-09"
+        },
+        {
+            "code": "688001",
+            "name": "华兴源创",
+            "company_name": "苏州华兴源创科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688002",
+            "name": "睿创微纳",
+            "company_name": "烟台睿创微纳技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688003",
+            "name": "天准科技",
+            "company_name": "苏州天准科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688004",
+            "name": "博汇科技",
+            "company_name": "北京市博汇科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-12"
+        },
+        {
+            "code": "688005",
+            "name": "容百科技",
+            "company_name": "宁波容百新能源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688006",
+            "name": "杭可科技",
+            "company_name": "浙江杭可科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688007",
+            "name": "光峰科技",
+            "company_name": "深圳光峰科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688008",
+            "name": "澜起科技",
+            "company_name": "澜起科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688009",
+            "name": "中国通号",
+            "company_name": "中国铁路通信信号股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688010",
+            "name": "福光股份",
+            "company_name": "福建福光股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688011",
+            "name": "新光光电",
+            "company_name": "哈尔滨新光光电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688012",
+            "name": "中微公司",
+            "company_name": "中微半导体设备(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688013",
+            "name": "天臣医疗",
+            "company_name": "天臣国际医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-28"
+        },
+        {
+            "code": "688015",
+            "name": "交控科技",
+            "company_name": "交控科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688016",
+            "name": "心脉医疗",
+            "company_name": "上海微创心脉医疗科技(集团)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688017",
+            "name": "绿的谐波",
+            "company_name": "苏州绿的谐波传动科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-28"
+        },
+        {
+            "code": "688018",
+            "name": "乐鑫科技",
+            "company_name": "乐鑫信息科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688019",
+            "name": "安集科技",
+            "company_name": "安集微电子科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688020",
+            "name": "方邦股份",
+            "company_name": "广州方邦电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688021",
+            "name": "奥福科技",
+            "company_name": "山东奥福环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-06"
+        },
+        {
+            "code": "688022",
+            "name": "ST瀚川",
+            "company_name": "苏州瀚川智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688023",
+            "name": "安恒信息",
+            "company_name": "杭州安恒信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-05"
+        },
+        {
+            "code": "688025",
+            "name": "杰普特",
+            "company_name": "深圳市杰普特光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-31"
+        },
+        {
+            "code": "688026",
+            "name": "洁特生物",
+            "company_name": "广州洁特生物过滤股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-22"
+        },
+        {
+            "code": "688027",
+            "name": "国盾量子",
+            "company_name": "科大国盾量子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-09"
+        },
+        {
+            "code": "688028",
+            "name": "沃尔德",
+            "company_name": "北京沃尔德金刚石工具股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688029",
+            "name": "南微医学",
+            "company_name": "南微医学科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688030",
+            "name": "山石网科",
+            "company_name": "山石网科通信技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-09-30"
+        },
+        {
+            "code": "688031",
+            "name": "星环科技",
+            "company_name": "星环信息科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-18"
+        },
+        {
+            "code": "688032",
+            "name": "禾迈股份",
+            "company_name": "杭州禾迈电力电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-20"
+        },
+        {
+            "code": "688033",
+            "name": "*ST天宜",
+            "company_name": "北京天宜上佳高新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688035",
+            "name": "德邦科技",
+            "company_name": "烟台德邦科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-19"
+        },
+        {
+            "code": "688036",
+            "name": "传音控股",
+            "company_name": "深圳传音控股股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-09-30"
+        },
+        {
+            "code": "688037",
+            "name": "芯源微",
+            "company_name": "沈阳芯源微电子设备股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-16"
+        },
+        {
+            "code": "688038",
+            "name": "中科通达",
+            "company_name": "武汉中科通达高新技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-13"
+        },
+        {
+            "code": "688039",
+            "name": "当虹科技",
+            "company_name": "杭州当虹科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-11"
+        },
+        {
+            "code": "688041",
+            "name": "海光信息",
+            "company_name": "海光信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-12"
+        },
+        {
+            "code": "688045",
+            "name": "必易微",
+            "company_name": "深圳市必易微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-05-26"
+        },
+        {
+            "code": "688046",
+            "name": "药康生物",
+            "company_name": "江苏集萃药康生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-25"
+        },
+        {
+            "code": "688047",
+            "name": "龙芯中科",
+            "company_name": "龙芯中科技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-24"
+        },
+        {
+            "code": "688048",
+            "name": "长光华芯",
+            "company_name": "苏州长光华芯光电技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-01"
+        },
+        {
+            "code": "688049",
+            "name": "炬芯科技",
+            "company_name": "炬芯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-29"
+        },
+        {
+            "code": "688050",
+            "name": "爱博医疗",
+            "company_name": "爱博诺德(北京)医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-29"
+        },
+        {
+            "code": "688051",
+            "name": "佳华科技",
+            "company_name": "罗克佳华科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-03-20"
+        },
+        {
+            "code": "688052",
+            "name": "纳芯微",
+            "company_name": "苏州纳芯微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-22"
+        },
+        {
+            "code": "688053",
+            "name": "ST思科瑞",
+            "company_name": "成都思科瑞微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-08"
+        },
+        {
+            "code": "688055",
+            "name": "龙腾光电",
+            "company_name": "昆山龙腾光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-17"
+        },
+        {
+            "code": "688056",
+            "name": "莱伯泰科",
+            "company_name": "北京莱伯泰科仪器股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-02"
+        },
+        {
+            "code": "688057",
+            "name": "金达莱",
+            "company_name": "江西金达莱环保股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-11"
+        },
+        {
+            "code": "688058",
+            "name": "宝兰德",
+            "company_name": "北京宝兰德软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-01"
+        },
+        {
+            "code": "688059",
+            "name": "华锐精密",
+            "company_name": "株洲华锐精密工具股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-08"
+        },
+        {
+            "code": "688060",
+            "name": "云涌科技",
+            "company_name": "江苏云涌电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-10"
+        },
+        {
+            "code": "688061",
+            "name": "灿瑞科技",
+            "company_name": "上海灿瑞科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-18"
+        },
+        {
+            "code": "688062",
+            "name": "迈威生物",
+            "company_name": "迈威(上海)生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-18"
+        },
+        {
+            "code": "688063",
+            "name": "派能科技",
+            "company_name": "上海派能能源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-30"
+        },
+        {
+            "code": "688065",
+            "name": "凯赛生物",
+            "company_name": "上海凯赛生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-12"
+        },
+        {
+            "code": "688066",
+            "name": "*ST航图",
+            "company_name": "航天宏图信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688067",
+            "name": "爱威科技",
+            "company_name": "爱威科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-16"
+        },
+        {
+            "code": "688068",
+            "name": "热景生物",
+            "company_name": "北京热景生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-09-30"
+        },
+        {
+            "code": "688069",
+            "name": "德林海",
+            "company_name": "无锡德林海环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688070",
+            "name": "纵横股份",
+            "company_name": "成都纵横自动化技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-10"
+        },
+        {
+            "code": "688071",
+            "name": "华依科技",
+            "company_name": "上海华依科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-29"
+        },
+        {
+            "code": "688072",
+            "name": "拓荆科技",
+            "company_name": "拓荆科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-20"
+        },
+        {
+            "code": "688073",
+            "name": "毕得医药",
+            "company_name": "上海毕得医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-11"
+        },
+        {
+            "code": "688075",
+            "name": "安旭生物",
+            "company_name": "杭州安旭生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-18"
+        },
+        {
+            "code": "688076",
+            "name": "ST诺泰",
+            "company_name": "江苏诺泰澳赛诺生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-20"
+        },
+        {
+            "code": "688077",
+            "name": "大地熊",
+            "company_name": "安徽大地熊新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688078",
+            "name": "龙软科技",
+            "company_name": "北京龙软科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-30"
+        },
+        {
+            "code": "688079",
+            "name": "美迪凯",
+            "company_name": "杭州美迪凯光电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-02"
+        },
+        {
+            "code": "688080",
+            "name": "映翰通",
+            "company_name": "北京映翰通网络技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-12"
+        },
+        {
+            "code": "688081",
+            "name": "兴图新科",
+            "company_name": "武汉兴图新科电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-06"
+        },
+        {
+            "code": "688082",
+            "name": "盛美上海",
+            "company_name": "盛美半导体设备(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-18"
+        },
+        {
+            "code": "688083",
+            "name": "中望软件",
+            "company_name": "广州中望龙腾软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-11"
+        },
+        {
+            "code": "688084",
+            "name": "晶品特装",
+            "company_name": "北京晶品特装科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-08"
+        },
+        {
+            "code": "688085",
+            "name": "三友医疗",
+            "company_name": "上海三友医疗器械股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-09"
+        },
+        {
+            "code": "688087",
+            "name": "英科再生",
+            "company_name": "英科再生资源股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-09"
+        },
+        {
+            "code": "688088",
+            "name": "虹软科技",
+            "company_name": "虹软科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688089",
+            "name": "ST嘉必优",
+            "company_name": "嘉必优生物技术(武汉)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-19"
+        },
+        {
+            "code": "688090",
+            "name": "瑞松科技",
+            "company_name": "广州瑞松智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-17"
+        },
+        {
+            "code": "688091",
+            "name": "上海谊众",
+            "company_name": "上海谊众药业股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-09"
+        },
+        {
+            "code": "688092",
+            "name": "爱科科技",
+            "company_name": "杭州爱科科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-19"
+        },
+        {
+            "code": "688093",
+            "name": "世华科技",
+            "company_name": "苏州世华新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-30"
+        },
+        {
+            "code": "688095",
+            "name": "福昕软件",
+            "company_name": "福建福昕软件开发股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-08"
+        },
+        {
+            "code": "688096",
+            "name": "京源环保",
+            "company_name": "江苏京源环保股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-09"
+        },
+        {
+            "code": "688097",
+            "name": "博众精工",
+            "company_name": "博众精工科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-12"
+        },
+        {
+            "code": "688098",
+            "name": "申联生物",
+            "company_name": "申联生物医药(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-28"
+        },
+        {
+            "code": "688099",
+            "name": "晶晨股份",
+            "company_name": "晶晨半导体(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-08-08"
+        },
+        {
+            "code": "688100",
+            "name": "威胜信息",
+            "company_name": "威胜信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-21"
+        },
+        {
+            "code": "688101",
+            "name": "三达膜",
+            "company_name": "三达膜环境技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-15"
+        },
+        {
+            "code": "688102",
+            "name": "斯瑞新材",
+            "company_name": "陕西斯瑞新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-16"
+        },
+        {
+            "code": "688103",
+            "name": "国力电子",
+            "company_name": "昆山国力电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-10"
+        },
+        {
+            "code": "688105",
+            "name": "诺唯赞",
+            "company_name": "南京诺唯赞生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-15"
+        },
+        {
+            "code": "688106",
+            "name": "金宏气体",
+            "company_name": "金宏气体股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-16"
+        },
+        {
+            "code": "688107",
+            "name": "安路科技",
+            "company_name": "上海安路信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-12"
+        },
+        {
+            "code": "688108",
+            "name": "赛诺医疗",
+            "company_name": "赛诺医疗科学技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-30"
+        },
+        {
+            "code": "688109",
+            "name": "品茗科技",
+            "company_name": "品茗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-30"
+        },
+        {
+            "code": "688110",
+            "name": "东芯股份",
+            "company_name": "东芯半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-10"
+        },
+        {
+            "code": "688111",
+            "name": "金山办公",
+            "company_name": "北京金山办公软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-18"
+        },
+        {
+            "code": "688112",
+            "name": "鼎阳科技",
+            "company_name": "深圳市鼎阳科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-01"
+        },
+        {
+            "code": "688113",
+            "name": "联测科技",
+            "company_name": "江苏联测机电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-06"
+        },
+        {
+            "code": "688114",
+            "name": "华大智造",
+            "company_name": "深圳华大智造科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-09"
+        },
+        {
+            "code": "688115",
+            "name": "思林杰",
+            "company_name": "广州思林杰科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-14"
+        },
+        {
+            "code": "688116",
+            "name": "天奈科技",
+            "company_name": "江苏天奈科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-09-25"
+        },
+        {
+            "code": "688117",
+            "name": "圣诺生物",
+            "company_name": "成都圣诺生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-03"
+        },
+        {
+            "code": "688118",
+            "name": "普元信息",
+            "company_name": "普元信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-04"
+        },
+        {
+            "code": "688119",
+            "name": "中钢洛耐",
+            "company_name": "中钢洛耐科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-06"
+        },
+        {
+            "code": "688120",
+            "name": "华海清科",
+            "company_name": "华海清科股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-08"
+        },
+        {
+            "code": "688121",
+            "name": "*ST卓然",
+            "company_name": "上海卓然工程技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-06"
+        },
+        {
+            "code": "688122",
+            "name": "西部超导",
+            "company_name": "西部超导材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688123",
+            "name": "聚辰股份",
+            "company_name": "聚辰半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-23"
+        },
+        {
+            "code": "688125",
+            "name": "安达智能",
+            "company_name": "广东安达智能装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-15"
+        },
+        {
+            "code": "688126",
+            "name": "沪硅产业",
+            "company_name": "上海硅产业集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-20"
+        },
+        {
+            "code": "688127",
+            "name": "蓝特光学",
+            "company_name": "浙江蓝特光学股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-21"
+        },
+        {
+            "code": "688128",
+            "name": "中国电研",
+            "company_name": "中国电器科学研究院股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-05"
+        },
+        {
+            "code": "688129",
+            "name": "东来技术",
+            "company_name": "东来涂料技术(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-23"
+        },
+        {
+            "code": "688130",
+            "name": "晶华微",
+            "company_name": "杭州晶华微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-29"
+        },
+        {
+            "code": "688131",
+            "name": "皓元医药",
+            "company_name": "上海皓元医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-08"
+        },
+        {
+            "code": "688132",
+            "name": "邦彦技术",
+            "company_name": "邦彦技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-23"
+        },
+        {
+            "code": "688133",
+            "name": "泰坦科技",
+            "company_name": "上海泰坦科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-30"
+        },
+        {
+            "code": "688135",
+            "name": "利扬芯片",
+            "company_name": "广东利扬芯片测试股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-11"
+        },
+        {
+            "code": "688136",
+            "name": "科兴制药",
+            "company_name": "科兴生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-14"
+        },
+        {
+            "code": "688137",
+            "name": "近岸蛋白",
+            "company_name": "苏州近岸蛋白质科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-29"
+        },
+        {
+            "code": "688138",
+            "name": "清溢光电",
+            "company_name": "深圳清溢光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-20"
+        },
+        {
+            "code": "688139",
+            "name": "海尔生物",
+            "company_name": "青岛海尔生物医疗股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-25"
+        },
+        {
+            "code": "688141",
+            "name": "杰华特",
+            "company_name": "杰华特微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-23"
+        },
+        {
+            "code": "688143",
+            "name": "长盈通",
+            "company_name": "武汉长盈通光电技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-12"
+        },
+        {
+            "code": "688146",
+            "name": "中船特气",
+            "company_name": "中船(邯郸)派瑞特种气体股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-21"
+        },
+        {
+            "code": "688147",
+            "name": "微导纳米",
+            "company_name": "江苏微导纳米科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-23"
+        },
+        {
+            "code": "688148",
+            "name": "芳源股份",
+            "company_name": "广东芳源新材料集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-06"
+        },
+        {
+            "code": "688150",
+            "name": "莱特光电",
+            "company_name": "陕西莱特光电材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-18"
+        },
+        {
+            "code": "688151",
+            "name": "华强科技",
+            "company_name": "湖北华强科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-06"
+        },
+        {
+            "code": "688152",
+            "name": "麒麟信安",
+            "company_name": "湖南麒麟信安科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-28"
+        },
+        {
+            "code": "688153",
+            "name": "唯捷创芯",
+            "company_name": "唯捷创芯(天津)电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-12"
+        },
+        {
+            "code": "688155",
+            "name": "先惠技术",
+            "company_name": "上海先惠自动化技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-11"
+        },
+        {
+            "code": "688156",
+            "name": "路德科技",
+            "company_name": "路德生物环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-22"
+        },
+        {
+            "code": "688157",
+            "name": "松井股份",
+            "company_name": "松井新材料集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-09"
+        },
+        {
+            "code": "688158",
+            "name": "优刻得",
+            "company_name": "优刻得科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-20"
+        },
+        {
+            "code": "688159",
+            "name": "有方科技",
+            "company_name": "深圳市有方科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-23"
+        },
+        {
+            "code": "688160",
+            "name": "步科股份",
+            "company_name": "上海步科自动化股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-12"
+        },
+        {
+            "code": "688161",
+            "name": "威高骨科",
+            "company_name": "山东威高骨科材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-30"
+        },
+        {
+            "code": "688162",
+            "name": "巨一科技",
+            "company_name": "安徽巨一科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-10"
+        },
+        {
+            "code": "688163",
+            "name": "赛伦生物",
+            "company_name": "上海赛伦生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-11"
+        },
+        {
+            "code": "688165",
+            "name": "埃夫特",
+            "company_name": "埃夫特智能机器人股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-15"
+        },
+        {
+            "code": "688166",
+            "name": "博瑞医药",
+            "company_name": "博瑞生物医药(苏州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-08"
+        },
+        {
+            "code": "688167",
+            "name": "炬光科技",
+            "company_name": "西安炬光科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-24"
+        },
+        {
+            "code": "688168",
+            "name": "安博通",
+            "company_name": "北京安博通科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-09-06"
+        },
+        {
+            "code": "688169",
+            "name": "石头科技",
+            "company_name": "北京石头世纪科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-21"
+        },
+        {
+            "code": "688170",
+            "name": "德龙激光",
+            "company_name": "苏州德龙激光股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-29"
+        },
+        {
+            "code": "688171",
+            "name": "纬德信息",
+            "company_name": "广东纬德信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-27"
+        },
+        {
+            "code": "688172",
+            "name": "燕东微",
+            "company_name": "北京燕东微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-16"
+        },
+        {
+            "code": "688173",
+            "name": "希荻微",
+            "company_name": "希荻微电子集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-21"
+        },
+        {
+            "code": "688175",
+            "name": "高凌信息",
+            "company_name": "珠海高凌信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-15"
+        },
+        {
+            "code": "688176",
+            "name": "亚虹医药",
+            "company_name": "江苏亚虹医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-07"
+        },
+        {
+            "code": "688177",
+            "name": "百奥泰",
+            "company_name": "百奥泰生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-21"
+        },
+        {
+            "code": "688178",
+            "name": "万德斯",
+            "company_name": "南京万德斯环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-14"
+        },
+        {
+            "code": "688179",
+            "name": "阿拉丁",
+            "company_name": "上海阿拉丁生化科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-26"
+        },
+        {
+            "code": "688180",
+            "name": "君实生物",
+            "company_name": "上海君实生物医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-15"
+        },
+        {
+            "code": "688181",
+            "name": "八亿时空",
+            "company_name": "北京八亿时空液晶科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-06"
+        },
+        {
+            "code": "688182",
+            "name": "灿勤科技",
+            "company_name": "江苏灿勤科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-16"
+        },
+        {
+            "code": "688183",
+            "name": "生益电子",
+            "company_name": "生益电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-25"
+        },
+        {
+            "code": "688184",
+            "name": "ST帕瓦",
+            "company_name": "浙江帕瓦新能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-19"
+        },
+        {
+            "code": "688185",
+            "name": "康希诺",
+            "company_name": "康希诺生物股份公司",
+            "market": "SH",
+            "listing_date": "2020-08-13"
+        },
+        {
+            "code": "688186",
+            "name": "广大特材",
+            "company_name": "张家港广大特材股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-11"
+        },
+        {
+            "code": "688187",
+            "name": "时代电气",
+            "company_name": "株洲中车时代电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-07"
+        },
+        {
+            "code": "688188",
+            "name": "柏楚电子",
+            "company_name": "上海柏楚电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-08-08"
+        },
+        {
+            "code": "688189",
+            "name": "ST南新",
+            "company_name": "湖南南新制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-03-26"
+        },
+        {
+            "code": "688190",
+            "name": "云路股份",
+            "company_name": "青岛云路先进材料技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-26"
+        },
+        {
+            "code": "688191",
+            "name": "智洋创新",
+            "company_name": "智洋创新科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-08"
+        },
+        {
+            "code": "688192",
+            "name": "迪哲医药",
+            "company_name": "迪哲(江苏)医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-10"
+        },
+        {
+            "code": "688193",
+            "name": "仁度生物",
+            "company_name": "上海仁度生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-30"
+        },
+        {
+            "code": "688195",
+            "name": "腾景科技",
+            "company_name": "腾景科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-26"
+        },
+        {
+            "code": "688196",
+            "name": "卓越新能",
+            "company_name": "龙岩卓越新能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-21"
+        },
+        {
+            "code": "688197",
+            "name": "首药控股",
+            "company_name": "首药控股(北京)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-23"
+        },
+        {
+            "code": "688198",
+            "name": "佰仁医疗",
+            "company_name": "北京佰仁医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-09"
+        },
+        {
+            "code": "688199",
+            "name": "久日新材",
+            "company_name": "天津久日新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-05"
+        },
+        {
+            "code": "688200",
+            "name": "华峰测控",
+            "company_name": "北京华峰测控技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-18"
+        },
+        {
+            "code": "688201",
+            "name": "ST信安",
+            "company_name": "北京信安世纪科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-21"
+        },
+        {
+            "code": "688202",
+            "name": "美迪西",
+            "company_name": "上海美迪西生物医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-05"
+        },
+        {
+            "code": "688203",
+            "name": "海正生材",
+            "company_name": "浙江海正生物材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-16"
+        },
+        {
+            "code": "688205",
+            "name": "德科立",
+            "company_name": "无锡市德科立光电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-09"
+        },
+        {
+            "code": "688206",
+            "name": "概伦电子",
+            "company_name": "上海概伦电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-28"
+        },
+        {
+            "code": "688207",
+            "name": "格灵深瞳",
+            "company_name": "北京格灵深瞳信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-17"
+        },
+        {
+            "code": "688208",
+            "name": "道通科技",
+            "company_name": "深圳市道通科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-13"
+        },
+        {
+            "code": "688209",
+            "name": "英集芯",
+            "company_name": "深圳英集芯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-19"
+        },
+        {
+            "code": "688210",
+            "name": "统联精密",
+            "company_name": "深圳市泛海统联精密制造股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-27"
+        },
+        {
+            "code": "688211",
+            "name": "中科微至",
+            "company_name": "中科微至科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-26"
+        },
+        {
+            "code": "688212",
+            "name": "澳华内镜",
+            "company_name": "上海澳华内镜股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-15"
+        },
+        {
+            "code": "688213",
+            "name": "思特威",
+            "company_name": "思特威(上海)电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-05-20"
+        },
+        {
+            "code": "688215",
+            "name": "瑞晟智能",
+            "company_name": "浙江瑞晟智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-28"
+        },
+        {
+            "code": "688216",
+            "name": "气派科技",
+            "company_name": "气派科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-23"
+        },
+        {
+            "code": "688217",
+            "name": "睿昂基因",
+            "company_name": "上海睿昂基因科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-17"
+        },
+        {
+            "code": "688218",
+            "name": "江苏北人",
+            "company_name": "江苏北人智能制造科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-11"
+        },
+        {
+            "code": "688219",
+            "name": "会通股份",
+            "company_name": "会通新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-18"
+        },
+        {
+            "code": "688220",
+            "name": "翱捷科技",
+            "company_name": "翱捷科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-14"
+        },
+        {
+            "code": "688221",
+            "name": "前沿生物",
+            "company_name": "前沿生物药业(南京)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-28"
+        },
+        {
+            "code": "688222",
+            "name": "成都先导",
+            "company_name": "成都先导药物开发股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-16"
+        },
+        {
+            "code": "688223",
+            "name": "晶科能源",
+            "company_name": "晶科能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-26"
+        },
+        {
+            "code": "688225",
+            "name": "亚信安全",
+            "company_name": "亚信安全科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-02-09"
+        },
+        {
+            "code": "688226",
+            "name": "威腾电气",
+            "company_name": "威腾电气集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-07"
+        },
+        {
+            "code": "688227",
+            "name": "品高股份",
+            "company_name": "广州市品高软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-30"
+        },
+        {
+            "code": "688228",
+            "name": "开普云",
+            "company_name": "开普云信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-03-27"
+        },
+        {
+            "code": "688229",
+            "name": "博睿数据",
+            "company_name": "北京博睿宏远数据科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-17"
+        },
+        {
+            "code": "688230",
+            "name": "芯导科技",
+            "company_name": "上海芯导电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-01"
+        },
+        {
+            "code": "688231",
+            "name": "隆达股份",
+            "company_name": "江苏隆达超合金股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-22"
+        },
+        {
+            "code": "688232",
+            "name": "新点软件",
+            "company_name": "国泰新点软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-11-17"
+        },
+        {
+            "code": "688233",
+            "name": "神工股份",
+            "company_name": "锦州神工半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-21"
+        },
+        {
+            "code": "688234",
+            "name": "天岳先进",
+            "company_name": "山东天岳先进科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-12"
+        },
+        {
+            "code": "688235",
+            "name": "百济神州",
+            "company_name": "百济神州有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-15"
+        },
+        {
+            "code": "688236",
+            "name": "春立医疗",
+            "company_name": "北京市春立正达医疗器械股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-30"
+        },
+        {
+            "code": "688237",
+            "name": "超卓航科",
+            "company_name": "湖北超卓航空科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-01"
+        },
+        {
+            "code": "688238",
+            "name": "和元生物",
+            "company_name": "上海和元生物技术(集团)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-22"
+        },
+        {
+            "code": "688239",
+            "name": "航宇科技",
+            "company_name": "贵州航宇科技发展股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-05"
+        },
+        {
+            "code": "688244",
+            "name": "永信至诚",
+            "company_name": "永信至诚科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-19"
+        },
+        {
+            "code": "688246",
+            "name": "嘉和美康",
+            "company_name": "嘉和美康(北京)科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-14"
+        },
+        {
+            "code": "688247",
+            "name": "宣泰医药",
+            "company_name": "上海宣泰医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-25"
+        },
+        {
+            "code": "688248",
+            "name": "南网科技",
+            "company_name": "南方电网电力科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-22"
+        },
+        {
+            "code": "688249",
+            "name": "晶合集成",
+            "company_name": "合肥晶合集成电路股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-05"
+        },
+        {
+            "code": "688251",
+            "name": "井松智能",
+            "company_name": "合肥井松智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-06"
+        },
+        {
+            "code": "688252",
+            "name": "天德钰",
+            "company_name": "深圳天德钰科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-27"
+        },
+        {
+            "code": "688253",
+            "name": "英诺特",
+            "company_name": "北京英诺特生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-28"
+        },
+        {
+            "code": "688255",
+            "name": "凯尔达",
+            "company_name": "杭州凯尔达焊接机器人股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-25"
+        },
+        {
+            "code": "688256",
+            "name": "寒武纪",
+            "company_name": "中科寒武纪科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-20"
+        },
+        {
+            "code": "688257",
+            "name": "新锐股份",
+            "company_name": "苏州新锐合金工具股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-27"
+        },
+        {
+            "code": "688258",
+            "name": "卓易信息",
+            "company_name": "江苏卓易信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-09"
+        },
+        {
+            "code": "688259",
+            "name": "创耀科技",
+            "company_name": "创耀(苏州)通信科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-12"
+        },
+        {
+            "code": "688260",
+            "name": "昀冢科技",
+            "company_name": "苏州昀冢电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-06"
+        },
+        {
+            "code": "688261",
+            "name": "东微半导",
+            "company_name": "苏州东微半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-02-10"
+        },
+        {
+            "code": "688262",
+            "name": "国芯科技",
+            "company_name": "苏州国芯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-06"
+        },
+        {
+            "code": "688265",
+            "name": "南模生物",
+            "company_name": "上海南方模式生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-12-28"
+        },
+        {
+            "code": "688266",
+            "name": "泽璟制药",
+            "company_name": "苏州泽璟生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-23"
+        },
+        {
+            "code": "688267",
+            "name": "中触媒",
+            "company_name": "中触媒新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-02-16"
+        },
+        {
+            "code": "688268",
+            "name": "华特气体",
+            "company_name": "广东华特气体股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-26"
+        },
+        {
+            "code": "688269",
+            "name": "凯立新材",
+            "company_name": "西安凯立新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-09"
+        },
+        {
+            "code": "688270",
+            "name": "ST臻镭",
+            "company_name": "浙江臻镭科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-01-27"
+        },
+        {
+            "code": "688271",
+            "name": "联影医疗",
+            "company_name": "上海联影医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-22"
+        },
+        {
+            "code": "688272",
+            "name": "富吉瑞",
+            "company_name": "北京富吉瑞光电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-18"
+        },
+        {
+            "code": "688273",
+            "name": "麦澜德",
+            "company_name": "南京麦澜德医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-11"
+        },
+        {
+            "code": "688275",
+            "name": "万润新能",
+            "company_name": "湖北万润新能源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-29"
+        },
+        {
+            "code": "688276",
+            "name": "百克生物",
+            "company_name": "长春百克生物科技股份公司",
+            "market": "SH",
+            "listing_date": "2021-06-25"
+        },
+        {
+            "code": "688277",
+            "name": "天智航",
+            "company_name": "北京天智航医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-07"
+        },
+        {
+            "code": "688278",
+            "name": "特宝生物",
+            "company_name": "厦门特宝生物工程股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-01-17"
+        },
+        {
+            "code": "688279",
+            "name": "峰岹科技",
+            "company_name": "峰岹科技(深圳)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-20"
+        },
+        {
+            "code": "688280",
+            "name": "精进电动",
+            "company_name": "精进电动科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-27"
+        },
+        {
+            "code": "688281",
+            "name": "华秦科技",
+            "company_name": "陕西华秦科技实业股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-07"
+        },
+        {
+            "code": "688282",
+            "name": "理工导航",
+            "company_name": "北京理工导航控制科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-18"
+        },
+        {
+            "code": "688283",
+            "name": "坤恒顺维",
+            "company_name": "成都坤恒顺维科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-02-15"
+        },
+        {
+            "code": "688285",
+            "name": "高铁电气",
+            "company_name": "中铁高铁电气装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-20"
+        },
+        {
+            "code": "688286",
+            "name": "敏芯股份",
+            "company_name": "苏州敏芯微电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-10"
+        },
+        {
+            "code": "688288",
+            "name": "鸿泉技术",
+            "company_name": "杭州鸿泉物联网技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-06"
+        },
+        {
+            "code": "688289",
+            "name": "圣湘生物",
+            "company_name": "圣湘生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-28"
+        },
+        {
+            "code": "688290",
+            "name": "景业智能",
+            "company_name": "杭州景业智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-29"
+        },
+        {
+            "code": "688291",
+            "name": "金橙子",
+            "company_name": "北京金橙子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-26"
+        },
+        {
+            "code": "688292",
+            "name": "浩瀚深度",
+            "company_name": "北京浩瀚深度信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-18"
+        },
+        {
+            "code": "688293",
+            "name": "奥浦迈",
+            "company_name": "上海奥浦迈生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-02"
+        },
+        {
+            "code": "688295",
+            "name": "中复神鹰",
+            "company_name": "中复神鹰碳纤维股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-06"
+        },
+        {
+            "code": "688296",
+            "name": "和达科技",
+            "company_name": "浙江和达科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-27"
+        },
+        {
+            "code": "688297",
+            "name": "中无人机",
+            "company_name": "中航(成都)无人机系统股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-29"
+        },
+        {
+            "code": "688298",
+            "name": "东方生物",
+            "company_name": "浙江东方基因生物制品股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-05"
+        },
+        {
+            "code": "688299",
+            "name": "长阳科技",
+            "company_name": "宁波长阳科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-06"
+        },
+        {
+            "code": "688300",
+            "name": "联瑞新材",
+            "company_name": "江苏联瑞新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-15"
+        },
+        {
+            "code": "688301",
+            "name": "奕瑞科技",
+            "company_name": "奕瑞电子科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-18"
+        },
+        {
+            "code": "688302",
+            "name": "海创药业",
+            "company_name": "海创药业股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-12"
+        },
+        {
+            "code": "688303",
+            "name": "大全能源",
+            "company_name": "新疆大全新能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-22"
+        },
+        {
+            "code": "688305",
+            "name": "科德数控",
+            "company_name": "科德数控股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-09"
+        },
+        {
+            "code": "688306",
+            "name": "均普智能",
+            "company_name": "宁波均普智能制造股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-22"
+        },
+        {
+            "code": "688307",
+            "name": "中润光学",
+            "company_name": "嘉兴中润光学科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-02-16"
+        },
+        {
+            "code": "688308",
+            "name": "欧科亿",
+            "company_name": "株洲欧科亿数控精密刀具股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-10"
+        },
+        {
+            "code": "688309",
+            "name": "恒誉科技",
+            "company_name": "山东恒誉科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-14"
+        },
+        {
+            "code": "688310",
+            "name": "迈得医疗",
+            "company_name": "迈得医疗工业设备股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-03"
+        },
+        {
+            "code": "688311",
+            "name": "盟升电子",
+            "company_name": "成都盟升电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-31"
+        },
+        {
+            "code": "688312",
+            "name": "燕麦科技",
+            "company_name": "深圳市燕麦科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-08"
+        },
+        {
+            "code": "688313",
+            "name": "仕佳光子",
+            "company_name": "河南仕佳光子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-12"
+        },
+        {
+            "code": "688314",
+            "name": "康拓医疗",
+            "company_name": "西安康拓医疗技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-18"
+        },
+        {
+            "code": "688315",
+            "name": "诺禾致源",
+            "company_name": "北京诺禾致源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-13"
+        },
+        {
+            "code": "688316",
+            "name": "青云科技",
+            "company_name": "青云科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-16"
+        },
+        {
+            "code": "688317",
+            "name": "之江生物",
+            "company_name": "上海之江生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-18"
+        },
+        {
+            "code": "688318",
+            "name": "财富趋势",
+            "company_name": "深圳市财富趋势科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-27"
+        },
+        {
+            "code": "688319",
+            "name": "欧林生物",
+            "company_name": "成都欧林生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-08"
+        },
+        {
+            "code": "688320",
+            "name": "禾川科技",
+            "company_name": "浙江禾川科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-28"
+        },
+        {
+            "code": "688321",
+            "name": "微芯生物",
+            "company_name": "深圳微芯生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-08-12"
+        },
+        {
+            "code": "688322",
+            "name": "奥比中光",
+            "company_name": "奥比中光科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-07"
+        },
+        {
+            "code": "688323",
+            "name": "瑞华泰",
+            "company_name": "深圳瑞华泰薄膜科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-28"
+        },
+        {
+            "code": "688325",
+            "name": "赛微微电",
+            "company_name": "广东赛微微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-22"
+        },
+        {
+            "code": "688326",
+            "name": "经纬恒润",
+            "company_name": "北京经纬恒润科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-19"
+        },
+        {
+            "code": "688327",
+            "name": "云从科技",
+            "company_name": "云从科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-05-27"
+        },
+        {
+            "code": "688328",
+            "name": "深科达",
+            "company_name": "深圳市深科达智能装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-09"
+        },
+        {
+            "code": "688329",
+            "name": "艾隆科技",
+            "company_name": "苏州艾隆科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-29"
+        },
+        {
+            "code": "688330",
+            "name": "宏力达",
+            "company_name": "上海宏力达信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-15"
+        },
+        {
+            "code": "688331",
+            "name": "荣昌生物",
+            "company_name": "荣昌生物制药(烟台)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-03-31"
+        },
+        {
+            "code": "688332",
+            "name": "中科蓝讯",
+            "company_name": "深圳市中科蓝讯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-15"
+        },
+        {
+            "code": "688333",
+            "name": "铂力特",
+            "company_name": "西安铂力特增材技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688334",
+            "name": "西高院",
+            "company_name": "西安高压电器研究院股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-19"
+        },
+        {
+            "code": "688335",
+            "name": "复洁科技",
+            "company_name": "上海复洁科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-17"
+        },
+        {
+            "code": "688336",
+            "name": "三生国健",
+            "company_name": "三生国健药业(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688337",
+            "name": "普源精电",
+            "company_name": "普源精电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-04-08"
+        },
+        {
+            "code": "688338",
+            "name": "赛科希德",
+            "company_name": "北京赛科希德科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-06"
+        },
+        {
+            "code": "688339",
+            "name": "亿华通",
+            "company_name": "北京亿华通科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-10"
+        },
+        {
+            "code": "688343",
+            "name": "云天励飞",
+            "company_name": "深圳云天励飞技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-04"
+        },
+        {
+            "code": "688345",
+            "name": "博力威",
+            "company_name": "广东博力威科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-11"
+        },
+        {
+            "code": "688347",
+            "name": "华虹宏力",
+            "company_name": "华虹宏力半导体有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-07"
+        },
+        {
+            "code": "688348",
+            "name": "昱能科技",
+            "company_name": "昱能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-08"
+        },
+        {
+            "code": "688349",
+            "name": "三一重能",
+            "company_name": "三一重能股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-06-22"
+        },
+        {
+            "code": "688350",
+            "name": "富淼科技",
+            "company_name": "江苏富淼科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-28"
+        },
+        {
+            "code": "688351",
+            "name": "微电生理",
+            "company_name": "上海微创电生理医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-31"
+        },
+        {
+            "code": "688352",
+            "name": "颀中科技",
+            "company_name": "合肥颀中科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-20"
+        },
+        {
+            "code": "688353",
+            "name": "华盛锂电",
+            "company_name": "江苏华盛锂电材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-13"
+        },
+        {
+            "code": "688355",
+            "name": "明志科技",
+            "company_name": "苏州明志科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-12"
+        },
+        {
+            "code": "688356",
+            "name": "键凯科技",
+            "company_name": "北京键凯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-26"
+        },
+        {
+            "code": "688357",
+            "name": "建龙微纳",
+            "company_name": "洛阳建龙微纳新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-04"
+        },
+        {
+            "code": "688358",
+            "name": "祥生医疗",
+            "company_name": "无锡祥生医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-03"
+        },
+        {
+            "code": "688359",
+            "name": "三孚新科",
+            "company_name": "广州三孚新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-21"
+        },
+        {
+            "code": "688360",
+            "name": "德马科技",
+            "company_name": "德马科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-02"
+        },
+        {
+            "code": "688361",
+            "name": "中科飞测",
+            "company_name": "深圳中科飞测科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-19"
+        },
+        {
+            "code": "688362",
+            "name": "甬矽电子",
+            "company_name": "甬矽电子(宁波)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-11-16"
+        },
+        {
+            "code": "688363",
+            "name": "华熙生物",
+            "company_name": "华熙生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-06"
+        },
+        {
+            "code": "688365",
+            "name": "光云科技",
+            "company_name": "杭州光云科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-04-29"
+        },
+        {
+            "code": "688366",
+            "name": "昊海生科",
+            "company_name": "上海昊海生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-30"
+        },
+        {
+            "code": "688367",
+            "name": "工大高科",
+            "company_name": "合肥工大高科信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-28"
+        },
+        {
+            "code": "688368",
+            "name": "晶丰明源",
+            "company_name": "上海晶丰明源半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-14"
+        },
+        {
+            "code": "688369",
+            "name": "致远互联",
+            "company_name": "北京致远互联软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-10-31"
+        },
+        {
+            "code": "688370",
+            "name": "丛麟科技",
+            "company_name": "上海丛麟环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-25"
+        },
+        {
+            "code": "688371",
+            "name": "菲沃泰",
+            "company_name": "江苏菲沃泰纳米科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-02"
+        },
+        {
+            "code": "688372",
+            "name": "伟测科技",
+            "company_name": "上海伟测半导体科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-26"
+        },
+        {
+            "code": "688373",
+            "name": "盟科药业",
+            "company_name": "上海盟科药业股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-05"
+        },
+        {
+            "code": "688375",
+            "name": "国博电子",
+            "company_name": "南京国博电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-22"
+        },
+        {
+            "code": "688376",
+            "name": "美埃科技",
+            "company_name": "美埃(中国)环境科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-11-18"
+        },
+        {
+            "code": "688377",
+            "name": "迪威尔",
+            "company_name": "南京迪威尔高端制造股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-08"
+        },
+        {
+            "code": "688378",
+            "name": "奥来德",
+            "company_name": "吉林奥来德光电材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-03"
+        },
+        {
+            "code": "688379",
+            "name": "华光新材",
+            "company_name": "杭州华光焊接新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-19"
+        },
+        {
+            "code": "688380",
+            "name": "中微半导",
+            "company_name": "中微半导体(深圳)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-05"
+        },
+        {
+            "code": "688381",
+            "name": "帝奥微",
+            "company_name": "江苏帝奥微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-23"
+        },
+        {
+            "code": "688382",
+            "name": "益方生物",
+            "company_name": "益方生物科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-25"
+        },
+        {
+            "code": "688383",
+            "name": "新益昌",
+            "company_name": "深圳新益昌科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-28"
+        },
+        {
+            "code": "688385",
+            "name": "复旦微电",
+            "company_name": "上海复旦微电子集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-04"
+        },
+        {
+            "code": "688386",
+            "name": "泛亚微透",
+            "company_name": "江苏泛亚微透科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-16"
+        },
+        {
+            "code": "688387",
+            "name": "信科移动",
+            "company_name": "中信科移动通信技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-26"
+        },
+        {
+            "code": "688388",
+            "name": "嘉元科技",
+            "company_name": "广东嘉元科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-07-22"
+        },
+        {
+            "code": "688389",
+            "name": "普门科技",
+            "company_name": "深圳普门科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-11-05"
+        },
+        {
+            "code": "688390",
+            "name": "固德威",
+            "company_name": "固德威技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-04"
+        },
+        {
+            "code": "688391",
+            "name": "钜泉科技",
+            "company_name": "钜泉光电科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-13"
+        },
+        {
+            "code": "688392",
+            "name": "骄成超声",
+            "company_name": "上海骄成超声波技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-27"
+        },
+        {
+            "code": "688393",
+            "name": "安必平",
+            "company_name": "广州安必平医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-20"
+        },
+        {
+            "code": "688395",
+            "name": "正弦电气",
+            "company_name": "深圳市正弦电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-29"
+        },
+        {
+            "code": "688396",
+            "name": "华润微",
+            "company_name": "华润微电子有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-27"
+        },
+        {
+            "code": "688398",
+            "name": "赛特新材",
+            "company_name": "福建赛特新材股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-02-11"
+        },
+        {
+            "code": "688399",
+            "name": "硕世生物",
+            "company_name": "江苏硕世生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2019-12-05"
+        },
+        {
+            "code": "688400",
+            "name": "凌云光",
+            "company_name": "凌云光技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-07-06"
+        },
+        {
+            "code": "688401",
+            "name": "路维光电",
+            "company_name": "深圳市路维光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-17"
+        },
+        {
+            "code": "688403",
+            "name": "汇成股份",
+            "company_name": "合肥新汇成微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-18"
+        },
+        {
+            "code": "688408",
+            "name": "中信博",
+            "company_name": "江苏中信博新能源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-28"
+        },
+        {
+            "code": "688409",
+            "name": "富创精密",
+            "company_name": "沈阳富创精密设备股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-10"
+        },
+        {
+            "code": "688410",
+            "name": "山外山",
+            "company_name": "重庆山外山血液净化技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-26"
+        },
+        {
+            "code": "688411",
+            "name": "海博思创",
+            "company_name": "北京海博思创科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-01-27"
+        },
+        {
+            "code": "688416",
+            "name": "恒烁股份",
+            "company_name": "恒烁半导体(合肥)股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-29"
+        },
+        {
+            "code": "688418",
+            "name": "震有科技",
+            "company_name": "深圳震有科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688419",
+            "name": "耐科装备",
+            "company_name": "安徽耐科装备科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-11-07"
+        },
+        {
+            "code": "688420",
+            "name": "美腾科技",
+            "company_name": "天津美腾科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-09"
+        },
+        {
+            "code": "688425",
+            "name": "铁建重工",
+            "company_name": "中国铁建重工集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-22"
+        },
+        {
+            "code": "688426",
+            "name": "康为世纪",
+            "company_name": "江苏康为世纪生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-25"
+        },
+        {
+            "code": "688428",
+            "name": "诺诚健华",
+            "company_name": "诺诚健华医药有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-21"
+        },
+        {
+            "code": "688429",
+            "name": "时创能源",
+            "company_name": "常州时创能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-29"
+        },
+        {
+            "code": "688432",
+            "name": "有研硅",
+            "company_name": "有研半导体硅材料股份公司",
+            "market": "SH",
+            "listing_date": "2022-11-10"
+        },
+        {
+            "code": "688433",
+            "name": "华曙高科",
+            "company_name": "湖南华曙高科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-17"
+        },
+        {
+            "code": "688435",
+            "name": "英方软件",
+            "company_name": "上海英方软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-01-19"
+        },
+        {
+            "code": "688439",
+            "name": "振华风光",
+            "company_name": "贵州振华风光半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-08-26"
+        },
+        {
+            "code": "688443",
+            "name": "智翔金泰",
+            "company_name": "重庆智翔金泰生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-20"
+        },
+        {
+            "code": "688448",
+            "name": "磁谷科技",
+            "company_name": "南京磁谷科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-21"
+        },
+        {
+            "code": "688449",
+            "name": "联芸科技",
+            "company_name": "联芸科技(杭州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-11-29"
+        },
+        {
+            "code": "688450",
+            "name": "光格科技",
+            "company_name": "苏州光格科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-24"
+        },
+        {
+            "code": "688455",
+            "name": "科捷智能",
+            "company_name": "科捷智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-09-15"
+        },
+        {
+            "code": "688456",
+            "name": "有研粉材",
+            "company_name": "有研粉末新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-17"
+        },
+        {
+            "code": "688458",
+            "name": "美芯晟",
+            "company_name": "美芯晟科技(北京)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-22"
+        },
+        {
+            "code": "688459",
+            "name": "哈铁科技",
+            "company_name": "哈尔滨国铁科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-10-12"
+        },
+        {
+            "code": "688466",
+            "name": "金科环境",
+            "company_name": "金科环境股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-05-08"
+        },
+        {
+            "code": "688468",
+            "name": "科美诊断",
+            "company_name": "科美诊断技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-09"
+        },
+        {
+            "code": "688469",
+            "name": "芯联集成",
+            "company_name": "芯联集成电路制造股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-10"
+        },
+        {
+            "code": "688472",
+            "name": "阿特斯",
+            "company_name": "阿特斯阳光电力集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-09"
+        },
+        {
+            "code": "688475",
+            "name": "萤石网络",
+            "company_name": "杭州萤石网络股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-28"
+        },
+        {
+            "code": "688478",
+            "name": "晶升股份",
+            "company_name": "南京晶升装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-24"
+        },
+        {
+            "code": "688479",
+            "name": "友车科技",
+            "company_name": "用友汽车信息科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-11"
+        },
+        {
+            "code": "688480",
+            "name": "赛恩斯",
+            "company_name": "赛恩斯环保股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-11-25"
+        },
+        {
+            "code": "688484",
+            "name": "南芯科技",
+            "company_name": "上海南芯半导体科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-07"
+        },
+        {
+            "code": "688485",
+            "name": "九州一轨",
+            "company_name": "北京九州一轨环境科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-01-18"
+        },
+        {
+            "code": "688486",
+            "name": "龙迅股份",
+            "company_name": "龙迅半导体(合肥)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-02-21"
+        },
+        {
+            "code": "688488",
+            "name": "艾迪药业",
+            "company_name": "江苏艾迪药业集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-20"
+        },
+        {
+            "code": "688489",
+            "name": "三未信安",
+            "company_name": "三未信安科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-02"
+        },
+        {
+            "code": "688496",
+            "name": "*ST清越",
+            "company_name": "苏州清越光电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-28"
+        },
+        {
+            "code": "688498",
+            "name": "源杰科技",
+            "company_name": "陕西源杰半导体科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-21"
+        },
+        {
+            "code": "688499",
+            "name": "利元亨",
+            "company_name": "广东利元亨智能装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-01"
+        },
+        {
+            "code": "688500",
+            "name": "慧辰股份",
+            "company_name": "北京慧辰资道资讯股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-16"
+        },
+        {
+            "code": "688501",
+            "name": "青达环保",
+            "company_name": "青岛达能环保设备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-16"
+        },
+        {
+            "code": "688502",
+            "name": "茂莱光学",
+            "company_name": "南京茂莱光学科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-03-09"
+        },
+        {
+            "code": "688503",
+            "name": "聚和材料",
+            "company_name": "常州聚和新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-09"
+        },
+        {
+            "code": "688505",
+            "name": "复旦张江",
+            "company_name": "上海复旦张江生物医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-19"
+        },
+        {
+            "code": "688506",
+            "name": "百利天恒",
+            "company_name": "四川百利天恒药业股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-01-06"
+        },
+        {
+            "code": "688507",
+            "name": "索辰科技",
+            "company_name": "上海索辰信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-18"
+        },
+        {
+            "code": "688508",
+            "name": "芯朋微",
+            "company_name": "无锡芯朋微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688509",
+            "name": "正元地信",
+            "company_name": "正元地理信息集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-30"
+        },
+        {
+            "code": "688510",
+            "name": "航亚科技",
+            "company_name": "无锡航亚科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-16"
+        },
+        {
+            "code": "688511",
+            "name": "天微电子",
+            "company_name": "四川天微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-30"
+        },
+        {
+            "code": "688512",
+            "name": "慧智微",
+            "company_name": "广州慧智微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-16"
+        },
+        {
+            "code": "688513",
+            "name": "苑东生物",
+            "company_name": "成都苑东生物制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-02"
+        },
+        {
+            "code": "688515",
+            "name": "裕太微",
+            "company_name": "裕太微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-02-10"
+        },
+        {
+            "code": "688516",
+            "name": "奥特维",
+            "company_name": "无锡奥特维科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-05-21"
+        },
+        {
+            "code": "688517",
+            "name": "金冠电气",
+            "company_name": "金冠电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-18"
+        },
+        {
+            "code": "688518",
+            "name": "联赢激光",
+            "company_name": "深圳市联赢激光股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-22"
+        },
+        {
+            "code": "688519",
+            "name": "南亚新材",
+            "company_name": "南亚新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-18"
+        },
+        {
+            "code": "688520",
+            "name": "神州细胞",
+            "company_name": "北京神州细胞生物技术集团股份公司",
+            "market": "SH",
+            "listing_date": "2020-06-22"
+        },
+        {
+            "code": "688521",
+            "name": "芯原股份",
+            "company_name": "芯原微电子(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-18"
+        },
+        {
+            "code": "688522",
+            "name": "纳睿雷达",
+            "company_name": "广东纳睿雷达科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-03-01"
+        },
+        {
+            "code": "688523",
+            "name": "航天环宇",
+            "company_name": "湖南航天环宇通信科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-02"
+        },
+        {
+            "code": "688525",
+            "name": "佰维存储",
+            "company_name": "深圳佰维存储科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2022-12-30"
+        },
+        {
+            "code": "688526",
+            "name": "科前生物",
+            "company_name": "武汉科前生物股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-22"
+        },
+        {
+            "code": "688528",
+            "name": "秦川物联",
+            "company_name": "成都秦川物联网科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-01"
+        },
+        {
+            "code": "688529",
+            "name": "豪森智能",
+            "company_name": "大连豪森智能制造股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-09"
+        },
+        {
+            "code": "688530",
+            "name": "欧莱新材",
+            "company_name": "广东欧莱高新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-05-09"
+        },
+        {
+            "code": "688531",
+            "name": "日联科技",
+            "company_name": "日联科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-03-31"
+        },
+        {
+            "code": "688533",
+            "name": "上声电子",
+            "company_name": "苏州上声电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-19"
+        },
+        {
+            "code": "688535",
+            "name": "华海诚科",
+            "company_name": "江苏华海诚科新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-04"
+        },
+        {
+            "code": "688536",
+            "name": "思瑞浦",
+            "company_name": "思瑞浦微电子科技(苏州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-21"
+        },
+        {
+            "code": "688538",
+            "name": "和辉光电",
+            "company_name": "上海和辉光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-28"
+        },
+        {
+            "code": "688539",
+            "name": "高华科技",
+            "company_name": "南京高华科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-04-18"
+        },
+        {
+            "code": "688543",
+            "name": "国科军工",
+            "company_name": "江西国科军工集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-21"
+        },
+        {
+            "code": "688545",
+            "name": "兴福电子",
+            "company_name": "湖北兴福电子材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-01-22"
+        },
+        {
+            "code": "688548",
+            "name": "广钢气体",
+            "company_name": "广州广钢气体能源股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-15"
+        },
+        {
+            "code": "688549",
+            "name": "中巨芯",
+            "company_name": "中巨芯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-09-08"
+        },
+        {
+            "code": "688550",
+            "name": "瑞联新材",
+            "company_name": "西安瑞联新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-02"
+        },
+        {
+            "code": "688551",
+            "name": "科威尔",
+            "company_name": "科威尔技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-10"
+        },
+        {
+            "code": "688552",
+            "name": "航天南湖",
+            "company_name": "航天南湖电子信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-18"
+        },
+        {
+            "code": "688553",
+            "name": "汇宇制药",
+            "company_name": "四川汇宇制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-26"
+        },
+        {
+            "code": "688556",
+            "name": "高测股份",
+            "company_name": "青岛高测科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-07"
+        },
+        {
+            "code": "688557",
+            "name": "兰剑智能",
+            "company_name": "兰剑智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-02"
+        },
+        {
+            "code": "688558",
+            "name": "国盛智科",
+            "company_name": "南通国盛智能科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-30"
+        },
+        {
+            "code": "688559",
+            "name": "海目星",
+            "company_name": "海目星激光科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-09"
+        },
+        {
+            "code": "688560",
+            "name": "明冠新材",
+            "company_name": "明冠新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-24"
+        },
+        {
+            "code": "688561",
+            "name": "奇安信",
+            "company_name": "奇安信科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688562",
+            "name": "航天软件",
+            "company_name": "北京神舟航天软件技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-24"
+        },
+        {
+            "code": "688563",
+            "name": "XD航材股",
+            "company_name": "北京航空材料研究院股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-19"
+        },
+        {
+            "code": "688565",
+            "name": "力源科技",
+            "company_name": "浙江海盐力源环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-13"
+        },
+        {
+            "code": "688566",
+            "name": "吉贝尔",
+            "company_name": "江苏吉贝尔药业股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-05-18"
+        },
+        {
+            "code": "688567",
+            "name": "孚能科技",
+            "company_name": "孚能科技(赣州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-17"
+        },
+        {
+            "code": "688568",
+            "name": "中科星图",
+            "company_name": "中科星图股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-08"
+        },
+        {
+            "code": "688569",
+            "name": "铁科轨道",
+            "company_name": "北京铁科首钢轨道技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-31"
+        },
+        {
+            "code": "688570",
+            "name": "天玛智控",
+            "company_name": "北京天玛智控科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-05"
+        },
+        {
+            "code": "688571",
+            "name": "杭华股份",
+            "company_name": "杭华油墨股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-11"
+        },
+        {
+            "code": "688573",
+            "name": "信宇人",
+            "company_name": "深圳市信宇人科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-17"
+        },
+        {
+            "code": "688575",
+            "name": "亚辉龙",
+            "company_name": "深圳市亚辉龙生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-17"
+        },
+        {
+            "code": "688576",
+            "name": "西山科技",
+            "company_name": "重庆西山科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-06"
+        },
+        {
+            "code": "688577",
+            "name": "浙海德曼",
+            "company_name": "浙江海德曼智能装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-16"
+        },
+        {
+            "code": "688578",
+            "name": "艾力斯",
+            "company_name": "上海艾力斯医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-02"
+        },
+        {
+            "code": "688579",
+            "name": "地纬智能",
+            "company_name": "地纬智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-17"
+        },
+        {
+            "code": "688580",
+            "name": "伟思医疗",
+            "company_name": "南京伟思医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-21"
+        },
+        {
+            "code": "688581",
+            "name": "安杰思",
+            "company_name": "杭州安杰思医学科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-05-19"
+        },
+        {
+            "code": "688582",
+            "name": "芯动联科",
+            "company_name": "安徽芯动联科微系统股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-30"
+        },
+        {
+            "code": "688583",
+            "name": "思看科技",
+            "company_name": "思看科技(杭州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-01-15"
+        },
+        {
+            "code": "688584",
+            "name": "上海合晶",
+            "company_name": "上海合晶硅材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-02-08"
+        },
+        {
+            "code": "688585",
+            "name": "上纬新材",
+            "company_name": "上纬新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-28"
+        },
+        {
+            "code": "688586",
+            "name": "江航装备",
+            "company_name": "合肥江航飞机装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-31"
+        },
+        {
+            "code": "688588",
+            "name": "凌志软件",
+            "company_name": "苏州工业园区凌志软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-05-11"
+        },
+        {
+            "code": "688589",
+            "name": "力合微",
+            "company_name": "深圳市力合微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-22"
+        },
+        {
+            "code": "688590",
+            "name": "新致软件",
+            "company_name": "上海新致软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-07"
+        },
+        {
+            "code": "688591",
+            "name": "泰凌微",
+            "company_name": "泰凌微电子(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-25"
+        },
+        {
+            "code": "688592",
+            "name": "司南导航",
+            "company_name": "上海司南导航技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-16"
+        },
+        {
+            "code": "688593",
+            "name": "新相微",
+            "company_name": "上海新相微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-01"
+        },
+        {
+            "code": "688595",
+            "name": "芯海科技",
+            "company_name": "芯海科技(深圳)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-09-28"
+        },
+        {
+            "code": "688596",
+            "name": "正帆科技",
+            "company_name": "上海正帆科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-08-20"
+        },
+        {
+            "code": "688597",
+            "name": "煜邦电力",
+            "company_name": "北京煜邦电力技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-17"
+        },
+        {
+            "code": "688598",
+            "name": "金博股份",
+            "company_name": "湖南金博碳素股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-05-18"
+        },
+        {
+            "code": "688599",
+            "name": "天合光能",
+            "company_name": "天合光能股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-06-10"
+        },
+        {
+            "code": "688600",
+            "name": "皖仪科技",
+            "company_name": "安徽皖仪科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-03"
+        },
+        {
+            "code": "688601",
+            "name": "力芯微",
+            "company_name": "无锡力芯微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-28"
+        },
+        {
+            "code": "688602",
+            "name": "康鹏科技",
+            "company_name": "上海康鹏科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-20"
+        },
+        {
+            "code": "688603",
+            "name": "天承科技",
+            "company_name": "上海天承科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-10"
+        },
+        {
+            "code": "688605",
+            "name": "先锋精科",
+            "company_name": "江苏先锋精密科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-12-12"
+        },
+        {
+            "code": "688606",
+            "name": "奥泰生物",
+            "company_name": "杭州奥泰生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-25"
+        },
+        {
+            "code": "688607",
+            "name": "康众科技",
+            "company_name": "江苏康众数字医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-01"
+        },
+        {
+            "code": "688608",
+            "name": "恒玄科技",
+            "company_name": "恒玄科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-16"
+        },
+        {
+            "code": "688609",
+            "name": "九联科技",
+            "company_name": "广东九联科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-23"
+        },
+        {
+            "code": "688610",
+            "name": "埃科光电",
+            "company_name": "合肥埃科光电科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-19"
+        },
+        {
+            "code": "688611",
+            "name": "杭州柯林",
+            "company_name": "杭州柯林电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-12"
+        },
+        {
+            "code": "688612",
+            "name": "威迈斯",
+            "company_name": "深圳威迈斯新能源(集团)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-26"
+        },
+        {
+            "code": "688613",
+            "name": "奥精医疗",
+            "company_name": "奥精医疗科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-21"
+        },
+        {
+            "code": "688615",
+            "name": "合合信息",
+            "company_name": "上海合合信息科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-09-26"
+        },
+        {
+            "code": "688616",
+            "name": "西力科技",
+            "company_name": "杭州西力智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-18"
+        },
+        {
+            "code": "688617",
+            "name": "惠泰医疗",
+            "company_name": "深圳惠泰医疗器械股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-07"
+        },
+        {
+            "code": "688618",
+            "name": "三旺通信",
+            "company_name": "深圳市三旺通信股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-30"
+        },
+        {
+            "code": "688619",
+            "name": "罗普特",
+            "company_name": "罗普特科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-23"
+        },
+        {
+            "code": "688620",
+            "name": "安凯微",
+            "company_name": "广州安凯微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-27"
+        },
+        {
+            "code": "688621",
+            "name": "阳光诺和",
+            "company_name": "北京阳光诺和药物研究股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-21"
+        },
+        {
+            "code": "688622",
+            "name": "*ST禾信",
+            "company_name": "广州禾信仪器股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-13"
+        },
+        {
+            "code": "688623",
+            "name": "双元科技",
+            "company_name": "浙江双元科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-08"
+        },
+        {
+            "code": "688625",
+            "name": "呈和科技",
+            "company_name": "呈和科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-07"
+        },
+        {
+            "code": "688626",
+            "name": "翔宇医疗",
+            "company_name": "河南翔宇医疗设备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-31"
+        },
+        {
+            "code": "688627",
+            "name": "精智达",
+            "company_name": "深圳精智达技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-18"
+        },
+        {
+            "code": "688628",
+            "name": "优利德",
+            "company_name": "优利德科技(中国)股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-01"
+        },
+        {
+            "code": "688629",
+            "name": "华丰科技",
+            "company_name": "四川华丰科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-27"
+        },
+        {
+            "code": "688630",
+            "name": "芯碁微装",
+            "company_name": "合肥芯碁微电子装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-01"
+        },
+        {
+            "code": "688631",
+            "name": "莱斯信息",
+            "company_name": "南京莱斯信息技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-06-28"
+        },
+        {
+            "code": "688633",
+            "name": "星球石墨",
+            "company_name": "南通星球石墨股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-24"
+        },
+        {
+            "code": "688635",
+            "name": "长进光子",
+            "company_name": "武汉长进光子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-05-27"
+        },
+        {
+            "code": "688636",
+            "name": "智明达",
+            "company_name": "成都智明达电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-08"
+        },
+        {
+            "code": "688638",
+            "name": "誉辰智能",
+            "company_name": "深圳市誉辰智能装备股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-12"
+        },
+        {
+            "code": "688639",
+            "name": "华恒生物",
+            "company_name": "安徽华恒生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-22"
+        },
+        {
+            "code": "688646",
+            "name": "逸飞激光",
+            "company_name": "武汉逸飞激光股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-28"
+        },
+        {
+            "code": "688648",
+            "name": "中邮科技",
+            "company_name": "中邮科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-11-13"
+        },
+        {
+            "code": "688651",
+            "name": "盛邦安全",
+            "company_name": "远江盛邦安全科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-07-26"
+        },
+        {
+            "code": "688652",
+            "name": "京仪装备",
+            "company_name": "北京京仪自动化装备技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-11-29"
+        },
+        {
+            "code": "688653",
+            "name": "康希通信",
+            "company_name": "格兰康希通信科技(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-11-17"
+        },
+        {
+            "code": "688655",
+            "name": "迅捷兴",
+            "company_name": "深圳市迅捷兴科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-11"
+        },
+        {
+            "code": "688656",
+            "name": "浩欧博",
+            "company_name": "江苏浩欧博生物医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-13"
+        },
+        {
+            "code": "688657",
+            "name": "浩辰软件",
+            "company_name": "苏州浩辰软件股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-10-10"
+        },
+        {
+            "code": "688658",
+            "name": "悦康药业",
+            "company_name": "悦康药业集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-24"
+        },
+        {
+            "code": "688659",
+            "name": "元琛科技",
+            "company_name": "安徽元琛环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-31"
+        },
+        {
+            "code": "688660",
+            "name": "电气风电",
+            "company_name": "上海电气风电集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-19"
+        },
+        {
+            "code": "688661",
+            "name": "和林微纳",
+            "company_name": "苏州和林微纳科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-29"
+        },
+        {
+            "code": "688662",
+            "name": "富信科技",
+            "company_name": "广东富信科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-01"
+        },
+        {
+            "code": "688663",
+            "name": "新风光",
+            "company_name": "新风光电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-13"
+        },
+        {
+            "code": "688665",
+            "name": "四方光电",
+            "company_name": "四方光电股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-09"
+        },
+        {
+            "code": "688667",
+            "name": "菱电电控",
+            "company_name": "武汉菱电汽车电控系统股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-12"
+        },
+        {
+            "code": "688668",
+            "name": "鼎通科技",
+            "company_name": "东莞市鼎通精密科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-21"
+        },
+        {
+            "code": "688669",
+            "name": "聚石化学",
+            "company_name": "广东聚石化学股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-25"
+        },
+        {
+            "code": "688670",
+            "name": "金迪克",
+            "company_name": "江苏金迪克生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-02"
+        },
+        {
+            "code": "688671",
+            "name": "碧兴物联",
+            "company_name": "碧兴物联科技(深圳)股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-09"
+        },
+        {
+            "code": "688676",
+            "name": "金盘科技",
+            "company_name": "海南金盘智能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-09"
+        },
+        {
+            "code": "688677",
+            "name": "海泰新光",
+            "company_name": "青岛海泰新光科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-26"
+        },
+        {
+            "code": "688678",
+            "name": "福立旺",
+            "company_name": "福立旺精密机电(中国)股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-23"
+        },
+        {
+            "code": "688679",
+            "name": "通源环境",
+            "company_name": "安徽省通源环境节能股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-25"
+        },
+        {
+            "code": "688680",
+            "name": "海优新材",
+            "company_name": "上海海优威新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-22"
+        },
+        {
+            "code": "688681",
+            "name": "科汇股份",
+            "company_name": "山东科汇电力自动化股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-16"
+        },
+        {
+            "code": "688682",
+            "name": "霍莱沃",
+            "company_name": "上海霍莱沃电子系统技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-20"
+        },
+        {
+            "code": "688683",
+            "name": "莱尔科技",
+            "company_name": "广东莱尔新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-04-12"
+        },
+        {
+            "code": "688685",
+            "name": "迈信林",
+            "company_name": "江苏迈信林航空科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-05-13"
+        },
+        {
+            "code": "688686",
+            "name": "奥普特",
+            "company_name": "广东奥普特科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-31"
+        },
+        {
+            "code": "688687",
+            "name": "凯因科技",
+            "company_name": "北京凯因科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-02-08"
+        },
+        {
+            "code": "688689",
+            "name": "银河微电",
+            "company_name": "常州银河世纪微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-27"
+        },
+        {
+            "code": "688690",
+            "name": "纳微科技",
+            "company_name": "苏州纳微科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-23"
+        },
+        {
+            "code": "688691",
+            "name": "灿芯股份",
+            "company_name": "灿芯半导体(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-04-11"
+        },
+        {
+            "code": "688692",
+            "name": "达梦数据",
+            "company_name": "武汉达梦数据库股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-06-12"
+        },
+        {
+            "code": "688693",
+            "name": "锴威特",
+            "company_name": "苏州锴威特半导体股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-08-18"
+        },
+        {
+            "code": "688695",
+            "name": "中创股份",
+            "company_name": "山东中创软件商用中间件股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-03-13"
+        },
+        {
+            "code": "688696",
+            "name": "极米科技",
+            "company_name": "极米科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-03-03"
+        },
+        {
+            "code": "688697",
+            "name": "纽威数控",
+            "company_name": "纽威数控装备(苏州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-17"
+        },
+        {
+            "code": "688698",
+            "name": "伟创电气",
+            "company_name": "苏州伟创电气科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-29"
+        },
+        {
+            "code": "688699",
+            "name": "明微电子",
+            "company_name": "深圳市明微电子股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-12-18"
+        },
+        {
+            "code": "688700",
+            "name": "东威科技",
+            "company_name": "昆山东威科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-06-15"
+        },
+        {
+            "code": "688701",
+            "name": "卓锦股份",
+            "company_name": "浙江卓锦环保科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-16"
+        },
+        {
+            "code": "688702",
+            "name": "盛科通信",
+            "company_name": "苏州盛科通信股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-09-14"
+        },
+        {
+            "code": "688707",
+            "name": "振华新材",
+            "company_name": "贵州振华新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-14"
+        },
+        {
+            "code": "688708",
+            "name": "佳驰科技",
+            "company_name": "成都佳驰电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-12-05"
+        },
+        {
+            "code": "688709",
+            "name": "成都华微",
+            "company_name": "成都华微电子科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-02-07"
+        },
+        {
+            "code": "688710",
+            "name": "益诺思",
+            "company_name": "上海益诺思生物技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-09-03"
+        },
+        {
+            "code": "688711",
+            "name": "宏微科技",
+            "company_name": "江苏宏微科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-01"
+        },
+        {
+            "code": "688712",
+            "name": "北芯生命",
+            "company_name": "深圳北芯生命科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-02-05"
+        },
+        {
+            "code": "688716",
+            "name": "中研股份",
+            "company_name": "吉林省中研高分子材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-09-20"
+        },
+        {
+            "code": "688717",
+            "name": "艾罗能源",
+            "company_name": "浙江艾罗网络能源技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-01-03"
+        },
+        {
+            "code": "688718",
+            "name": "唯赛勃",
+            "company_name": "上海唯赛勃新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-28"
+        },
+        {
+            "code": "688719",
+            "name": "爱科赛博",
+            "company_name": "西安爱科赛博电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-09-28"
+        },
+        {
+            "code": "688720",
+            "name": "艾森股份",
+            "company_name": "江苏艾森半导体材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2023-12-06"
+        },
+        {
+            "code": "688721",
+            "name": "龙图光罩",
+            "company_name": "深圳市龙图光罩股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-08-06"
+        },
+        {
+            "code": "688722",
+            "name": "同益中",
+            "company_name": "北京同益中新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-19"
+        },
+        {
+            "code": "688726",
+            "name": "拉普拉斯",
+            "company_name": "拉普拉斯新能源科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-10-29"
+        },
+        {
+            "code": "688727",
+            "name": "恒坤新材",
+            "company_name": "厦门恒坤新材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-11-18"
+        },
+        {
+            "code": "688728",
+            "name": "格科微",
+            "company_name": "格科微有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-18"
+        },
+        {
+            "code": "688729",
+            "name": "屹唐股份",
+            "company_name": "北京屹唐半导体科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-07-08"
+        },
+        {
+            "code": "688733",
+            "name": "壹石通",
+            "company_name": "安徽壹石通材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-17"
+        },
+        {
+            "code": "688737",
+            "name": "中自科技",
+            "company_name": "中自科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-22"
+        },
+        {
+            "code": "688739",
+            "name": "成大生物",
+            "company_name": "辽宁成大生物股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-28"
+        },
+        {
+            "code": "688750",
+            "name": "金天钛业",
+            "company_name": "湖南湘投金天钛业科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2024-11-20"
+        },
+        {
+            "code": "688755",
+            "name": "汉邦科技",
+            "company_name": "江苏汉邦科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-05-16"
+        },
+        {
+            "code": "688757",
+            "name": "胜科纳米",
+            "company_name": "胜科纳米(苏州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-03-25"
+        },
+        {
+            "code": "688758",
+            "name": "赛分科技",
+            "company_name": "苏州赛分科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-01-10"
+        },
+        {
+            "code": "688759",
+            "name": "必贝特",
+            "company_name": "广州必贝特医药股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-10-28"
+        },
+        {
+            "code": "688765",
+            "name": "禾元生物",
+            "company_name": "武汉禾元生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-10-28"
+        },
+        {
+            "code": "688766",
+            "name": "普冉股份",
+            "company_name": "普冉半导体(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-23"
+        },
+        {
+            "code": "688767",
+            "name": "博拓生物",
+            "company_name": "杭州博拓生物科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-09-08"
+        },
+        {
+            "code": "688768",
+            "name": "容知日新",
+            "company_name": "安徽容知日新科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-26"
+        },
+        {
+            "code": "688772",
+            "name": "珠海冠宇",
+            "company_name": "珠海冠宇电池股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-10-15"
+        },
+        {
+            "code": "688775",
+            "name": "影石创新",
+            "company_name": "影石创新科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-06-11"
+        },
+        {
+            "code": "688776",
+            "name": "国光电气",
+            "company_name": "成都国光电气股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-31"
+        },
+        {
+            "code": "688777",
+            "name": "中控技术",
+            "company_name": "中控技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-11-24"
+        },
+        {
+            "code": "688778",
+            "name": "厦钨新能",
+            "company_name": "厦门厦钨新能源材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-05"
+        },
+        {
+            "code": "688779",
+            "name": "五矿新能",
+            "company_name": "五矿新能源材料(湖南)股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-11"
+        },
+        {
+            "code": "688781",
+            "name": "视涯科技",
+            "company_name": "视涯科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-03-25"
+        },
+        {
+            "code": "688783",
+            "name": "西安奕材",
+            "company_name": "西安奕斯伟材料科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-10-28"
+        },
+        {
+            "code": "688785",
+            "name": "恒运昌",
+            "company_name": "深圳市恒运昌真空技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-01-28"
+        },
+        {
+            "code": "688786",
+            "name": "悦安新材",
+            "company_name": "江西悦安新材料股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-26"
+        },
+        {
+            "code": "688787",
+            "name": "海天瑞声",
+            "company_name": "北京海天瑞声科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-13"
+        },
+        {
+            "code": "688788",
+            "name": "科思科技",
+            "company_name": "深圳市科思科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-22"
+        },
+        {
+            "code": "688789",
+            "name": "宏华数科",
+            "company_name": "杭州宏华数码科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-08"
+        },
+        {
+            "code": "688790",
+            "name": "昂瑞微",
+            "company_name": "北京昂瑞微电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-16"
+        },
+        {
+            "code": "688793",
+            "name": "倍轻松",
+            "company_name": "深圳市倍轻松科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-15"
+        },
+        {
+            "code": "688795",
+            "name": "摩尔线程",
+            "company_name": "摩尔线程智能科技(北京)股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-05"
+        },
+        {
+            "code": "688796",
+            "name": "百奥赛图",
+            "company_name": "百奥赛图(北京)医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-10"
+        },
+        {
+            "code": "688797",
+            "name": "臻宝科技",
+            "company_name": "重庆臻宝科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-06-24"
+        },
+        {
+            "code": "688798",
+            "name": "艾为电子",
+            "company_name": "上海艾为电子技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-08-16"
+        },
+        {
+            "code": "688799",
+            "name": "华纳药厂",
+            "company_name": "湖南华纳大药厂股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-13"
+        },
+        {
+            "code": "688800",
+            "name": "瑞可达",
+            "company_name": "苏州瑞可达连接系统股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-07-22"
+        },
+        {
+            "code": "688801",
+            "name": "燧原科技",
+            "company_name": "上海燧原科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-09-11"
+        },
+        {
+            "code": "688802",
+            "name": "沐曦股份",
+            "company_name": "沐曦集成电路(上海)股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-17"
+        },
+        {
+            "code": "688805",
+            "name": "健信超导",
+            "company_name": "宁波健信超导科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-24"
+        },
+        {
+            "code": "688806",
+            "name": "泰诺麦博",
+            "company_name": "珠海泰诺麦博制药股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-07-21"
+        },
+        {
+            "code": "688807",
+            "name": "优迅股份",
+            "company_name": "厦门优迅芯片股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-19"
+        },
+        {
+            "code": "688808",
+            "name": "联讯仪器",
+            "company_name": "苏州联讯仪器股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-04-24"
+        },
+        {
+            "code": "688809",
+            "name": "强一股份",
+            "company_name": "强一半导体(苏州)股份有限公司",
+            "market": "SH",
+            "listing_date": "2025-12-30"
+        },
+        {
+            "code": "688811",
+            "name": "有研复材",
+            "company_name": "有研金属复合材料(北京)股份公司",
+            "market": "SH",
+            "listing_date": "2026-04-10"
+        },
+        {
+            "code": "688813",
+            "name": "泰金新能",
+            "company_name": "西安泰金新能科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-03-31"
+        },
+        {
+            "code": "688816",
+            "name": "易思维",
+            "company_name": "易思维(杭州)科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-02-11"
+        },
+        {
+            "code": "688818",
+            "name": "电科蓝天",
+            "company_name": "中电科蓝天科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-02-10"
+        },
+        {
+            "code": "688819",
+            "name": "天能股份",
+            "company_name": "天能电池集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2021-01-18"
+        },
+        {
+            "code": "688820",
+            "name": "盛合晶微",
+            "company_name": "盛合晶微半导体有限公司",
+            "market": "SH",
+            "listing_date": "2026-04-21"
+        },
+        {
+            "code": "688825",
+            "name": "长鑫科技",
+            "company_name": "长鑫科技集团股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-07-27"
+        },
+        {
+            "code": "688826",
+            "name": "频准激光",
+            "company_name": "上海频准激光科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-08-18"
+        },
+        {
+            "code": "688828",
+            "name": "国仪公司",
+            "company_name": "国仪量子技术(合肥)股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-08-11"
+        },
+        {
+            "code": "688835",
+            "name": "高凯技术",
+            "company_name": "江苏高凯精密流体技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-08-25"
+        },
+        {
+            "code": "688836",
+            "name": "宇树科技",
+            "company_name": "宇树科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-08-19"
+        },
+        {
+            "code": "688837",
+            "name": "信诺维",
+            "company_name": "苏州信诺维医药科技股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-09-16"
+        },
+        {
+            "code": "688981",
+            "name": "中芯国际",
+            "company_name": "中芯国际集成电路制造有限公司",
+            "market": "SH",
+            "listing_date": "2020-07-16"
+        },
+        {
+            "code": "689009",
+            "name": "九号公司",
+            "company_name": "九号有限公司",
+            "market": "SH",
+            "listing_date": "2020-10-29"
         },
         {
             "code": "000001",
@@ -38357,13 +42683,6 @@
             "listing_date": "2021-12-15"
         },
         {
-            "code": "301139",
-            "name": "元道退",
-            "company_name": "元道退",
-            "market": "SZ",
-            "listing_date": "2022-07-08"
-        },
-        {
             "code": "301141",
             "name": "中科磁业",
             "company_name": "中科磁业",
@@ -40787,8 +45106,8 @@
         },
         {
             "code": "301718",
-            "name": "C通则康威",
-            "company_name": "C通则康威",
+            "name": "通则康威",
+            "company_name": "通则康威",
             "market": "SZ",
             "listing_date": "2026-10-22"
         },
@@ -42100,6 +46419,13 @@
             "company_name": "迪尔化工",
             "market": "BJ",
             "listing_date": "2023-04-18"
+        },
+        {
+            "code": "920306",
+            "name": "N天元",
+            "company_name": "N天元",
+            "market": "BJ",
+            "listing_date": "2026-10-29"
         },
         {
             "code": "920339",

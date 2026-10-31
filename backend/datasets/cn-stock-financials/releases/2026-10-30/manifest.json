@@ -1,0 +1,730 @@
+{
+  "adjustmentModes": [],
+  "capabilities": {
+    "backtestDailyExecution": false,
+    "catalogOnly": true
+  },
+  "commonBacktestEnd": "2026-09-30",
+  "components": {
+    "financial": {
+      "database": "default",
+      "tables": [
+        "stock_fin"
+      ]
+    }
+  },
+  "coverage": {
+    "end": "2026-09-30",
+    "start": "2010-01-01"
+  },
+  "datasetId": "cn-stock-financials",
+  "executionMappings": {
+    "auxiliary": {},
+    "daily": {}
+  },
+  "frequency": "1d",
+  "generatedAt": "2026-10-30T23:38:02+08:00",
+  "latestCompleteTradingDate": "2026-09-30",
+  "manifestHash": "sha256:ec1be1ba0a52baabdc2805924530220a372d94c650b0199b90bed7cf22ba5c41",
+  "market": "CN_A_SHARE",
+  "pointInTime": {
+    "financials": true,
+    "indexConstituents": false
+  },
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-10-30",
+  "rowCounts": {
+    "stock_fin": 389285
+  },
+  "schemaVersion": "v2",
+  "sourceCutoffs": {
+    "stock_fin": "1792911023265000015"
+  },
+  "sourceType": "clickhouse",
+  "storageMode": "versioned_view",
+  "structureCatalog": {
+    "catalogHash": "sha256:615067f152cb1d3dfdb924a12db894221ddc7a78ff144e6cb87863ce9672b0ef",
+    "database": "default",
+    "objects": [
+      {
+        "columns": [
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "code",
+            "position": 1,
+            "type": "String"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "date",
+            "position": 2,
+            "type": "Date"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPAS",
+            "position": 3,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TOR",
+            "position": 4,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_OC",
+            "position": 5,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NP",
+            "position": 6,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NRNP",
+            "position": 7,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_TSE_NA",
+            "position": 8,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GW",
+            "position": 9,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NOCF",
+            "position": 10,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_BEPS",
+            "position": 11,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NAPS",
+            "position": 12,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_CFPS",
+            "position": 13,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROE",
+            "position": 14,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ROA",
+            "position": 15,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_GM",
+            "position": 16,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_NPM",
+            "position": 17,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_PER",
+            "position": 18,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "CM_ALR",
+            "position": 19,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_BEPS",
+            "position": 20,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS",
+            "position": 21,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DEPS_LSC",
+            "position": 22,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_DNAPS_PSC",
+            "position": 23,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ANAPS_PSC",
+            "position": 24,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NAPS_LSC",
+            "position": 25,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_OCFPS",
+            "position": 26,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_NCFPS",
+            "position": 27,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFFPS",
+            "position": 28,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_FCFEPS",
+            "position": 29,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_UPPS",
+            "position": 30,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_CRPS",
+            "position": 31,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_SRPS",
+            "position": 32,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_REPS",
+            "position": 33,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_ORPS",
+            "position": 34,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_TORPS",
+            "position": 35,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PSI_EBITPS",
+            "position": 36,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROE",
+            "position": 37,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE",
+            "position": 38,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE",
+            "position": 39,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROE_ENR",
+            "position": 40,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_DROE_ENR",
+            "position": 41,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_EBITM",
+            "position": 42,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROA",
+            "position": 43,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROTC",
+            "position": 44,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ROIC",
+            "position": 45,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_AROAAt_EI",
+            "position": 46,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_GM",
+            "position": 47,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_NPM",
+            "position": 48,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_CEPR",
+            "position": 49,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_OPM",
+            "position": 50,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA",
+            "position": 51,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "PCP_ANPMTA_IMI",
+            "position": 52,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NPAS",
+            "position": 53,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TOR",
+            "position": 54,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NP",
+            "position": 55,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_NRNP",
+            "position": 56,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_TORGR",
+            "position": 57,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "GCP_GRNPAPC",
+            "position": 58,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_SR",
+            "position": 59,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_TOR",
+            "position": 60,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CER",
+            "position": 61,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_PER",
+            "position": 62,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_CSR",
+            "position": 63,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_NOCF_NPAPC",
+            "position": 64,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "EQL_IT_TP",
+            "position": 65,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CR",
+            "position": 66,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_QR",
+            "position": 67,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CQR",
+            "position": 68,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_ALR",
+            "position": 69,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM",
+            "position": 70,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_EM_IMINA",
+            "position": 71,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_DER",
+            "position": 72,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "FR_CashR",
+            "position": 73,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ART",
+            "position": 74,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ARTD",
+            "position": 75,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_IT",
+            "position": 76,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_ITD",
+            "position": 77,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TAT",
+            "position": 78,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_TATD",
+            "position": 79,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CAT",
+            "position": 80,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_CATD",
+            "position": 81,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "",
+            "defaultKind": "",
+            "name": "OCP_APT",
+            "position": 82,
+            "type": "Float64"
+          },
+          {
+            "comment": "",
+            "defaultExpression": "toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()",
+            "defaultKind": "DEFAULT",
+            "name": "_version",
+            "position": 83,
+            "type": "UInt64"
+          }
+        ],
+        "ddl": "CREATE TABLE default.stock_fin(`code` String,`date` Date,`CM_NPAS` Float64 CODEC(ZSTD(1)),`CM_TOR` Float64 CODEC(ZSTD(1)),`CM_OC` Float64 CODEC(ZSTD(1)),`CM_NP` Float64 CODEC(ZSTD(1)),`CM_NRNP` Float64 CODEC(ZSTD(1)),`CM_TSE_NA` Float64 CODEC(ZSTD(1)),`CM_GW` Float64 CODEC(ZSTD(1)),`CM_NOCF` Float64 CODEC(ZSTD(1)),`CM_BEPS` Float64 CODEC(ZSTD(1)),`CM_NAPS` Float64 CODEC(ZSTD(1)),`CM_CFPS` Float64 CODEC(ZSTD(1)),`CM_ROE` Float64 CODEC(ZSTD(1)),`CM_ROA` Float64 CODEC(ZSTD(1)),`CM_GM` Float64 CODEC(ZSTD(1)),`CM_NPM` Float64 CODEC(ZSTD(1)),`CM_PER` Float64 CODEC(ZSTD(1)),`CM_ALR` Float64 CODEC(ZSTD(1)),`PSI_BEPS` Float64 CODEC(ZSTD(1)),`PSI_DEPS` Float64 CODEC(ZSTD(1)),`PSI_DEPS_LSC` Float64 CODEC(ZSTD(1)),`PSI_DNAPS_PSC` Float64 CODEC(ZSTD(1)),`PSI_ANAPS_PSC` Float64 CODEC(ZSTD(1)),`PSI_NAPS_LSC` Float64 CODEC(ZSTD(1)),`PSI_OCFPS` Float64 CODEC(ZSTD(1)),`PSI_NCFPS` Float64 CODEC(ZSTD(1)),`PSI_FCFFPS` Float64 CODEC(ZSTD(1)),`PSI_FCFEPS` Float64 CODEC(ZSTD(1)),`PSI_UPPS` Float64 CODEC(ZSTD(1)),`PSI_CRPS` Float64 CODEC(ZSTD(1)),`PSI_SRPS` Float64 CODEC(ZSTD(1)),`PSI_REPS` Float64 CODEC(ZSTD(1)),`PSI_ORPS` Float64 CODEC(ZSTD(1)),`PSI_TORPS` Float64 CODEC(ZSTD(1)),`PSI_EBITPS` Float64 CODEC(ZSTD(1)),`PCP_ROE` Float64 CODEC(ZSTD(1)),`PCP_DROE` Float64 CODEC(ZSTD(1)),`PCP_AROE` Float64 CODEC(ZSTD(1)),`PCP_AROE_ENR` Float64 CODEC(ZSTD(1)),`PCP_DROE_ENR` Float64 CODEC(ZSTD(1)),`PCP_EBITM` Float64 CODEC(ZSTD(1)),`PCP_ROA` Float64 CODEC(ZSTD(1)),`PCP_ROTC` Float64 CODEC(ZSTD(1)),`PCP_ROIC` Float64 CODEC(ZSTD(1)),`PCP_AROAAt_EI` Float64 CODEC(ZSTD(1)),`PCP_GM` Float64 CODEC(ZSTD(1)),`PCP_NPM` Float64 CODEC(ZSTD(1)),`PCP_CEPR` Float64 CODEC(ZSTD(1)),`PCP_OPM` Float64 CODEC(ZSTD(1)),`PCP_ANPMTA` Float64 CODEC(ZSTD(1)),`PCP_ANPMTA_IMI` Float64 CODEC(ZSTD(1)),`GCP_NPAS` Float64 CODEC(ZSTD(1)),`GCP_TOR` Float64 CODEC(ZSTD(1)),`GCP_NP` Float64 CODEC(ZSTD(1)),`GCP_NRNP` Float64 CODEC(ZSTD(1)),`GCP_TORGR` Float64 CODEC(ZSTD(1)),`GCP_GRNPAPC` Float64 CODEC(ZSTD(1)),`EQL_NOCF_SR` Float64 CODEC(ZSTD(1)),`EQL_NOCF_TOR` Float64 CODEC(ZSTD(1)),`EQL_CER` Float64 CODEC(ZSTD(1)),`EQL_PER` Float64 CODEC(ZSTD(1)),`EQL_CSR` Float64 CODEC(ZSTD(1)),`EQL_NOCF_NPAPC` Float64 CODEC(ZSTD(1)),`EQL_IT_TP` Float64 CODEC(ZSTD(1)),`FR_CR` Float64 CODEC(ZSTD(1)),`FR_QR` Float64 CODEC(ZSTD(1)),`FR_CQR` Float64 CODEC(ZSTD(1)),`FR_ALR` Float64 CODEC(ZSTD(1)),`FR_EM` Float64 CODEC(ZSTD(1)),`FR_EM_IMINA` Float64 CODEC(ZSTD(1)),`FR_DER` Float64 CODEC(ZSTD(1)),`FR_CashR` Float64 CODEC(ZSTD(1)),`OCP_ART` Float64 CODEC(ZSTD(1)),`OCP_ARTD` Float64 CODEC(ZSTD(1)),`OCP_IT` Float64 CODEC(ZSTD(1)),`OCP_ITD` Float64 CODEC(ZSTD(1)),`OCP_TAT` Float64 CODEC(ZSTD(1)),`OCP_TATD` Float64 CODEC(ZSTD(1)),`OCP_CAT` Float64 CODEC(ZSTD(1)),`OCP_CATD` Float64 CODEC(ZSTD(1)),`OCP_APT` Float64 CODEC(ZSTD(1)),`_version` UInt64 DEFAULT toUnixTimestamp64Nano(now64()) + rowNumberInAllBlocks()) ENGINE = ReplacingMergeTree(_version) PARTITION BY toYYYYMM(date) PRIMARY KEY(code,date) ORDER BY(code,date) TTL date + toIntervalYear(40) SETTINGS index_granularity = 8192",
+        "ddlHash": "sha256:daa040a3f370a7c873e7301c15b089bbbef06a82bd850f38d17d753a83b73772",
+        "engine": "ReplacingMergeTree",
+        "limitations": [
+          "缺少公告日或可见时间，不能直接用于时点安全的财务因子"
+        ],
+        "name": "stock_fin",
+        "objectType": "table",
+        "pointInTimeSafe": false,
+        "semanticRole": "financial"
+      }
+    ]
+  },
+  "timeZone": "Asia/Shanghai"
+}

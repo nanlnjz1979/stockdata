@@ -3,7 +3,7 @@
 import os
 import tempfile
 from datetime import date, datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.test import SimpleTestCase
@@ -184,6 +184,27 @@ class RefreshFactorsTests(SimpleTestCase):
         self.assertEqual(result['rows'], 1)
         eastmoney.assert_not_called()
 
+    def test_refresh_reports_failed_load_instead_of_claiming_loaded_data(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(etf_factors, 'get_conn', return_value=object()), \
+             patch.object(etf_factors, 'put_conn'), \
+             patch.object(etf_factors, '_etf_codes', return_value=['510300']), \
+             patch.object(etf_factors, '_raw_closes',
+                          return_value={date(2026, 1, 5): 10.0}), \
+             patch.object(etf_factors, '_existing_factors', return_value={}), \
+             patch.object(etf_factors, '_fetch_sina_events',
+                          side_effect=[[SENTINEL_EVENT], [SENTINEL_EVENT]]), \
+             patch('views.restore_backup.run_load_pipeline_sync',
+                   return_value={'status': 'failed', 'job_id': 'j2',
+                                 'error': 'Connection refused'}):
+            result = etf_factors.refresh_factors()
+
+        self.assertEqual(result['rows'], 1)
+        self.assertEqual(result['load_status'], 'failed')
+        self.assertFalse(result['loaded'])
+        self.assertEqual(result['load_error'], 'Connection refused')
+
     def test_sina_failure_falls_back_to_eastmoney(self):
         with tempfile.TemporaryDirectory() as root, \
              patch.object(settings, 'BASE_DIR', root), \
@@ -203,6 +224,24 @@ class RefreshFactorsTests(SimpleTestCase):
 
         self.assertEqual(result['rows'], 1)
         self.assertEqual(eastmoney.call_count, 2)
+
+    def test_code_without_valid_factor_is_reported_as_failure(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(etf_factors, 'get_conn', return_value=object()), \
+             patch.object(etf_factors, 'put_conn'), \
+             patch.object(etf_factors, '_etf_codes', return_value=['158078']), \
+             patch.object(etf_factors, '_raw_closes',
+                          return_value={date(2026, 10, 28): 0.995}), \
+             patch.object(etf_factors, '_fetch_sina_events',
+                          side_effect=[None, None]), \
+             patch.object(etf_factors, '_fetch_adjusted', return_value={}), \
+             patch.object(etf_factors, '_trigger_factors_load') as load:
+            result = etf_factors.refresh_factors()
+
+        self.assertEqual(result['failed'], 1)
+        self.assertEqual(result['failed_codes'], ['158078'])
+        load.assert_not_called()
 
     def test_refresh_without_etf_data_raises(self):
         with patch.object(etf_factors, 'get_conn', return_value=object()), \
@@ -261,10 +300,47 @@ class WriteFactorsCsvTests(SimpleTestCase):
                 os.path.join(root, 'data', 'etf_factors', '510300.csv')))
 
 
+class FactorCoverageTests(SimpleTestCase):
+    def test_missing_factor_codes_finds_codes_missing_from_latest_market_date(self):
+        conn = Mock()
+        conn.execute.return_value = [("158078",)]
+
+        codes = etf_factors._missing_factor_codes(conn)
+
+        self.assertEqual(codes, ["158078"])
+        sql = conn.execute.call_args.args[0]
+        self.assertIn("FROM default.etf_daily AS r FINAL", sql)
+        self.assertIn("LEFT ANTI JOIN default.etf_fq_factor AS f FINAL", sql)
+        self.assertIn("r.code = f.code", sql)
+        self.assertIn("r.date = f.date", sql)
+        self.assertIn("r.date = (SELECT max(date) FROM default.etf_daily)", sql)
+
+    def test_health_detects_new_code_even_when_global_factor_date_is_fresh(self):
+        conn = Mock()
+        conn.execute.side_effect = [
+            [("158078",)],
+            [(1000, date(2026, 10, 28), date(2026, 10, 27))],
+        ]
+        with patch.object(etf_factors, "get_conn", return_value=conn),              patch.object(etf_factors, "put_conn"):
+            missing, codes = etf_factors._factor_health()
+
+        self.assertTrue(missing)
+        self.assertEqual(codes, ["158078"])
+
+    def test_weekday_job_refreshes_only_missing_codes(self):
+        with patch.object(etf_factors, "datetime", _Wednesday),              patch.object(etf_factors, "_factor_health",
+                          return_value=(True, ["158078"])),              patch.object(etf_factors, "refresh_factors",
+                          return_value={"started": True, "codes": 1, "rows": 1, "failed": 0}) as refresh:
+            outcome = etf_factors.etf_factor_sync_job()
+
+        refresh.assert_called_once_with(codes=["158078"])
+        self.assertIn("1 只", outcome)
+
+
 class EtfFactorJobTests(SimpleTestCase):
     def test_skips_on_weekday_when_fresh(self):
         with patch.object(etf_factors, 'datetime', _Wednesday), \
-             patch.object(etf_factors, '_factors_missing', return_value=False), \
+             patch.object(etf_factors, '_factor_health', return_value=(False, [])), \
              patch.object(etf_factors, 'refresh_factors') as refresh:
             outcome = etf_factors.etf_factor_sync_job()
         self.assertIn('skipped', outcome)
@@ -272,26 +348,37 @@ class EtfFactorJobTests(SimpleTestCase):
 
     def test_runs_on_weekday_when_missing(self):
         with patch.object(etf_factors, 'datetime', _Wednesday), \
-             patch.object(etf_factors, '_factors_missing', return_value=True), \
+             patch.object(etf_factors, '_factor_health', return_value=(True, [])), \
              patch.object(etf_factors, 'refresh_factors',
-                          return_value={'started': True, 'codes': 1, 'rows': 5, 'failed': 0}):
+                          return_value={'started': True, 'codes': 1, 'rows': 5, 'failed': 0}) as refresh:
             outcome = etf_factors.etf_factor_sync_job()
         self.assertIn('done', outcome)
+        refresh.assert_called_once_with(codes=None)
 
     def test_runs_on_saturday(self):
         with patch.object(etf_factors, 'datetime', _Saturday), \
-             patch.object(etf_factors, '_factors_missing', return_value=False), \
              patch.object(etf_factors, 'refresh_factors',
-                          return_value={'started': True, 'codes': 2, 'rows': 8, 'failed': 0}):
+                          return_value={'started': True, 'codes': 2, 'rows': 8, 'failed': 0}) as refresh:
             outcome = etf_factors.etf_factor_sync_job()
         self.assertIn('2 只', outcome)
+        refresh.assert_called_once_with(codes=None)
 
     def test_failure_is_reported(self):
         with patch.object(etf_factors, 'datetime', _Saturday), \
-             patch.object(etf_factors, '_factors_missing', return_value=False), \
              patch.object(etf_factors, 'refresh_factors',
                           return_value={'started': True, 'codes': 2, 'rows': 0, 'failed': 1}):
             self.assertIn('failed', etf_factors.etf_factor_sync_job())
+
+    def test_failed_load_is_reported_even_when_csv_generation_succeeded(self):
+        with patch.object(etf_factors, 'datetime', _Saturday), \
+             patch.object(etf_factors, 'refresh_factors',
+                          return_value={'started': True, 'codes': 2, 'rows': 8,
+                                        'failed': 0, 'load_status': 'failed',
+                                        'loaded': False, 'load_error': 'Connection refused'}):
+            outcome = etf_factors.etf_factor_sync_job()
+
+        self.assertIn('failed', outcome)
+        self.assertIn('装载', outcome)
 
 
 class EtfAdjustmentWiringTests(SimpleTestCase):
@@ -313,6 +400,8 @@ class EtfAdjustmentWiringTests(SimpleTestCase):
         sql_dir = Path(settings.BASE_DIR) / 'db' / 'sql'
         qfq = (sql_dir / 'etf_daily_qfq_v.sql').read_text(encoding='utf-8')
         hfq = (sql_dir / 'etf_daily_hfq_v.sql').read_text(encoding='utf-8')
+        self.assertIn('FROM default.etf_daily AS s FINAL', qfq)
+        self.assertIn('FROM default.etf_daily AS s FINAL', hfq)
         self.assertIn('ASOF INNER JOIN default.etf_fq_factor', qfq)
         self.assertIn('s.close / f.qfq', qfq)
         self.assertIn('ASOF INNER JOIN default.etf_fq_factor', hfq)

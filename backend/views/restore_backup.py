@@ -23,6 +23,7 @@ from stocks.utils import normalize_path, join_path, safe_join
 
 # 恢复用 CSV 的行规范化工具已抽到独立模块；此处转出以保持既有导入路径可用。
 from views.restore_rows import (
+    STOCK_CODE_TABLES,
     _get_restore_schema,
     _get_restore_columns,
     _get_restore_required_columns,
@@ -32,6 +33,7 @@ from views.restore_rows import (
     _rewrite_csv_with_header,
     _should_include_restore_csv,
 )
+from stocks.security_codes import is_a_share_code
 
 # CSV -> ClickHouse 的导入逻辑同样已抽离。
 from views.restore_import import (
@@ -256,6 +258,12 @@ class RestoreStockData(APIView):
                 return JsonResponse({
                     'success': False,
                     'message': '无效的股票代码格式'
+                }, status=400)
+
+            if table_name in STOCK_CODE_TABLES and not is_a_share_code(stock_code):
+                return JsonResponse({
+                    'success': False,
+                    'message': f'非 A 股代码，拒绝装载到 {table_name}: {stock_code}'
                 }, status=400)
             
             if not stock_path:
@@ -732,9 +740,24 @@ class MergeStockMergeStatus(APIView):
             return JsonResponse({'success': False, 'message': '缺少job_id参数'}, status=400)
         with _merge_jobs_lock:
             job = _merge_jobs.get(job_id)
-            if not job:
-                return JsonResponse({'success': False, 'message': '任务不存在或服务已重启'}, status=404)
-            return JsonResponse({'success': True, 'job': dict(job)})
+            if job:
+                return JsonResponse({'success': True, 'job': dict(job)})
+
+        try:
+            from stocks.models import LoadJob
+            persisted = LoadJob.objects.filter(job_id=job_id).first()
+        except Exception as exc:
+            logger.warning("[装载] 查询持久化 job=%s 失败: %s", job_id, exc)
+            persisted = None
+        if not persisted:
+            return JsonResponse({
+                'success': False,
+                'message': '任务不存在',
+            }, status=404)
+        return JsonResponse({
+            'success': True,
+            'job': _serialize_load_job(_persisted_load_job_snapshot(persisted)),
+        })
 
 
 def _load_merged_archive(spec, manifest, job_dir, table_name, mode):
@@ -830,6 +853,8 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         merged_rows = int(dataset_summary.get('output_rows') or 0)
         file_count = int(dataset_summary.get('file_count') or 0)
         row_count = merged_rows
+        # ``output_rows`` 是合并后的完整输入行数，不代表本次新增行；兼容字段
+        # ``total_new_lines`` 保留原含义，界面必须按“合并输入行”展示。
         _update(
             completed=file_count,
             total=file_count,
@@ -924,6 +949,12 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         )
         _update_task_load_state(
             completed_job, load_status='completed', completed=True, error_message='',
+        )
+        # 补一次按代码反查的回填：source_task_ids 只覆盖「本次队列运行」成功的
+        # 任务，而待装载目录里可能还有上一轮跑完的 CSV。那些任务行不回填的话，
+        # 界面上会显示成「下载完成但没入库」，实际数据早已在 ClickHouse 里。
+        _backfill_task_load_state_by_code(
+            archive_dataset_id, prepared.get('pending_snapshot') or [], completed_job
         )
         logger.info("[日线装载] 完成 job=%s 合并%d行 导入%s 替换文件=%d 清空待装载=%s 入库至=%s",
                     job_id, merged_rows, table_name, commit_result['replaced_files'], cleared, latest)
@@ -1205,6 +1236,105 @@ def _persist_load_job(job, **updates):
         return False
 
 
+# 数据集 → 产生它的队列任务类型。用于按代码反查任务行并回填装载状态。
+LOAD_TASK_TYPES = {
+    'stock_daily': 'STOCK_Update',
+    'etf_daily': 'ETF_Update',
+    'index_daily': 'INDEX_Update',
+    'fq_factor': 'ADJUST_FACTOR_Update',
+}
+
+
+def _backfill_task_load_state_by_code(dataset_id, pending_snapshot, job):
+    """按待装载文件里的代码反查任务行，补上装载状态回填。
+
+    ``source_task_ids`` 只带「本次队列运行」成功的任务；待装载目录里可能还有
+    上一轮跑完、这一轮才被装载处理的 CSV。少了这一步，那些任务行永远没有
+    ``load_status`` / ``loaded_at``，界面上就误报成「待入库」。
+    """
+    if not dataset_id:
+        return 0
+    task_type = LOAD_TASK_TYPES.get(dataset_id)
+    if not task_type:
+        return 0
+    codes = []
+    for item in pending_snapshot or []:
+        # 快照元素是 {"name": ..., "size": ..., ...} 字典；兼容直接给文件名的旧格式
+        name = item.get('name') if isinstance(item, dict) else item
+        if not name:
+            continue
+        code = os.path.splitext(os.path.basename(str(name)))[0]
+        if code.isdigit() and len(code) == 6:
+            codes.append(code)
+    if not codes:
+        return 0
+    task_ids = _task_ids_for_pending_codes(task_type, codes)
+    if not task_ids:
+        return 0
+    try:
+        from stocks.tasks.tasksOrm import QtasksOrm
+
+        updated = QtasksOrm.get_instance().update_task_load_state(
+            task_ids,
+            load_job_id=job.get('job_id'),
+            load_status='completed',
+            loaded_at=timezone.now(),
+            csv_path=job.get('append_path') or job.get('main_path') or '',
+            error_message='',
+        )
+        if updated:
+            logger.info(
+                "[装载] 按代码回填任务状态 job=%s 回填 %d 条（%d 个代码）",
+                job.get('job_id'), updated, len(codes),
+            )
+        return int(updated or 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[装载] 按代码回填任务状态失败 job=%s: %s", job.get('job_id'), exc)
+        return 0
+
+
+def _task_ids_for_pending_codes(task_type, codes):
+    """按股票代码反查任务行，返回 task_id 列表。
+
+    为什么需要这个：装载的 ``source_task_ids`` 只带「本次队列运行」成功的任务，
+    但待装载目录里可能躺着上一轮跑完、下一轮才被装载处理的 CSV。那些任务行
+    因此永远拿不到 ``load_status`` / ``loaded_at``，界面上就会显示成
+    「下载完成但没入库」——其实数据早就进 ClickHouse 了（2026-10-28 实测
+    5016 条下载完成、只有 742 条有回填，差值 4274 条全是这个原因）。
+
+    按代码反查能覆盖到全部相关任务，与「这批数据是哪一轮抓的」无关。
+    """
+    if not codes or not task_type:
+        return []
+    try:
+        from stocks.models import Task
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[装载] 反查任务失败: %s", exc)
+        return []
+
+    code_set = {str(code) for code in codes}
+    matched = []
+    try:
+        # 任务表里同一个 code 会有多轮记录（每次增量生成一条），都要关联上
+        candidates = Task.objects.filter(
+            task_type=task_type, status='成功'
+        ).only('task_id', 'task_params', 'load_status')
+        for task in candidates:
+            if task.load_status == 'completed':
+                continue
+            try:
+                params = json.loads(task.task_params or '{}')
+            except (TypeError, ValueError):
+                continue
+            code = str(params.get('code') or '').strip()
+            if code in code_set:
+                matched.append(task.task_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[装载] 反查任务失败 task_type=%s: %s", task_type, exc)
+        return []
+    return matched
+
+
 def _update_task_load_state(job, *, load_status=None, completed=False, error_message=None):
     """把装载状态回填到产生本次 CSV 的任务，失败只记日志。"""
     task_ids = _job_source_task_ids(job)
@@ -1394,6 +1524,31 @@ def run_load_pipeline_sync(main_path, append_path, table_name, mode=LOAD_MODE_DE
 
 
 
+def _persisted_load_job_snapshot(job):
+    """把 LoadJob 行还原成 ``_serialize_load_job`` 可消费的快照。"""
+    return {
+        'job_id': job.job_id,
+        'status': job.status,
+        'stage': job.stage,
+        'table_name': job.table_name,
+        'mode': job.mode,
+        'trigger': job.trigger,
+        'error': job.error_message,
+        'import_message': job.import_message,
+        'table_latest_date': job.table_latest_date,
+        'loaded_rows': job.loaded_rows,
+        'source_task_ids': job.source_task_ids,
+        'main_path': job.main_path,
+        'append_path': job.append_path,
+        'created_at': job.created_at.isoformat(timespec='seconds'),
+        'started_at': (
+            job.started_at.isoformat(timespec='seconds')
+            if job.started_at else None
+        ),
+        'ended_at': job.ended_at,
+    }
+
+
 def _serialize_load_job(job):
     dataset_id = _dataset_id_for_table(job.get('table_name') or '')
     spec = DATASET_REGISTRY.get(dataset_id)
@@ -1453,24 +1608,7 @@ def latest_load_job():
         from stocks.models import LoadJob
         persisted = LoadJob.objects.order_by('-created_at').first()
         if persisted:
-            return _serialize_load_job({
-                'job_id': persisted.job_id,
-                'status': persisted.status,
-                'stage': persisted.stage,
-                'table_name': persisted.table_name,
-                'mode': persisted.mode,
-                'trigger': persisted.trigger,
-                'error': persisted.error_message,
-                'import_message': persisted.import_message,
-                'table_latest_date': persisted.table_latest_date,
-                'loaded_rows': persisted.loaded_rows,
-                'source_task_ids': persisted.source_task_ids,
-                'main_path': persisted.main_path,
-                'append_path': persisted.append_path,
-                'created_at': persisted.created_at.isoformat(timespec='seconds'),
-                'started_at': persisted.started_at.isoformat(timespec='seconds') if persisted.started_at else None,
-                'ended_at': persisted.ended_at,
-            })
+            return _serialize_load_job(_persisted_load_job_snapshot(persisted))
     except Exception as exc:
         logger.warning("[装载] 读取持久化状态失败: %s", exc)
     return None

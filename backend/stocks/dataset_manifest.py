@@ -32,14 +32,17 @@ from stocks.dataset_quality import (
 from stocks.ddl_introspection import (
     DEFAULT_DATABASE,
     DdlIntrospectionError,
+    SAFE_IDENTIFIER,
+    collect_structure_catalog,
     components_ddl_sha256,
+    structure_catalog_sha256,
 )
 from stocks.manifest_hash import ManifestError, manifest_sha256
 
 logger = logging.getLogger(__name__)
 
 SOURCE_TYPE = "clickhouse"
-SCHEMA_VERSION = "v1"
+SCHEMA_VERSION = "v2"
 DEFAULT_MARKET = "CN_A_SHARE"
 DEFAULT_FREQUENCY = "1d"
 DEFAULT_TIME_ZONE = "Asia/Shanghai"
@@ -59,7 +62,7 @@ class DatasetSpec:
 
     dataset_id: str
     release_version: str
-    tables: Mapping[str, str]
+    tables: Optional[Mapping[str, str]]
     coverage_start: date
     coverage_end: date
     database: str = DEFAULT_DATABASE
@@ -70,6 +73,10 @@ class DatasetSpec:
     common_backtest_end: Optional[date] = None
     point_in_time: Optional[Mapping[str, bool]] = None
     storage_mode: str = "current_view"
+    component_tables: Optional[Mapping[str, tuple]] = None
+    backtest_daily_execution: bool = True
+    source_cutoffs: Optional[Mapping[str, str]] = None
+    execution_mappings: Optional[Mapping[str, Mapping[str, str]]] = None
 
 
 def _iso_date(value: date, field_name: str) -> str:
@@ -86,14 +93,58 @@ def _validate_spec(spec: DatasetSpec) -> None:
     if spec.coverage_start > spec.coverage_end:
         raise ManifestBuildError("coverage.start 不能晚于 coverage.end")
 
-    if set(spec.tables.keys()) != set(ADJUSTMENT_MODES):
-        raise ManifestBuildError(
-            f"tables 必须恰好包含 {ADJUSTMENT_MODES}，收到 {sorted(spec.tables.keys())}"
-        )
+    if spec.backtest_daily_execution:
+        if spec.tables is None or set(spec.tables.keys()) != set(ADJUSTMENT_MODES):
+            received = [] if spec.tables is None else sorted(spec.tables.keys())
+            raise ManifestBuildError(
+                f"可回测日线数据集 tables 必须恰好包含 {ADJUSTMENT_MODES}，收到 {received}"
+            )
+    else:
+        if spec.tables is not None:
+            raise ManifestBuildError("非回测数据集不能声明 components.daily")
+        if not spec.component_tables:
+            raise ManifestBuildError("非回测数据集必须声明至少一个辅助组件")
+        allowed = {"dimensions", "timeseries", "financial", "industry"}
+        extra = set(spec.component_tables) - allowed
+        if extra:
+            raise ManifestBuildError(f"不支持的辅助组件: {sorted(extra)}")
+        for component, table_names in spec.component_tables.items():
+            if not table_names:
+                raise ManifestBuildError(f"辅助组件 {component} 不能为空")
 
-    # Helix 只认这两种 storageMode
-    if spec.storage_mode not in ("immutable_table", "current_view"):
+    if spec.storage_mode not in ("immutable_table", "current_view", "versioned_view"):
         raise ManifestBuildError(f"不支持的 storageMode: {spec.storage_mode!r}")
+
+    if spec.storage_mode == "versioned_view":
+        if not spec.source_cutoffs:
+            raise ManifestBuildError("versioned_view 数据集必须声明 sourceCutoffs")
+        for table, cutoff in spec.source_cutoffs.items():
+            if not SAFE_IDENTIFIER.fullmatch(str(table)):
+                raise ManifestBuildError(f"sourceCutoffs 表名不合法: {table!r}")
+            if not str(cutoff).isdigit():
+                raise ManifestBuildError(f"sourceCutoffs.{table} 必须是无符号整数")
+        mappings = spec.execution_mappings
+        if not isinstance(mappings, Mapping) or set(mappings) != {"daily", "auxiliary"}:
+            raise ManifestBuildError("versioned_view 数据集 executionMappings 必须包含 daily/auxiliary")
+        daily = mappings.get("daily")
+        auxiliary = mappings.get("auxiliary")
+        expected_daily = set(ADJUSTMENT_MODES) if spec.backtest_daily_execution else set()
+        if not isinstance(daily, Mapping) or set(daily) != expected_daily:
+            raise ManifestBuildError(
+                f"executionMappings.daily 必须恰好为 {sorted(expected_daily)}"
+            )
+        allowed_roles = {
+            "industryClassification", "industryConstituents", "industryIndex",
+            "marketIndexDaily", "indexConstituents",
+        }
+        if not isinstance(auxiliary, Mapping) or not set(auxiliary).issubset(allowed_roles):
+            raise ManifestBuildError("executionMappings.auxiliary 包含未知角色")
+        for mapping_name, values in (("daily", daily), ("auxiliary", auxiliary)):
+            for key, table in values.items():
+                if not SAFE_IDENTIFIER.fullmatch(str(table)):
+                    raise ManifestBuildError(
+                        f"executionMappings.{mapping_name}.{key} 表名不合法"
+                    )
 
     for field_name, value in (
         ("latestCompleteTradingDate", spec.latest_complete_trading_date),
@@ -101,6 +152,16 @@ def _validate_spec(spec: DatasetSpec) -> None:
     ):
         if value is not None and value > spec.coverage_end:
             raise ManifestBuildError(f"{field_name} 不能晚于 coverage.end")
+
+
+def _spec_table_names(spec: DatasetSpec) -> list[str]:
+    if spec.backtest_daily_execution:
+        return sorted(set(spec.tables.values()))
+    return sorted({
+        table
+        for table_names in spec.component_tables.values()
+        for table in table_names
+    })
 
 
 def build_manifest(
@@ -130,10 +191,25 @@ def build_manifest(
     _validate_spec(spec)
 
     if quality_report is None:
+        if not spec.backtest_daily_execution:
+            raise ManifestBuildError("非日线数据集必须显式提供 quality_report")
         quality_report = check_dataset_quality(
             conn, spec.tables, spec.coverage_start, spec.coverage_end,
             database=spec.database,
         )
+
+    components: Dict[str, Any] = {}
+    if spec.backtest_daily_execution:
+        components["daily"] = {
+            "database": spec.database,
+            "tables": {mode: spec.tables[mode] for mode in ADJUSTMENT_MODES},
+        }
+    else:
+        for component, table_names in spec.component_tables.items():
+            components[component] = {
+                "database": spec.database,
+                "tables": list(table_names),
+            }
 
     manifest: Dict[str, Any] = {
         "sourceType": SOURCE_TYPE,
@@ -144,17 +220,16 @@ def build_manifest(
         "market": spec.market,
         "frequency": spec.frequency,
         "timeZone": spec.time_zone,
-        "adjustmentModes": list(ADJUSTMENT_MODES),
+        "adjustmentModes": list(ADJUSTMENT_MODES) if spec.backtest_daily_execution else [],
+        "capabilities": {
+            "backtestDailyExecution": spec.backtest_daily_execution,
+            "catalogOnly": not spec.backtest_daily_execution,
+        },
         "coverage": {
             "start": _iso_date(spec.coverage_start, "coverage.start"),
             "end": _iso_date(spec.coverage_end, "coverage.end"),
         },
-        "components": {
-            "daily": {
-                "database": spec.database,
-                "tables": {mode: spec.tables[mode] for mode in ADJUSTMENT_MODES},
-            }
-        },
+        "components": components,
         # 行数取整数。float 会触发 Java 的科学计数法，导致 hash 不一致。
         "rowCounts": {table: int(count)
                       for table, count in sorted(quality_report.row_counts.items())},
@@ -162,6 +237,12 @@ def build_manifest(
         "pointInTime": dict(spec.point_in_time or {
             "financials": False, "indexConstituents": False}),
     }
+    if spec.storage_mode == "versioned_view":
+        manifest["sourceCutoffs"] = dict(sorted(spec.source_cutoffs.items()))
+        manifest["executionMappings"] = {
+            "daily": dict(sorted(spec.execution_mappings["daily"].items())),
+            "auxiliary": dict(sorted(spec.execution_mappings["auxiliary"].items())),
+        }
 
     # 最新完整交易日：不可变快照缺省等于 coverage.end（与 Helix 的归一化一致）
     latest = spec.latest_complete_trading_date or spec.coverage_end
@@ -170,13 +251,21 @@ def build_manifest(
     common_end = spec.common_backtest_end or spec.coverage_end
     manifest["commonBacktestEnd"] = _iso_date(common_end, "commonBacktestEnd")
 
-    if include_ddl_hash:
+    if include_ddl_hash and spec.backtest_daily_execution:
         try:
             manifest["componentsDdlHash"] = components_ddl_sha256(
                 conn, spec.tables, database=spec.database
             )
         except DdlIntrospectionError as exc:
             raise ManifestBuildError(f"无法计算 DDL 摘要: {exc}") from exc
+
+    try:
+        # 结构目录记录构建时的整个 ClickHouse 数据库；数据集所有权与执行能力
+        # 仍只由 components / executionMappings 声明。不能把“结构可见”误当成
+        # “可授权或可执行”。
+        manifest["structureCatalog"] = collect_structure_catalog(conn, spec.database)
+    except DdlIntrospectionError as exc:
+        raise ManifestBuildError(f"无法构建完整结构目录: {exc}") from exc
 
     manifest["generatedAt"] = _format_generated_at(generated_at)
 
@@ -212,8 +301,78 @@ def verify_manifest(manifest: Mapping[str, Any]) -> None:
     if not isinstance(coverage, Mapping) or not coverage.get("start") or not coverage.get("end"):
         raise ManifestError("coverage 必须含 start 与 end")
 
-    daily = manifest["components"].get("daily") if isinstance(
-        manifest["components"], Mapping) else None
+    components = manifest["components"]
+    if not isinstance(components, Mapping):
+        raise ManifestError("components 必须是对象")
+
+    schema_version = manifest.get("schemaVersion", "v1")
+    if schema_version == "v1":
+        _verify_daily_component(components)
+    elif schema_version == "v2":
+        capabilities = manifest.get("capabilities")
+        if not isinstance(capabilities, Mapping):
+            raise ManifestError("v2 Manifest 缺少 capabilities")
+        execution = capabilities.get("backtestDailyExecution")
+        catalog_only = capabilities.get("catalogOnly")
+        if not isinstance(execution, bool) or not isinstance(catalog_only, bool):
+            raise ManifestError("v2 capabilities 必须包含布尔值 backtestDailyExecution/catalogOnly")
+        if execution == catalog_only:
+            raise ManifestError("v2 capabilities 必须且只能启用一种数据能力")
+        if execution:
+            _verify_daily_component(components)
+        elif "daily" in components:
+            raise ManifestError("catalogOnly 数据集不能声明 components.daily")
+
+        expected_tables = _component_table_names(components)
+        row_counts = manifest.get("rowCounts")
+        if not isinstance(row_counts, Mapping):
+            raise ManifestError("rowCounts 必须是对象")
+        if set(row_counts) != expected_tables:
+            raise ManifestError(
+                "rowCounts 必须与 components 声明的表集合完全一致: "
+                f"期望 {sorted(expected_tables)}，实际 {sorted(row_counts)}"
+            )
+
+        catalog = manifest.get("structureCatalog")
+        if not isinstance(catalog, Mapping):
+            raise ManifestError("v2 Manifest 缺少 structureCatalog")
+        if catalog.get("database") != DEFAULT_DATABASE:
+            raise ManifestError("structureCatalog.database 必须为 default")
+        objects = catalog.get("objects")
+        if not isinstance(objects, list) or not objects:
+            raise ManifestError("structureCatalog.objects 不能为空")
+        object_names = [item.get("name") if isinstance(item, Mapping) else None for item in objects]
+        if object_names != sorted(object_names):
+            raise ManifestError("structureCatalog.objects 必须按对象名排序")
+        if len(object_names) != len(set(object_names)):
+            raise ManifestError("structureCatalog.objects 不能包含重复对象")
+        missing_tables = expected_tables - set(object_names)
+        if missing_tables:
+            raise ManifestError(
+                "structureCatalog 缺少 components 声明的对象: "
+                f"{sorted(missing_tables)}"
+            )
+        for item in objects:
+            if not isinstance(item, Mapping) or not item.get("name") or not item.get("ddlHash"):
+                raise ManifestError("structureCatalog.objects 含不完整对象")
+        try:
+            expected_catalog_hash = structure_catalog_sha256(catalog)
+        except DdlIntrospectionError as exc:
+            raise ManifestError(str(exc)) from exc
+        if catalog.get("catalogHash") != expected_catalog_hash:
+            raise ManifestError("structureCatalog.catalogHash 与内容不一致")
+    else:
+        raise ManifestError(f"不支持的 schemaVersion: {schema_version!r}")
+
+    expected = manifest_sha256(dict(manifest))
+    if manifest["manifestHash"] != expected:
+        raise ManifestError(
+            f"manifestHash 与内容不一致: 期望 {manifest['manifestHash']!r}，实际 {expected}"
+        )
+
+
+def _verify_daily_component(components: Mapping[str, Any]) -> None:
+    daily = components.get("daily")
     if not isinstance(daily, Mapping):
         raise ManifestError("components.daily 缺失")
     if daily.get("database") != DEFAULT_DATABASE:
@@ -225,8 +384,29 @@ def verify_manifest(manifest: Mapping[str, Any]) -> None:
         if mode not in tables:
             raise ManifestError(f"components.daily.tables 缺少 {mode}")
 
-    expected = manifest_sha256(dict(manifest))
-    if manifest["manifestHash"] != expected:
-        raise ManifestError(
-            f"manifestHash 与内容不一致: 期望 {manifest['manifestHash']!r}，实际 {expected}"
-        )
+
+def _component_table_names(components: Mapping[str, Any]) -> set[str]:
+    if not components:
+        raise ManifestError("components 不能为空")
+    expected: set[str] = set()
+    for name, component in components.items():
+        if not isinstance(component, Mapping):
+            raise ManifestError(f"components.{name} 必须是对象")
+        if component.get("database") != DEFAULT_DATABASE:
+            raise ManifestError(f"components.{name}.database 必须为 {DEFAULT_DATABASE!r}")
+        tables = component.get("tables")
+        if name == "daily":
+            if not isinstance(tables, Mapping):
+                raise ManifestError("components.daily.tables 必须是对象")
+            table_names = list(tables.values())
+        else:
+            if not isinstance(tables, list) or not tables:
+                raise ManifestError(f"components.{name}.tables 必须是非空数组")
+            table_names = tables
+        for table in table_names:
+            if not isinstance(table, str) or not SAFE_IDENTIFIER.match(table):
+                raise ManifestError(f"components.{name} 含非法表名: {table!r}")
+            expected.add(table)
+    if not expected:
+        raise ManifestError("components 未声明任何表")
+    return expected

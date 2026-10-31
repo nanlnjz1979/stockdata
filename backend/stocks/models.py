@@ -226,11 +226,16 @@ class IntegrityRun(models.Model):
     STATUS_STOPPED = 'stopped'
     STATUS_FAILED = 'failed'
 
+    KIND_MARKET = 'market'
+    KIND_CSV = 'csv'
+
     TRIGGER_MANUAL = 'manual'
     TRIGGER_SCHEDULE = 'schedule'
 
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
+    # 行情库巡检与 CSV 文件体检使用同一张运行表，但历史、进度和详情必须隔离。
+    kind = models.CharField(max_length=20, default=KIND_MARKET)
     status = models.CharField(max_length=20, default=STATUS_QUEUED)
     trigger = models.CharField(max_length=20, default=TRIGGER_MANUAL)  # manual / schedule
     total = models.IntegerField(default=0)
@@ -247,6 +252,7 @@ class IntegrityRun(models.Model):
     class Meta:
         db_table = 'integrity_runs'
         indexes = [
+            models.Index(fields=['kind', '-created_at']),
             models.Index(fields=['-created_at']),
             models.Index(fields=['status']),
         ]

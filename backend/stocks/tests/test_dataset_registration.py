@@ -17,6 +17,7 @@ from stocks.dataset_registration import (
     build_registration_request,
     export_registration_from_published,
 )
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 
 TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
 START, END = date(2024, 1, 1), date(2024, 12, 31)
@@ -29,27 +30,18 @@ HELIX_FIELDS = {
     "frequency", "timeZone", "serviceStatus", "generatedAt", "qualityReportRef",
     "pointInTimeSupport", "schemaVersion", "manifestJson", "componentCoverage",
     "latestCompleteTradingDate", "commonBacktestEnd", "pointInTime", "storageMode",
+    "displayName",
 }
 
 
-class FakeConn:
-    def execute(self, sql, *args, **kwargs):
-        table = (sql.split("FROM")[-1].strip() if "FROM" in sql
-                 else sql.split()[-1]).split(".")[-1]
-        if sql.startswith("SELECT count()"):
-            return [(100,)]
-        if sql.startswith("SELECT min(date)"):
-            return [(START, END)]
-        if sql.startswith("DESCRIBE"):
-            return [(c,) for c in ["code", "date", "open", "high", "low", "close", "volume"]]
-        if sql.startswith("SHOW CREATE"):
-            return [(f"CREATE TABLE {table}(a Int)",)]
-        raise RuntimeError(sql)
+FakeConn = ManifestFixtureConn
 
 
 def make_manifest(**spec_overrides):
     base = dict(dataset_id="cn-stock-daily", release_version="2026-08-11",
-                tables=TABLES, coverage_start=START, coverage_end=END)
+                tables=TABLES, coverage_start=START, coverage_end=END,
+                storage_mode="versioned_view", source_cutoffs={"stock_daily": "101"},
+                execution_mappings={"daily": TABLES, "auxiliary": {}})
     base.update(spec_overrides)
     report = QualityReport(status=PASSED, issues=[], row_counts={"stock_daily": 100},
                            date_ranges={})
@@ -84,6 +76,28 @@ class RequiredFieldTests(SimpleTestCase):
                          manifest["manifestHash"])
         self.assertEqual(payload["manifestJson"]["sourceType"], "clickhouse")
 
+    def test_component_coverage_is_derived_from_manifest_components(self):
+        payload = build_registration_request(make_manifest())
+
+        self.assertEqual(payload["componentCoverage"], {
+            "daily": {"start": "2024-01-01", "end": "2024-12-31"},
+        })
+
+    def test_catalog_only_component_coverage_uses_auxiliary_components(self):
+        manifest = make_manifest(
+            tables=None,
+            backtest_daily_execution=False,
+            component_tables={"financial": ("stock_fin",)},
+            source_cutoffs={"stock_fin": "202"},
+            execution_mappings={"daily": {}, "auxiliary": {}},
+        )
+
+        payload = build_registration_request(manifest)
+
+        self.assertEqual(payload["componentCoverage"], {
+            "financial": {"start": "2024-01-01", "end": "2024-12-31"},
+        })
+
     def test_only_helix_known_fields_emitted(self):
         payload = build_registration_request(make_manifest())
         unknown = set(payload.keys()) - HELIX_FIELDS
@@ -96,8 +110,25 @@ class OptionalFieldTests(SimpleTestCase):
         self.assertEqual(payload["market"], "CN_A_SHARE")
         self.assertEqual(payload["frequency"], "1d")
         self.assertEqual(payload["timeZone"], "Asia/Shanghai")
-        self.assertEqual(payload["storageMode"], "current_view")
-        self.assertEqual(payload["schemaVersion"], "v1")
+        self.assertEqual(payload["storageMode"], "versioned_view")
+        self.assertEqual(payload["schemaVersion"], "v2")
+
+    def test_known_dataset_gets_stable_display_name(self):
+        payload = build_registration_request(make_manifest())
+        self.assertEqual(payload["displayName"], "A 股个股日线")
+
+    def test_display_name_override_is_trimmed(self):
+        payload = build_registration_request(make_manifest(), display_name="  自定义日线  ")
+        self.assertEqual(payload["displayName"], "自定义日线")
+
+    def test_unknown_dataset_omits_display_name(self):
+        manifest = make_manifest(dataset_id="cn-custom-data")
+        payload = build_registration_request(manifest)
+        self.assertNotIn("displayName", payload)
+
+    def test_display_name_rejects_over_120_characters(self):
+        with self.assertRaises(RegistrationExportError):
+            build_registration_request(make_manifest(), display_name="数" * 121)
 
     def test_quality_report_ref_omitted_when_not_provided(self):
         payload = build_registration_request(make_manifest())
@@ -125,6 +156,26 @@ class OptionalFieldTests(SimpleTestCase):
 
 
 class AdjustmentModeTests(SimpleTestCase):
+    def test_executable_daily_defaults_to_hfq_for_callback(self):
+        payload = build_registration_request(make_manifest())
+
+        self.assertEqual(payload["adjustmentMode"], "hfq")
+        self.assertEqual(payload["manifestJson"]["adjustmentModes"], ["none", "qfq", "hfq"])
+
+    def test_catalog_only_defaults_to_none(self):
+        manifest = make_manifest(
+            tables=None,
+            backtest_daily_execution=False,
+            component_tables={"financial": ("stock_fin",)},
+            source_cutoffs={"stock_fin": "202"},
+            execution_mappings={"daily": {}, "auxiliary": {}},
+        )
+
+        payload = build_registration_request(manifest)
+
+        self.assertEqual(payload["adjustmentMode"], "none")
+        self.assertEqual(payload["manifestJson"]["adjustmentModes"], [])
+
     def test_each_mode_accepted(self):
         for mode in ("none", "qfq", "hfq"):
             payload = build_registration_request(make_manifest(), adjustment_mode=mode)
@@ -165,7 +216,7 @@ class ExportFromPublishedTests(SimpleTestCase):
             dataset_id=manifest["datasetId"], version=manifest["releaseVersion"],
             manifest_hash=manifest["manifestHash"],
             coverage_start=START, coverage_end=END,
-            quality_status=manifest["qualityStatus"], storage_mode="current_view",
+            quality_status=manifest["qualityStatus"], storage_mode="versioned_view",
             manifest_path="/tmp/x/manifest.json", published_at=FIXED_TIME,
         )
         base.update(overrides)

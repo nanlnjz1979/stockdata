@@ -22,6 +22,14 @@ from views.integrity_scan_views import (
     IntegrityRunRepairView,
     IntegrityTrendView,
 )
+from views.csv_inspection_views import (
+    CsvInspectionStartView,
+    CsvInspectionCurrentView,
+    CsvInspectionStopView,
+    CsvInspectionRunsView,
+    CsvInspectionRunDetailView,
+    CsvInspectionRunExportView,
+)
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
 from views.etf_api import EtfListView, EtfDailyView, EtfGenerateView, EtfFactorSyncView
@@ -116,6 +124,12 @@ urlpatterns = [
     path('stocks/integrity/scan/status', IntegrityScanStatusView.as_view()),
     path('stocks/integrity/scan/current', IntegrityScanCurrentView.as_view()),
     path('stocks/integrity/scan/stop', IntegrityScanStopView.as_view()),
+    path('stocks/integrity/csv/start', CsvInspectionStartView.as_view()),
+    path('stocks/integrity/csv/current', CsvInspectionCurrentView.as_view()),
+    path('stocks/integrity/csv/stop', CsvInspectionStopView.as_view()),
+    path('stocks/integrity/csv/runs', CsvInspectionRunsView.as_view()),
+    path('stocks/integrity/csv/runs/<int:run_id>', CsvInspectionRunDetailView.as_view()),
+    path('stocks/integrity/csv/runs/<int:run_id>/export', CsvInspectionRunExportView.as_view()),
     path('stocks/integrity/runs', IntegrityRunsView.as_view()),
     path('stocks/integrity/runs/<int:run_id>', IntegrityRunDetailView.as_view()),
     path('stocks/integrity/runs/<int:run_id>/export', IntegrityRunExportView.as_view()),
