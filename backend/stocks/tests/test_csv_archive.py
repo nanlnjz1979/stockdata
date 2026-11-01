@@ -244,3 +244,25 @@ class StockFinPitColumnTests(SimpleTestCase):
         row["CM_ROE"] = ""
         result = _normalise_row(spec, row, "600519.csv")
         self.assertEqual(result["CM_ROE"], "")
+
+    def test_optional_date_column_may_be_empty(self):
+        """可选日期列（如 source_publish_date）缺失时留空，不能让整份文件装载失败。"""
+        from stocks.csv_archive import DATASET_REGISTRY, _normalise_row
+
+        spec = DATASET_REGISTRY["stock_fin"]
+        row = {
+            "code": "000026", "date": "2026-09-30", "CM_TOR": "133283652508.95",
+            "visible_date": "2026-10-30", "pit_status": "verified",
+            "source_updated_at": "2026-10-30 10:40:05", "source_publish_date": "",
+        }
+        result = _normalise_row(spec, row, "000026.csv")
+        self.assertEqual(result["source_publish_date"], "")
+        self.assertEqual(result["visible_date"], "2026-10-30")
+
+    def test_primary_date_column_is_still_required(self):
+        from stocks.csv_archive import DATASET_REGISTRY, _normalise_row
+
+        spec = DATASET_REGISTRY["stock_fin"]
+        row = {"code": "000026", "date": "", "CM_TOR": "1.0"}
+        with self.assertRaises(ValueError):
+            _normalise_row(spec, row, "000026.csv")

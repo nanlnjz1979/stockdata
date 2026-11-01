@@ -163,10 +163,14 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def _normalise_date(value: str, filename: str, column: str) -> str:
+def _normalise_date(value: str, filename: str, column: str, *, required: bool = True) -> str:
     value = str(value or "").strip()
     if not value:
-        raise ValueError(f"文件 {filename} 的 {column} 不能为空")
+        if required:
+            raise ValueError(f"文件 {filename} 的 {column} 不能为空")
+        # 可选日期列（如财务表的 source_publish_date）：缺失就留空，
+        # 入库为 NULL —— 不能因为上游没给这个字段就让整份文件装载失败。
+        return ""
     candidates = (value, value[:10])
     for candidate in candidates:
         try:
@@ -223,7 +227,7 @@ def _normalise_row(spec: DatasetSpec, raw: Mapping[str, object], filename: str) 
         if column == spec.date_column:
             result[column] = _normalise_date(value, filename, column)
         elif column in spec.date_columns:
-            result[column] = _normalise_date(value, filename, column)
+            result[column] = _normalise_date(value, filename, column, required=False)
         elif column in TEXT_COLUMNS or column in spec.text_columns \
                 or column in spec.datetime_columns:
             # 文本列原样保留；DateTime 列也保留原值 —— ClickHouse 能解析
