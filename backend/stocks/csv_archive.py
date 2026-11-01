@@ -22,6 +22,11 @@ from stocks.csv_contract import get_restore_columns, get_restore_required_column
 
 logger = logging.getLogger(__name__)
 
+# 通用文本列：不参与数值解析。各数据集可用 spec.text_columns 追加自己的。
+TEXT_COLUMNS = frozenset({
+    "code", "name", "index_code", "index_name", "IndustryCode",
+})
+
 
 SOURCE_PRIORITY = {
     "formal": 10,
@@ -43,6 +48,12 @@ class DatasetSpec:
     business_key_columns: Tuple[str, ...]
     columns: Tuple[str, ...]
     date_column: Optional[str]
+    # 除主日期列外还需要按日期规整的列（如财务表的 visible_date）。
+    date_columns: Tuple[str, ...] = ()
+    # 文本列：不参与数值解析（LowCardinality 状态列等）。
+    text_columns: Tuple[str, ...] = ()
+    # DateTime 列：保留原始字符串，由 ClickHouse 解析。
+    datetime_columns: Tuple[str, ...] = ()
 
 
 def _spec(
@@ -54,6 +65,9 @@ def _spec(
     file_key_columns: Sequence[str],
     business_key_columns: Sequence[str],
     date_column: Optional[str] = "date",
+    date_columns: Sequence[str] = (),
+    text_columns: Sequence[str] = (),
+    datetime_columns: Sequence[str] = (),
 ) -> DatasetSpec:
     return DatasetSpec(
         dataset_id=dataset_id,
@@ -65,6 +79,9 @@ def _spec(
         business_key_columns=tuple(business_key_columns),
         columns=tuple(get_restore_columns(table_name)),
         date_column=date_column,
+        date_columns=tuple(date_columns),
+        text_columns=tuple(text_columns),
+        datetime_columns=tuple(datetime_columns),
     )
 
 
@@ -92,6 +109,11 @@ DATASET_REGISTRY: Dict[str, DatasetSpec] = {
     "stock_fin": _spec(
         "stock_fin", "stock_fin", "财务数据", "data/financial_data", "data/financial_data",
         ("code",), ("code", "date"),
+        # 可见时点相关列：日期列按日期规整，pit_status 是文本，其余才是数值。
+        # 不声明的话这些列会被当数值处理，装载直接报「数值格式无效」。
+        date_columns=("visible_date", "source_publish_date"),
+        text_columns=("pit_status",),
+        datetime_columns=("source_updated_at",),
     ),
     "stock_index": _spec(
         "stock_index", "stock_index", "指数成分", "data/index_components", "data/index_components",
@@ -195,15 +217,17 @@ def _normalise_row(spec: DatasetSpec, raw: Mapping[str, object], filename: str) 
         )
         projected = dict(zip(spec.columns, values))
 
-    text_columns = {
-        "code", "name", "index_code", "index_name", "IndustryCode",
-    }
     result = {}
     for column in spec.columns:
         value = str(projected.get(column) or "").strip()
         if column == spec.date_column:
             result[column] = _normalise_date(value, filename, column)
-        elif column in text_columns:
+        elif column in spec.date_columns:
+            result[column] = _normalise_date(value, filename, column)
+        elif column in TEXT_COLUMNS or column in spec.text_columns \
+                or column in spec.datetime_columns:
+            # 文本列原样保留；DateTime 列也保留原值 —— ClickHouse 能解析
+            # "YYYY-MM-DD HH:MM:SS"，而数值解析会把它判为非法。
             result[column] = value
         else:
             result[column] = _normalise_number(value, filename, column)

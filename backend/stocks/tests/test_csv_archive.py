@@ -211,3 +211,36 @@ class CsvArchiveRegistryTests(SimpleTestCase):
 
         self.assertEqual(spec.file_key_columns, ("index_code",))
         self.assertEqual(spec.business_key_columns, ("code", "index_code"))
+
+
+class StockFinPitColumnTests(SimpleTestCase):
+    """财务 PIT 列的装载：日期列与文本列不能被当成数值列。"""
+
+    def _row(self):
+        return {
+            "code": "600519", "date": "2026-09-30", "CM_TOR": "133283652508.95",
+            "CM_NP": "66717143218.04", "CM_ROE": "24.47",
+            "visible_date": "2026-10-30", "pit_status": "verified",
+            "source_updated_at": "2026-10-30 10:40:05",
+            "source_publish_date": "2026-10-31",
+        }
+
+    def test_pit_columns_normalise_without_error(self):
+        from stocks.csv_archive import DATASET_REGISTRY, _normalise_row
+
+        spec = DATASET_REGISTRY["stock_fin"]
+        result = _normalise_row(spec, self._row(), "600519.csv")
+        self.assertEqual(result["visible_date"], "2026-10-30")
+        self.assertEqual(result["pit_status"], "verified")
+        self.assertEqual(result["source_publish_date"], "2026-10-31")
+        self.assertEqual(result["CM_TOR"], "133283652508.95")
+
+    def test_empty_numeric_cell_stays_empty(self):
+        """缺失指标必须是空串（入库为 NULL），不能变成 0。"""
+        from stocks.csv_archive import DATASET_REGISTRY, _normalise_row
+
+        spec = DATASET_REGISTRY["stock_fin"]
+        row = self._row()
+        row["CM_ROE"] = ""
+        result = _normalise_row(spec, row, "600519.csv")
+        self.assertEqual(result["CM_ROE"], "")
