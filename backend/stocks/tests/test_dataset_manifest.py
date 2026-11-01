@@ -37,8 +37,12 @@ FIXED_TIME = datetime(2026, 8, 11, 22, 0, 0)
 # （Jackson 2.17.2）实际运行复算所得。两侧一致才说明可交付登记。
 # 注意：基准值与 build() 的输入严格绑定（rowCounts 含三张表、generatedAt 固定），
 # 改动 build() 的输入必须同步重跑 Java 更新此值。
+# 2026-11-01 更新：stock_fin 的 DDL 变更（指标列改 Nullable + 新增 visible_date /
+# pit_status / source_updated_at / source_publish_date / raw_* 列）后，结构目录
+# 的 DDL hash 随之变化，Manifest hash 同步更新。基准值已用 Helix 的
+# ManifestHashing.java（Jackson 2.17.2）实际运行复算并与 Python 侧对齐。
 JAVA_VERIFIED_HASH = (
-    "sha256:3624bc42d29d4ca57d2cb802b0d595382910eaf92bee525591263916c154b60a"
+    "sha256:0da41574e0b7750d32921d785d37d661898eb12b71e4fd6aac4f51894a738a37"
 )
 
 
