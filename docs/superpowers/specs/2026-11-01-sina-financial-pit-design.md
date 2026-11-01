@@ -581,3 +581,89 @@ Helix 的 Java 校验器、Helix 前端表达式解析器、QWeSDK 表达式引�
 - Helix 前端：由契约派生的 `src/constants/factorFieldNames.js`。
 
 任一侧新增字段时三处同时生效，不会出现「后端能保存、Worker 算不出来」。
+
+## 15. 端到端链路梳理与断链修复
+
+把「下载 → 入库 → 契约 → 因子研究 → 回测执行」整条链路实际跑通时，发现 **6 处断链** ——
+每一处都会让含财务字段的因子**跑不起来**，但都不会报错，只是静默失效或直接拒绝。
+
+| # | 断链 | 位置 | 症状 | 修法 |
+|---|---|---|---|---|
+| 1 | 财务字段被塞进行情面板查询字段 | QWeSDK `engine._validate_spec` | `load_panel` 抛 `DATASET_FIELD_UNSUPPORTED` | 财务字段从行情字段里剔除，单独走 as-of 合并 |
+| 2 | 因子研究不传 `auxiliaryComponents` | Helix `FactorResearchService` | Worker 拿不到财务数据集 | 请求加 `financialDatasetId/Version`，服务层解析并冻结辅助组件 |
+| 3 | 契约版本固定 `1.0.0` | Helix `FactorResearchService` | 1.0.0 不允许财务字段 | 含财务字段时用 `1.1.0`，否则保持 `1.0.0` |
+| 4 | `pointInTime` 只对 `indexConstituents` 为 true | Helix `DatasetExecutionAdmission` | 财务角色永远声明为非时点安全 | 按角色取对应声明（财务看 `financials`） |
+| 5 | Worker 用 1.0.0 的 schema 校验 1.1.0 请求 | QWeSDK `worker/protocol` | `contractVersion: '1.0.0' was expected` | 按请求声明的版本选 schema；未知版本走 `CONTRACT_VERSION_UNSUPPORTED` |
+| 6 | 财务数据集没有 `financialMetrics` 角色映射 | stockdata Manifest / Helix 登记 | 辅助数据集准入与登记都拒绝 | 建 `stock_fin_v` 版本化视图 + 三个仓库的角色白名单同步 |
+
+### 15.1 关键设计：财务数据集是「辅助数据集」形态
+
+财务数据集**不是**日线数据集：
+
+```json
+{
+  "capabilities": { "backtestDailyExecution": false, "catalogOnly": true },
+  "executionMappings": {
+    "daily": {},
+    "auxiliary": { "financialMetrics": "qv_..._financial_metrics_40e850448eca" }
+  },
+  "pointInTime": { "financials": true, "indexConstituents": false }
+}
+```
+
+因此它不能伪装成日线数据集，必须走辅助角色通道 —— 这与
+`industryClassification` 等角色是同一套机制。
+
+### 15.2 版本化视图为什么必需
+
+财务表是 `ReplacingMergeTree`，直接读物理表会读到**合并后**的状态，
+而回测必须复现「当时可见的修订版本」。`stock_fin_v` 按 `_version` 冻结：
+
+```sql
+argMax(CM_TOR, _version) AS CM_TOR,
+argMax(visible_date, _version) AS visible_date,
+argMax(pit_status, _version) AS pit_status
+FROM default.stock_fin
+WHERE _version <= <cutoff>
+GROUP BY code, date
+```
+
+`visible_date` 必须随之冻结 —— 否则 as-of 合并会读到截止日之后的修订，
+引入前视偏差。
+
+### 15.3 端到端验证结果
+
+用真实固定视图 `qv_cn_stock_financials_2026_10_30_v3_financial_metrics_40e850448eca`
+读 220 行并做 as-of 合并：
+
+```
+code       date  fin_revenue_ytd  fin_roe_ytd
+600519 2025-09-29     9.109376e+10        17.89
+600519 2025-10-30     9.109376e+10        17.89   ← Q3 可见日是 10-31，这里仍看 Q2
+600519 2025-11-14     1.309039e+11        24.64
+000001 2025-10-30     1.006680e+11         8.28
+```
+
+严格不前视 —— 可见日当天之前的交易日一律看不到该期数据。
+
+### 15.4 三仓白名单必须同步
+
+`financialMetrics` 角色在三个仓库各有一份白名单，**必须同时更新**，
+漏一个就会在对应环节被拒：
+
+| 仓库 | 位置 |
+|---|---|
+| stockdata | `dataset_manifest.py`（Manifest 校验）、`dataset_versioned_views.py`（角色→逻辑表） |
+| Helix | `AdminDatasetService.AUXILIARY_EXECUTION_ROLES`（登记）、`DatasetExecutionAdmission`（准入）、`HttpExecutionGatewayClient`（网关透传） |
+| QWeSDK | `m/worker/protocol.py`（AUXILIARY_ROLES / AUXILIARY_DATASET_IDS）、契约 `executionMappings.auxiliary.propertyNames` |
+
+### 15.5 契约是字段白名单的唯一来源
+
+三处各自维护字段白名单必然漂移。现统一为：
+
+- QWeSDK 表达式引擎：契约 `1.1.0` 的 `expression.field.name.enum`；
+- Helix Java：classpath 的 `contracts/factor_research_v1_1.json`；
+- Helix 前端：由契约派生的 `src/constants/factorFieldNames.js`。
+
+契约文件 md5 三处一致（`204026e6e63a9fdbf1fb3602777dd546`），前端派生常量与契约
+字段列表逐项相等（18 = 18）。
