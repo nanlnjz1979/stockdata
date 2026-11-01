@@ -32,49 +32,114 @@ from stocks.financial_pit import visible_date_for
 logger = logging.getLogger(__name__)
 
 
+# 财务 CSV 所在目录。抽成模块常量便于测试替换。
+FINANCIAL_DATA_DIR = os.path.join(settings.BASE_DIR, 'data', 'financial_data')
+
+# 单次抓取的预计体积（KB），用于界面预估。
+# 实测 num=30 为 576KB、num=1000 为 1975KB。
+ESTIMATED_KB_PER_REQUEST = {"incremental": 576, "full": 1975}
+
+# 每只股票要抓三张报表 + 一份关键指标摘要。
+STATEMENTS_PER_STOCK = 3
+
+
+def local_max_report_period(code: str):
+    """返回本地 CSV 中该股票已有的最大报告期（YYYY-MM-DD）。
+
+    用于增量判定 —— 「本地最新报告期落后于目标报告期」才需要重抓。
+
+    这是修复现有缺陷的关键：旧实现按「CSV 文件是否存在」判断，首次全量
+    下载后每天生成的必然是 0 条任务，财务数据永不刷新。而报告期会随新财报
+    发布而推进，「文件在」并不代表「内容是最新的」。
+    """
+    path = os.path.join(FINANCIAL_DATA_DIR, f"{code}.csv")
+    if not os.path.exists(path):
+        return None
+    latest = None
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+            for record in csv.DictReader(fh):
+                value = (record.get("date") or "").strip()
+                if value and (latest is None or value > latest):
+                    latest = value
+    except Exception:
+        logger.exception("读取本地财务快照失败 code=%s", code)
+        return None
+    return latest
+
+
+def target_report_period() -> str:
+    """探测新浪当前最新报告期（YYYY-MM-DD）。
+
+    实测新浪各股票的期数一致（600519 与 000001 的利润表均到 20260930），
+    因此取一只代表股票的最大报告期即可，不必逐只探测。
+    """
+    from global_config.data_fetch import AkshareFetcher
+    try:
+        fetcher = AkshareFetcher()
+        df = fetcher.fetch_stock_financial_report("sh600519", "利润表", num=30)
+        periods = [str(v) for v in df["报告日"].tolist()]
+        if not periods:
+            return ""
+        best = max(periods)
+        return f"{best[:4]}-{best[4:6]}-{best[6:8]}"
+    except Exception:
+        logger.exception("探测新浪最新报告期失败")
+        return ""
+
+
 def select_pending_stock_codes(mode='incremental'):
     """按模式挑出这次要抓的股票代码。
 
-    incremental 跳过已落盘的 CSV（断点续传），refresh 强制全量重下。抽成函数是
-    为了让生成任务与任何手工补数入口走同一份逻辑——两边各写一遍很容易只改一处。
+    incremental：只抓「本地最新报告期落后于新浪目标报告期」的股票。
+    full：全量重抓。
+
+    返回 (待抓代码列表, 统计字典)。
     """
     from global_config.stock_info import StockInfo
 
     basics = StockInfo.get_all_stocks()
     stock_codes = [stock.get('code', '') for stock in basics if stock.get('code')]
 
-    financial_data_dir = os.path.join(settings.BASE_DIR, 'data', 'financial_data')
-    os.makedirs(financial_data_dir, exist_ok=True)
+    os.makedirs(FINANCIAL_DATA_DIR, exist_ok=True)
 
-    downloaded_codes = {
-        os.path.splitext(name)[0]
-        for name in os.listdir(financial_data_dir)
-        if name.endswith('.csv')
+    if mode == 'full':
+        logger.info("full 模式：全量重抓 %d 只股票的财务数据", len(stock_codes))
+        return list(stock_codes), {
+            "total": len(stock_codes),
+            "skipped_fresh": 0,
+            "skipped_duplicate": 0,
+            "mode": mode,
+        }
+
+    target = target_report_period()
+    if not target:
+        logger.warning("无法探测新浪最新报告期，本轮不生成任务")
+        return [], {
+            "total": len(stock_codes),
+            "skipped_fresh": len(stock_codes),
+            "skipped_duplicate": 0,
+            "mode": mode,
+            "target_report_period": "",
+        }
+
+    pending = []
+    skipped_fresh = 0
+    for code in stock_codes:
+        local = local_max_report_period(code)
+        if local is None or local < target:
+            pending.append(code)
+        else:
+            skipped_fresh += 1
+    logger.info("增量模式：目标报告期 %s，需抓 %d 只，已最新 %d 只",
+                target, len(pending), skipped_fresh)
+    return pending, {
+        "total": len(stock_codes),
+        "skipped_fresh": skipped_fresh,
+        "skipped_duplicate": 0,
+        "mode": mode,
+        "target_report_period": target,
     }
-    if mode == 'incremental':
-        stock_codes = [code for code in stock_codes if code not in downloaded_codes]
-        logger.info("已下载%d只股票的金融数据，本次需要下载%d只股票",
-                    len(downloaded_codes), len(stock_codes))
-    else:
-        logger.info("refresh 模式：全量重下 %d 只股票的金融数据", len(stock_codes))
-    return stock_codes, downloaded_codes
-
-
-def _abstract_columns():
-    """gjzb（关键指标摘要）提供的 80 个衍生指标列名。
-
-    三大报表只给原始科目，ROE / 毛利率 / 资产负债率这些衍生指标只有
-    gjzb 才有。两者按报告期合并成完整宽表。
-
-    gjzb 不返回「更新日期」，所以它只提供**数值**；可见时点一律由三大报表
-    的「更新日期」决定。
-    """
-    from global_config.data_fetch import CHINESE_TO_ENGLISH_MAPPING
-
-    return sorted(set(CHINESE_TO_ENGLISH_MAPPING.values()))
-
-
-_ABSTRACT_COLUMNS = _abstract_columns()
 
 
 def _parse_update_time(text):
@@ -255,15 +320,94 @@ def fetch_financial_csv(code, mode="incremental"):
         return (False, 0, str(e))
 
 
+class FinancialDataStatusView(APIView):
+    """财务数据抓取状态：距上次抓取多久、待抓多少只、预估代价。
+
+    界面用它显示「上次抓取」时间与预估流量/耗时。
+
+    注意「上次抓取」与「数据最新（报告期）」是两个概念：前者是我什么时候去
+    新浪抓的，后者是抓到的最新一期报告是哪期。报告期不变不代表内容不变
+    （新浪可能发布修订版），所以「距上次」才是刷新建议的依据。
+    """
+
+    def get(self, request):
+        last_run_at = None
+        try:
+            from db.db_pool import get_conn, put_conn
+            from stocks.tasks import QtasksOrm
+
+            orm = QtasksOrm.get_instance()
+            conn = get_conn()
+            try:
+                rows = conn.execute(
+                    "SELECT task_type, status, updated_at FROM tasks "
+                    "WHERE task_type = %(t)s ORDER BY updated_at DESC LIMIT 1",
+                    {"t": "FINANCIAL_DATA_Update"},
+                )
+            finally:
+                put_conn(conn)
+            for row in rows or []:
+                if str(row[1]) in ("finished", "success", "done"):
+                    last_run_at = str(row[2])
+                    break
+        except Exception:
+            logger.exception("读取财务任务历史失败")
+
+        if last_run_at is None:
+            try:
+                files = [
+                    os.path.join(FINANCIAL_DATA_DIR, name)
+                    for name in os.listdir(FINANCIAL_DATA_DIR)
+                    if name.endswith('.csv')
+                ]
+                if files:
+                    newest = max(os.path.getmtime(path) for path in files)
+                    last_run_at = datetime.fromtimestamp(newest).isoformat(timespec='seconds')
+            except Exception:
+                logger.exception("读取财务目录 mtime 失败")
+
+        days_since = None
+        if last_run_at:
+            try:
+                stamp = datetime.fromisoformat(last_run_at)
+                if stamp.tzinfo is None:
+                    stamp = stamp.astimezone()
+                days_since = (datetime.now(stamp.tzinfo) - stamp).days
+            except (TypeError, ValueError):
+                days_since = None
+
+        pending, stats = select_pending_stock_codes("incremental")
+        per_request_kb = ESTIMATED_KB_PER_REQUEST["incremental"]
+        estimated_mb = round(len(pending) * STATEMENTS_PER_STOCK * per_request_kb / 1024)
+        # 实测单表约 0.3s、并发 4 时吞吐约 13 req/s
+        estimated_minutes = (
+            max(1, round(len(pending) * STATEMENTS_PER_STOCK / 13 / 60)) if pending else 0
+        )
+
+        return Response({
+            "last_run_at": last_run_at,
+            "days_since": days_since,
+            "target_report_period": stats.get("target_report_period"),
+            "pending_codes": len(pending),
+            "total_codes": stats.get("total", 0),
+            "estimated_mb": estimated_mb,
+            "estimated_minutes": estimated_minutes,
+        })
+
+
 class FinancialDataGenerateView(APIView):
     """生成财务数据更新任务（入队，不执行）。
 
     POST ``/api/stocks/update/financial_data/generate``
-      - 默认 incremental：只给本地还没有 CSV 的股票生成任务（断点续传）
-      - ``mode=refresh``：全部股票重新生成，用于财报季刷新
-      - ``dry_run=1``：只预览将生成的条数
+      - 默认 incremental：只给「本地最新报告期落后于新浪最新报告期」的股票生成任务
+      - ``mode=full``：全部股票重新生成，用于首次接入或数据损坏时重抓
+      - ``dry_run=1``：只预览将生成的条数与预估代价
 
     抓取只写 CSV，装载要等队列跑空后统一做。
+
+    注意 incremental 的判定依据是**报告期新鲜度**，不是「CSV 文件是否存在」。
+    旧实现按文件存在与否判断，首次全量下载后每天生成的必然是 0 条任务，
+    财务数据永远不刷新。
     """
 
     def post(self, request):
@@ -272,7 +416,7 @@ class FinancialDataGenerateView(APIView):
 
         data = getattr(request, "data", None) or {}
         mode = str(request.query_params.get("mode") or data.get("mode") or "incremental").strip().lower()
-        if mode not in ("incremental", "refresh"):
+        if mode not in ("incremental", "full"):
             mode = "incremental"
         dry_run = str(
             request.query_params.get("dry_run") or data.get("dry_run") or ""
@@ -291,20 +435,34 @@ class FinancialDataGenerateView(APIView):
                 dry_run=dry_run,
             )
             generated = int(result.get("generated", 0))
-            label = "强制刷新" if mode == "refresh" else "增量"
-            if not generated and result.get("nothing_pending"):
-                message = "所有股票的财务数据都已下载，无需增量更新；如需强制刷新请用 mode=refresh"
+            label = "全量重抓" if mode == "full" else "增量刷新"
+
+            # 预估代价：实测 num=30 为 576KB/次、num=1000 为 1975KB/次，
+            # 每只股票 3 张报表；单表约 0.3s、并发 4 时吞吐约 13 req/s。
+            per_request_kb = ESTIMATED_KB_PER_REQUEST[mode]
+            estimated_mb = round(generated * STATEMENTS_PER_STOCK * per_request_kb / 1024)
+            estimated_minutes = max(1, round(generated * STATEMENTS_PER_STOCK / 13 / 60)) if generated else 0
+
+            if not generated and mode == "incremental":
+                message = "本地报告期均已是最新，无需增量更新；如需重抓请用 mode=full"
             elif dry_run:
-                message = f"将生成 {generated} 个财务数据任务（{label}）"
+                message = (
+                    f"将生成 {generated} 个财务数据任务（{label}）"
+                    f"，预计流量约 {estimated_mb}MB、耗时约 {estimated_minutes} 分钟"
+                )
             else:
                 message = f"已生成 {generated} 个财务数据任务（{label}）"
             if result.get("skipped_duplicate"):
                 message += f"，跳过重复 {result['skipped_duplicate']} 个"
+            if result.get("skipped_fresh"):
+                message += f"，报告期已最新跳过 {result['skipped_fresh']} 个"
             return Response({
                 "success": True,
                 "dry_run": dry_run,
                 "mode": mode,
                 "message": message,
+                "estimated_mb": estimated_mb,
+                "estimated_minutes": estimated_minutes,
                 **result,
             })
         except Exception as exc:

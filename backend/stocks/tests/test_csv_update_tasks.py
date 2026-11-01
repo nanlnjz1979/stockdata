@@ -167,7 +167,8 @@ class AdjustFactorTaskTests(SimpleTestCase):
 class FinancialDataTaskTests(SimpleTestCase):
     def _generate(self, orm, codes, params=None, dry_run=False):
         with patch("views.financial_data_views.select_pending_stock_codes",
-                   return_value=(codes, set())):
+                   return_value=(codes, {"total": len(codes), "skipped_fresh": 0,
+                                         "skipped_duplicate": 0, "mode": "incremental"})):
             return FinancialDataTask(orm).generate(
                 "FINANCIAL_DATA_Update", "财务数据", params=params or {},
                 priority=1, conn=object(), dry_run=dry_run,
@@ -180,11 +181,11 @@ class FinancialDataTaskTests(SimpleTestCase):
         self.assertEqual(result["mode"], "incremental")
         self.assertEqual([p["code"] for p in orm.params()], ["000001", "600000"])
 
-    def test_refresh_mode_is_forwarded(self):
+    def test_full_mode_is_forwarded(self):
         orm = _FakeOrm()
-        result = self._generate(orm, ["000001"], params={"mode": "refresh"})
-        self.assertEqual(result["mode"], "refresh")
-        self.assertEqual(orm.params()[0]["mode"], "refresh")
+        result = self._generate(orm, ["000001"], params={"mode": "full"})
+        self.assertEqual(result["mode"], "full")
+        self.assertEqual(orm.params()[0]["mode"], "full")
 
     def test_nothing_pending_reports_zero(self):
         orm = _FakeOrm()
@@ -209,7 +210,7 @@ class FinancialDataTaskTests(SimpleTestCase):
                    return_value=(True, 40, None)) as fetch:
             ok = FinancialDataTask(_FakeOrm()).run(params_str='{"code":"000001"}')
         self.assertTrue(ok)
-        fetch.assert_called_once_with("000001")
+        fetch.assert_called_once_with("000001", "incremental")
 
     def test_run_without_data_is_failure(self):
         with patch("views.financial_data_views.fetch_financial_csv",
@@ -370,9 +371,9 @@ class GenerateViewTests(SimpleTestCase):
 
         response, generate = self._post(
             FinancialDataGenerateView, "stocks.tasks.FinancialDataTask.generate",
-            "?mode=refresh")
-        self.assertEqual(response.data["mode"], "refresh")
-        self.assertEqual(generate.call_args.kwargs["params"], {"mode": "refresh"})
+            "?mode=full")
+        self.assertEqual(response.data["mode"], "full")
+        self.assertEqual(generate.call_args.kwargs["params"], {"mode": "full"})
 
     def test_financial_nothing_pending_message(self):
         from views.financial_data_views import FinancialDataGenerateView
@@ -382,7 +383,7 @@ class GenerateViewTests(SimpleTestCase):
             result={"generated": 0, "skipped_duplicate": 0, "skipped_no_range": 0,
                     "total": 0, "dry_run": False, "mode": "incremental",
                     "nothing_pending": True})
-        self.assertIn("都已下载", response.data["message"])
+        self.assertIn("报告期均已是最新", response.data["message"])
 
     def test_index_components_dry_run_is_forwarded(self):
         from views.index_components_views import IndexComponentsGenerateView

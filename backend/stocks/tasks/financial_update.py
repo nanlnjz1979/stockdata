@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 class FinancialDataTask(BaseTask):
     """财务数据抓取（队列任务）。
 
-    ``params`` 支持 ``mode``：``incremental``（默认，跳过已有 CSV）或
-    ``refresh``（全量重下）。
+    ``params`` 支持 ``mode``：``incremental``（默认，只抓「本地最新报告期落后于
+    新浪最新报告期」的股票）或 ``full``（全量重抓，用于首次接入或数据损坏）。
     """
 
     def __init__(self, orm=None):
@@ -45,17 +45,18 @@ class FinancialDataTask(BaseTask):
         """挑出待抓的股票代码并逐个入队。"""
         params = params or {}
         mode = str(params.get("mode") or "incremental").strip().lower()
-        if mode not in ("incremental", "refresh"):
+        if mode not in ("incremental", "full"):
             mode = "incremental"
 
         from views.financial_data_views import select_pending_stock_codes
 
-        codes, _downloaded = select_pending_stock_codes(mode)
+        codes, stats = select_pending_stock_codes(mode)
         if not codes:
             logger.info("[财务数据任务] 没有待抓的股票 mode=%s", mode)
             # nothing_pending：一只都不用抓（增量模式下即「已全部下载」），
             # 与「生成失败」区分开，接口据此给出不同文案
             return {"generated": 0, "skipped_duplicate": 0, "skipped_no_range": 0,
+                    "skipped_fresh": stats.get("skipped_fresh", 0),
                     "total": 0, "dry_run": dry_run, "mode": mode,
                     "nothing_pending": True}
 
@@ -82,6 +83,7 @@ class FinancialDataTask(BaseTask):
         logger.info("[财务数据任务] 生成完成%s mode=%s generated=%d skipped_duplicate=%d total=%d",
                     "(预览)" if dry_run else "", mode, generated, skipped, len(codes))
         return {"generated": generated, "skipped_duplicate": skipped,
+                "skipped_fresh": stats.get("skipped_fresh", 0),
                 "total": len(codes), "dry_run": dry_run, "mode": mode}
 
     def run(self, conn=None, params_str: Optional[str] = None) -> bool:
@@ -92,9 +94,16 @@ class FinancialDataTask(BaseTask):
             logger.error("[财务数据任务] 缺少 code: %s", params)
             return False
 
+        mode = params.get("mode") or "incremental"
+
+        from stocks.financial_fetcher import fetch_with_backoff
         from views.financial_data_views import fetch_financial_csv
 
-        success, _count, error = fetch_financial_csv(code)
+        try:
+            success, _count, error = fetch_with_backoff(fetch_financial_csv, code, mode)
+        except Exception as exc:
+            logger.error("[财务数据] %s 重试耗尽: %s", code, exc)
+            return False
         if not success:
             logger.error("[财务数据] %s 失败: %s", code, error)
         return success

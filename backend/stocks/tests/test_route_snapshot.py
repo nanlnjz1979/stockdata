@@ -109,6 +109,7 @@ BASELINE_API_ROUTES = {
     "api/restore/pipeline/status": "MergeStockMergeStatus",
     "api/stocks/update/adjust_factor/generate": "AdjustFactorGenerateView",
     "api/stocks/update/financial_data/generate": "FinancialDataGenerateView",
+    "api/stocks/update/financial_data/status": "FinancialDataStatusView",
     "api/stocks/update/index_components/generate": "IndexComponentsGenerateView",
     # 2026-10-21 移除：三条链路的 start/status/pause/resume 与 index_components/all
     # ——后台线程 + 内存进度字典的入口，已改成「生成任务入队」由队列消费。

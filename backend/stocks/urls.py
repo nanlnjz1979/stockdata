@@ -60,7 +60,7 @@ from views.delisted_api import (
 from views.config_views import ScheduleConfigView
 from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline, PendingLoadView
 from views.adjust_factor_views import AdjustFactorGenerateView
-from views.financial_data_views import FinancialDataGenerateView
+from views.financial_data_views import FinancialDataGenerateView, FinancialDataStatusView
 from views.index_components_views import IndexComponentsGenerateView
 from views.trading_calendar_views import TradingCalendarView
 from views.dataset_manifest_views import (
@@ -196,6 +196,7 @@ urlpatterns = [
     # 复权因子 / 财务数据 / 指数成份：只生成任务入队，抓取与装载都由任务队列做
     path('stocks/update/adjust_factor/generate', AdjustFactorGenerateView.as_view()),# 生成复权因子刷新任务
     path('stocks/update/financial_data/generate', FinancialDataGenerateView.as_view()),# 生成财务数据更新任务
+    path('stocks/update/financial_data/status', FinancialDataStatusView.as_view()),# 财务数据抓取状态（距上次抓取、待抓数量）
     path('stocks/update/index_components/generate', IndexComponentsGenerateView.as_view()),# 生成指数成份更新任务
 
     # 数据集 Manifest：查询走只读接口，手动发布走调度器同一入口
