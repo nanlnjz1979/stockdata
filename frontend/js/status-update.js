@@ -2953,6 +2953,7 @@
     try {
       const query = new URLSearchParams({
         dataset_id: datasetId,
+        items_only: '1',
         page: String(page),
         page_size: String(INCREMENTAL_DETAIL_PAGE_SIZE),
       });
@@ -3686,12 +3687,125 @@
     endpoint: `${API_BASE}/api/stocks/update/adjust_factor/generate`,
   });
 
-  createGenerateJob({
-    buttonId: 'updateFinancialData',
-    statusId: 'updateFinancialDataStatus',
-    modeInputId: 'financialDataRefresh',
-    endpoint: `${API_BASE}/api/stocks/update/financial_data/generate`,
-  });
+  // 财务数据：手动触发，拆成「增量刷新」「全量重抓」两个独立按钮。
+  // 全量是 4983 只 × 3 表 ≈ 29GB 的重操作，必须先 dry-run 预览再确认。
+  (function bindFinancialDataGenerate() {
+    const statusEl = document.getElementById('updateFinancialDataStatus');
+    if (!statusEl) return;
+    const endpoint = `${API_BASE}/api/stocks/update/financial_data/generate`;
+
+    async function run(mode) {
+      const res = await fetch(`${endpoint}?mode=${mode}`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) throw new Error(data.message || `HTTP ${res.status}`);
+      const suffix = data.generated > 0 ? '；到「任务队列更新」里启动队列后执行' : '';
+      statusEl.textContent = `${data.message}${suffix}`;
+      toast(data.message);
+    }
+
+    function bind(buttonId, mode, title) {
+      const btn = document.getElementById(buttonId);
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '预览中...';
+        statusEl.textContent = '正在统计';
+        try {
+          const res = await fetch(`${endpoint}?mode=${mode}&dry_run=1`, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+          });
+          const preview = await res.json().catch(() => ({}));
+          if (!res.ok || preview.success === false) throw new Error(preview.message || `HTTP ${res.status}`);
+          const count = preview.generated ?? 0;
+          if (count <= 0) {
+            statusEl.textContent = mode === 'incremental'
+              ? '没有需要更新的股票（本地报告期均已是最新）'
+              : '没有可抓取的股票';
+            toast('没有需要更新的股票');
+            return;
+          }
+          if (typeof window.showConfirmDialog !== 'function') {
+            await run(mode);
+            return;
+          }
+          window.showConfirmDialog({
+            title,
+            bodyHtml: `
+              <p style="margin-top:0;">将生成 <strong>${count}</strong> 个财务抓取任务并入队。</p>
+              <ul style="margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9;">
+                <li>覆盖股票总数：${preview.total ?? '-'}</li>
+                <li>跳过·报告期已最新：${preview.skipped_fresh ?? 0}</li>
+                <li>跳过·已存在相同任务：${preview.skipped_duplicate ?? 0}</li>
+                <li>预计流量：约 ${preview.estimated_mb ?? 0} MB</li>
+                <li>预计耗时：约 ${preview.estimated_minutes ?? 0} 分钟</li>
+              </ul>
+              <p style="margin-bottom:0; color:var(--muted); font-size:12px;">每只股票抓 3 张报表（利润表/资产负债表/现金流量表），任务只入队，由「任务队列更新」实际执行。</p>
+            `,
+            confirmText: `生成 ${count} 个任务`,
+            onConfirm: () => run(mode),
+          });
+        } catch (err) {
+          statusEl.textContent = `生成失败：${err.message || err}`;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldText;
+        }
+      });
+    }
+
+    bind('updateFinancialDataIncremental', 'incremental', '确认生成财务数据增量任务');
+    bind('updateFinancialDataFull', 'full', '确认生成财务数据全量重抓任务');
+  })();
+
+  // 财务数据：显示距上次抓取时间与预估代价。
+  // 「上次抓取」与「数据最新（报告期）」是两个概念：前者是我什么时候去新浪
+  // 抓的，后者是抓到的最新一期报告是哪期。报告期不变不代表内容不变
+  // （新浪可能发布修订版），所以「距上次」才是刷新建议的依据。
+  (function bindFinancialDataStatus() {
+    const el = document.getElementById('financialDataLastRun');
+    if (!el) return;
+    const incrementalHint = document.getElementById('financialIncrementalHint');
+    const fullHint = document.getElementById('financialFullHint');
+    const FULL_ESTIMATED_KB = 1975; // 实测 num=1000 时单表响应体积
+
+    async function load() {
+      try {
+        const res = await fetch(`${API_BASE}/api/stocks/update/financial_data/status`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!data.last_run_at) {
+          el.textContent = '上次抓取：尚未抓取过';
+          el.className = 'status financial-last-run';
+          return;
+        }
+        const days = data.days_since ?? 0;
+        const stamp = String(data.last_run_at).replace('T', ' ').slice(0, 16);
+        el.textContent = `上次抓取：${stamp} · 距今 ${days} 天`;
+        // 财务一季更新一次：30 天内正常、90 天内建议刷新、超过则可能过期
+        el.className = `status financial-last-run ${days <= 30 ? 'ok' : days <= 90 ? 'late' : 'stale'}`;
+        if (incrementalHint) {
+          incrementalHint.textContent = data.pending_codes
+            ? `只抓报告期落后的股票 · 预计 ${data.pending_codes} 只 · ~${data.estimated_mb}MB · ~${data.estimated_minutes} 分钟`
+            : '本地报告期已是最新';
+        }
+        if (fullHint) {
+          const total = data.total_codes ?? 0;
+          const mb = Math.round(total * 3 * FULL_ESTIMATED_KB / 1024);
+          fullHint.textContent = `覆盖已有数据 · 预计 ${total} 只 · ~${mb}MB · ~20 分钟`;
+        }
+      } catch (err) {
+        el.textContent = '上次抓取：读取失败';
+        el.className = 'status financial-last-run';
+      }
+    }
+
+    load();
+  })();
 
   createGenerateJob({
     buttonId: 'updateIndexComponents',

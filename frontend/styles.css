@@ -5695,3 +5695,52 @@ body.delisted-layer-open { overflow: hidden; }
   .delisted-candidate-card,
   .delisted-record-row { transition: none; }
 }
+
+/* 财务数据卡片：手动触发，拆「增量刷新」「全量重抓」两个独立区块。
+   配色沿用本页既有约定——绿=增量(.btn.incremental)、蓝=一次性(.btn.once)，
+   与股票日线卡片的「生成增量任务 / 全量重抓」保持一致的视觉语义。 */
+.card-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+.card-badge.manual {
+  background: var(--primary-light);
+  color: var(--chip-fg);
+  border: 1px solid var(--primary);
+}
+.financial-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+.financial-action {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.financial-action-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.financial-action-title {
+  font-weight: 500;
+  font-size: 14px;
+}
+.financial-action-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+/* 距上次抓取的时间分级：30 天内正常、90 天内建议刷新、超过则可能过期。
+   财务一季更新一次，所以阈值比日线宽得多。 */
+.financial-last-run.ok { color: var(--success-fg); }
+.financial-last-run.late { color: var(--warn-fg); }
+.financial-last-run.stale { color: var(--danger-fg); font-weight: 600; }

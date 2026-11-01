@@ -1599,18 +1599,30 @@
               <div id="etfFactorsProgress" class="manual-job-progress"></div>
             </div>
             <div class="card" id="updateFinancialDataCard">
-              <h3>金融数据更新<i class="ri-question-line card-info" data-info-key="stock_fin" title="逐只抓取财务数据写 CSV，队列跑空后自动装载进 stock_fin。默认只补本地缺失的股票；勾选强制刷新则重下全部"></i></h3>
+              <h3>财务数据更新<span class="card-badge manual">手动</span><i class="ri-question-line card-info" data-info-key="stock_fin" title="逐只抓取新浪三大报表，写 CSV 后队列跑空时自动装载进 stock_fin。财务数据一季更新一次，因此只支持手动触发，不做每日调度"></i></h3>
               <div class="freshness" data-freshness="stock_fin">数据最新：--</div>
+              <div class="status financial-last-run" id="financialDataLastRun" style="margin-top:4px;">上次抓取：--</div>
               <div class="pending-load" data-pending="stock_fin"></div>
               <div class="mini-load" data-mini-load="stock_fin"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateFinancialData" type="button" title="逐只抓取财务数据写 CSV，队列跑空后自动装载。只入队不执行">
-                  生成补缺任务
-                </button>
-                <label class="refresh-option" title="默认只补缺失的股票；勾选后重新下载全部股票（耗时更长）">
-                  <input type="checkbox" id="financialDataRefresh" />
-                  <span>强制刷新</span>
-                </label>
+              <div class="financial-actions">
+                <div class="financial-action">
+                  <div class="financial-action-head">
+                    <span class="financial-action-title">增量刷新</span>
+                    <span class="financial-action-hint" id="financialIncrementalHint">只抓报告期落后的股票</span>
+                  </div>
+                  <button class="btn incremental" id="updateFinancialDataIncremental" type="button" title="只抓本地最新报告期落后于新浪最新报告期的股票。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                    生成增量任务
+                  </button>
+                </div>
+                <div class="financial-action">
+                  <div class="financial-action-head">
+                    <span class="financial-action-title">全量重抓</span>
+                    <span class="financial-action-hint" id="financialFullHint">覆盖已有数据，首次接入或数据异常时使用</span>
+                  </div>
+                  <button class="btn once outline" id="updateFinancialDataFull" type="button" title="重新抓取全部股票的三大报表并覆盖已有数据。4983 只约 29GB 流量、耗时约 20 分钟。只入队不执行">
+                    生成全量任务
+                  </button>
+                </div>
               </div>
               <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
