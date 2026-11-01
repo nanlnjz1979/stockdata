@@ -1,6 +1,7 @@
 """Version-cutoff execution views for immutable dataset releases."""
 
 import re
+from datetime import date
 
 from django.test import SimpleTestCase
 
@@ -60,6 +61,42 @@ class FixedViewConnection:
 
 
 class VersionedViewTests(SimpleTestCase):
+    def test_fixed_view_names_expose_dataset_release_and_business_role(self):
+        stock = execution_view_mappings(
+            dataset_id="cn-stock-daily",
+            release_version="2026-10-29-v3",
+            tables=STOCK_TABLES,
+            component_tables=None,
+            backtest_daily_execution=True,
+            source_cutoffs=CUTOFFS,
+        )["daily"]
+        industry = execution_view_mappings(
+            dataset_id="cn-sw-industry",
+            release_version="2026-10-30-v2",
+            tables=None,
+            component_tables={"industry": (
+                "sw_index_v", "sw_industry_data_v", "sw_industry_stocks_v",
+            )},
+            backtest_daily_execution=False,
+            source_cutoffs={
+                "sw_index": "301",
+                "sw_industry_data": "302",
+                "sw_industry_stocks": "303",
+            },
+        )["auxiliary"]
+
+        self.assertRegex(stock["none"], r"^qv_cn_stock_daily_2026_10_29_v3_raw_[0-9a-f]{12}$")
+        self.assertRegex(stock["qfq"], r"^qv_cn_stock_daily_2026_10_29_v3_qfq_[0-9a-f]{12}$")
+        self.assertRegex(stock["hfq"], r"^qv_cn_stock_daily_2026_10_29_v3_hfq_[0-9a-f]{12}$")
+        self.assertRegex(
+            industry["industryConstituents"],
+            r"^qv_cn_sw_industry_2026_10_30_v2_industry_constituents_[0-9a-f]{12}$",
+        )
+        self.assertRegex(
+            industry["industryClassification"],
+            r"^qv_cn_sw_industry_2026_10_30_v2_industry_classification_[0-9a-f]{12}$",
+        )
+
     def test_collects_one_cutoff_per_versioned_physical_source(self):
         conn = FixedViewConnection()
 
@@ -269,3 +306,55 @@ class VersionedViewTests(SimpleTestCase):
         )
 
         self.assertTrue(set(first["daily"].values()).isdisjoint(second["daily"].values()))
+
+
+class FinancialRoleMappingTests(SimpleTestCase):
+    """财务辅助角色必须有版本化执行视图与固定表映射。
+
+    没有它，Helix 的辅助数据集准入会因为「缺少角色 financialMetrics 的
+    固定执行表映射」直接拒绝，财务因子永远跑不起来。
+    """
+
+    def test_financial_role_maps_to_a_versioned_view(self):
+        from stocks.dataset_versioned_views import ROLE_LOGICAL_TABLES
+
+        self.assertEqual(ROLE_LOGICAL_TABLES.get("financialMetrics"), "stock_fin_v")
+
+    def test_financial_logical_table_has_a_source(self):
+        from stocks.dataset_versioned_views import LOGICAL_SOURCE_TABLES
+
+        self.assertIn("stock_fin_v", LOGICAL_SOURCE_TABLES)
+        self.assertEqual(LOGICAL_SOURCE_TABLES["stock_fin_v"], ("stock_fin",))
+
+    def test_financial_view_is_listed_in_business_view_names(self):
+        from stocks.dataset_versioned_views import BUSINESS_VIEW_NAMES
+
+        self.assertIn("stock_fin_v", BUSINESS_VIEW_NAMES)
+
+
+class FinancialManifestRoleTests(SimpleTestCase):
+    """财务数据集的 Manifest 必须声明 financialMetrics 辅助角色。
+
+    没有它，Helix 的辅助数据集准入会因「缺少角色 financialMetrics 的固定
+    执行表映射」直接拒绝，财务因子永远跑不起来。
+    """
+
+    def test_manifest_allows_financial_role(self):
+        from stocks.dataset_manifest import _validate_spec, DatasetSpec, ManifestBuildError
+
+        spec = DatasetSpec(
+            dataset_id="cn-stock-financials",
+            release_version="2026-11-01",
+            tables=None,
+            component_tables={"financial": ("stock_fin", "stock_fin_v")},
+            coverage_start=date(2010, 1, 1),
+            coverage_end=date(2026, 9, 30),
+            backtest_daily_execution=False,
+            storage_mode="versioned_view",
+            source_cutoffs={"stock_fin": "1"},
+            execution_mappings={
+                "daily": {},
+                "auxiliary": {"financialMetrics": "qv_abc_stock_fin_v"},
+            },
+        )
+        _validate_spec(spec)  # 不抛异常即通过

@@ -136,6 +136,8 @@ def _validate_spec(spec: DatasetSpec) -> None:
         allowed_roles = {
             "industryClassification", "industryConstituents", "industryIndex",
             "marketIndexDaily", "indexConstituents",
+            # 财务指标：按报告可见日 as-of 合并，不进行情面板。
+            "financialMetrics",
         }
         if not isinstance(auxiliary, Mapping) or not set(auxiliary).issubset(allowed_roles):
             raise ManifestBuildError("executionMappings.auxiliary 包含未知角色")

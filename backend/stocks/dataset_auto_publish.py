@@ -96,7 +96,9 @@ INDEX_DATASET_TABLES = ("index_daily", "stock_index", "stock_index_v")
 INDEX_COVERAGE_TABLES = ("index_daily",)
 
 FINANCIAL_DATASET_ID = "cn-stock-financials"
-FINANCIAL_DATASET_TABLES = ("stock_fin",)
+# 财务：物理表 + 版本化执行视图。执行视图按 _version 冻结每个报告期当时
+# 可见的修订版本，并带上 visible_date —— as-of 合并依赖它，不能直接读物理表。
+FINANCIAL_DATASET_TABLES = ("stock_fin", "stock_fin_v",)
 FINANCIAL_COVERAGE_TABLES = ("stock_fin",)
 
 # 交易日历只能说明“市场已经收盘”，不能证明所有代码都已入库。发布候选日至少

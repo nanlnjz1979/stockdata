@@ -55,6 +55,7 @@ LOGICAL_SOURCE_TABLES = {
     "stock_index": ("stock_index",),
     "stock_index_v": ("stock_index",),
     "stock_fin": ("stock_fin",),
+    "stock_fin_v": ("stock_fin",),
 }
 
 # QWeSDK's only auxiliary execution roles. A dataset may contain many more
@@ -65,6 +66,23 @@ ROLE_LOGICAL_TABLES = {
     "industryIndex": "sw_index_v",
     "marketIndexDaily": "index_daily",
     "indexConstituents": "stock_index_v",
+    # 财务指标：按报告可见日 as-of 合并，不进行情面板。
+    "financialMetrics": "stock_fin_v",
+}
+
+BUSINESS_VIEW_NAMES = {
+    "stock_daily_v": "raw",
+    "stock_daily_qfq_v": "qfq",
+    "stock_daily_hfq_v": "hfq",
+    "etf_daily_v": "raw",
+    "etf_daily_qfq_v": "qfq",
+    "etf_daily_hfq_v": "hfq",
+    "sw_industry_data_v": "industry_classification",
+    "sw_industry_stocks_v": "industry_constituents",
+    "sw_index_v": "industry_index",
+    "index_daily": "market_index_daily",
+    "stock_index_v": "index_constituents",
+    "stock_fin_v": "financial_metrics",
 }
 
 DAILY_LOGICAL_TABLES = ("stock_daily_v", "stock_daily_qfq_v", "stock_daily_hfq_v")
@@ -180,9 +198,16 @@ def _fixed_view_name(
         *sources,
         *(f"{name}={cutoffs.get(name, '')}" for name in sources),
     ])
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
-    short = logical_table[:40]
-    return f"qv_{digest}_{short}"
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+    dataset = re.sub(r"[^A-Za-z0-9_]+", "_", dataset_id).strip("_")[:32]
+    release = re.sub(r"[^A-Za-z0-9_]+", "_", release_version).strip("_")[:32]
+    business_name = BUSINESS_VIEW_NAMES.get(logical_table)
+    if business_name is None:
+        business_name = re.sub(r"[^A-Za-z0-9_]+", "_", logical_table).strip("_")
+        if business_name.endswith("_v"):
+            business_name = business_name[:-2]
+    business_name = business_name[:40]
+    return f"qv_{dataset}_{release}_{business_name}_{digest}"
 
 
 def _cutoff(cutoffs: Mapping[str, str], table: str) -> str:
@@ -383,6 +408,39 @@ GROUP BY code, name, date"""
 FROM default.stock_index
 WHERE _version <= {_cutoff(cutoffs, "stock_index")}
 GROUP BY code, index_code"""
+    if logical_table == "stock_fin_v":
+        # 财务表按 (code, date) 去重，保留每个报告期在截止时点可见的修订版本。
+        # visible_date 是可见时点，随之冻结，as-of 合并才不会读到截止日之后的修订。
+        return f"""SELECT
+    code,
+    date,
+    argMax(CM_TOR, _version) AS CM_TOR,
+    argMax(CM_OC, _version) AS CM_OC,
+    argMax(CM_NP, _version) AS CM_NP,
+    argMax(CM_NRNP, _version) AS CM_NRNP,
+    argMax(CM_TSE_NA, _version) AS CM_TSE_NA,
+    argMax(CM_GW, _version) AS CM_GW,
+    argMax(CM_NOCF, _version) AS CM_NOCF,
+    argMax(CM_BEPS, _version) AS CM_BEPS,
+    argMax(CM_NAPS, _version) AS CM_NAPS,
+    argMax(CM_CFPS, _version) AS CM_CFPS,
+    argMax(CM_ROE, _version) AS CM_ROE,
+    argMax(CM_ROA, _version) AS CM_ROA,
+    argMax(CM_GM, _version) AS CM_GM,
+    argMax(CM_NPM, _version) AS CM_NPM,
+    argMax(CM_PER, _version) AS CM_PER,
+    argMax(CM_ALR, _version) AS CM_ALR,
+    argMax(CM_NPAS, _version) AS CM_NPAS,
+    argMax(CM_OC_REVENUE, _version) AS CM_OC_REVENUE,
+    argMax(raw_total_assets, _version) AS raw_total_assets,
+    argMax(raw_total_liabilities, _version) AS raw_total_liabilities,
+    argMax(raw_equity_total, _version) AS raw_equity_total,
+    argMax(raw_equity_parent, _version) AS raw_equity_parent,
+    argMax(visible_date, _version) AS visible_date,
+    argMax(pit_status, _version) AS pit_status
+FROM default.stock_fin
+WHERE _version <= {_cutoff(cutoffs, "stock_fin")}
+GROUP BY code, date"""
     raise FixedViewError(f"没有辅助固定视图定义: {logical_table}")
 
 
