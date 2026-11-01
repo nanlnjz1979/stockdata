@@ -261,8 +261,13 @@ def _semantic_metadata(name: str) -> Dict[str, Any]:
     if name.startswith("stock_fin"):
         return {
             "role": "financial",
-            "pointInTimeSafe": False,
-            "limitations": ["缺少公告日或可见时间，不能直接用于时点安全的财务因子"],
+            # 报告期不等于可见时点，但表里带 visible_date（该期报告可用于交易
+            # 信号的最早交易日），按它做 as-of 合并即可得到时点安全的财务因子。
+            "pointInTimeSafe": True,
+            "limitations": [
+                "必须按 visible_date 做 as-of 合并，不能直接用报告期(date)对齐交易日",
+                "pit_status=unverifiable 的记录可见日不可信（新浪批量导入期），仅供研究",
+            ],
         }
     if name.startswith(("sw_index", "sw_industry_data", "sw_industry_stocks")):
         return {
