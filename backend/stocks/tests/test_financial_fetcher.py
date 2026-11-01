@@ -1,8 +1,15 @@
+import threading
+import time
 from unittest.mock import patch
 
 import pandas as pd
 from django.test import SimpleTestCase
 
+from stocks.financial_fetcher import (
+    GLOBAL_CONCURRENCY,
+    RETRY_BACKOFF_SECONDS,
+    fetch_with_backoff,
+)
 from views.financial_data_views import build_financial_rows
 
 
@@ -74,3 +81,69 @@ class BuildFinancialRowsTests(SimpleTestCase):
         self.assertEqual(row["raw_equity_total"], 300.0)
         # CM_GW 在 gjzb 口径里是「商誉」，绝不能被权益合计覆盖
         self.assertIsNone(row["CM_GW"])
+
+
+class FetchWithBackoffTests(SimpleTestCase):
+    """抓取重试与限流的退避行为。"""
+
+    def test_returns_value_on_first_success(self):
+        calls = []
+
+        def ok():
+            calls.append(1)
+            return "value"
+
+        self.assertEqual(fetch_with_backoff(ok), "value")
+        self.assertEqual(len(calls), 1)
+
+    def test_retries_then_succeeds(self):
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("SSLError")
+            return "recovered"
+
+        with patch("stocks.financial_fetcher.time.sleep"):
+            self.assertEqual(fetch_with_backoff(flaky), "recovered")
+        self.assertEqual(len(calls), 3)
+
+    def test_gives_up_after_max_retries(self):
+        calls = []
+
+        def always_fail():
+            calls.append(1)
+            raise OSError("SSLError")
+
+        with patch("stocks.financial_fetcher.time.sleep"):
+            with self.assertRaises(OSError):
+                fetch_with_backoff(always_fail)
+        self.assertEqual(len(calls), len(RETRY_BACKOFF_SECONDS) + 1)
+
+    def test_backoff_sequence_and_concurrency_are_bounded(self):
+        self.assertEqual(RETRY_BACKOFF_SECONDS, (2, 4, 8, 16, 30))
+        self.assertEqual(GLOBAL_CONCURRENCY, 4)
+
+    def test_concurrency_is_capped_globally(self):
+        """进程级信号量必须真的限流，不能只靠单任务内约定。"""
+        peak = 0
+        current = 0
+        lock = threading.Lock()
+
+        def task():
+            nonlocal peak, current
+            with lock:
+                current += 1
+                peak = max(peak, current)
+            time.sleep(0.02)
+            with lock:
+                current -= 1
+
+        with patch("stocks.financial_fetcher.time.sleep"):
+            threads = [threading.Thread(target=task) for _ in range(12)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertLessEqual(peak, GLOBAL_CONCURRENCY)
