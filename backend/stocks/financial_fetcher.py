@@ -107,21 +107,35 @@ def fetch_with_backoff(func: Callable, *args, **kwargs):
 
 
 def fetch_many(codes: Sequence[str], mode: str = "incremental") -> FetchReport:
-    """逐只抓取财务数据，汇总成功与失败。
+    """并发抓取财务数据，汇总成功与失败。
 
     ``codes`` 由调用方按报告期新鲜度预先筛好；本函数只负责执行与容错。
+
+    并发度由模块级信号量统一限制（:data:`GLOBAL_CONCURRENCY`），因此这里
+    的线程数可以开满 —— 真正的闸门在信号量，不在线程数。串行抓取会让
+    全量耗时从 ~20 分钟退化到 ~3 小时（实测单只 2.06s）。
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from views.financial_data_views import fetch_financial_csv
 
     report = FetchReport()
-    for code in codes:
+    if not codes:
+        return report
+
+    def run_one(code):
         try:
             ok, _count, error = fetch_with_backoff(fetch_financial_csv, code, mode)
+            return code, ok, error
         except Exception as exc:  # noqa: BLE001
-            report.record_failure(code, str(exc))
-            continue
-        if ok:
-            report.record_success()
-        else:
-            report.record_failure(code, error or "抓取失败")
+            return code, False, str(exc)
+
+    # 线程数开到信号量的 2 倍，让退避等待期间不空转槽位
+    workers = max(1, GLOBAL_CONCURRENCY * 2)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for code, ok, error in executor.map(run_one, codes):
+            if ok:
+                report.record_success()
+            else:
+                report.record_failure(code, error or "抓取失败")
     return report
