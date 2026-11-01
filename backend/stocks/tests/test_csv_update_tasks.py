@@ -463,3 +463,18 @@ class QueueFinalizerTests(SimpleTestCase):
             self.queue._run_finalizers()
 
         self.assertEqual(calls, ["healthy"])
+
+
+class FinancialScheduleTests(SimpleTestCase):
+    """财务数据必须手动触发。
+
+    财务一季才更新一次，每天 20:00 的自动任务在首次全量下载后必然生成
+    0 条任务（增量按报告期判定），留着只会让人误以为在跑。
+    """
+
+    def test_scheduled_financial_job_is_disabled(self):
+        from stocks.schedule_configs import DEFAULT_CONFIGS
+
+        config = DEFAULT_CONFIGS.get("FINANCIAL_DATA_Update")
+        self.assertIsNotNone(config)
+        self.assertFalse(config["enabled"])

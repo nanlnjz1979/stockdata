@@ -68,13 +68,16 @@ DEFAULT_CONFIGS = {
         "schedule_time": "19:00",
         "enabled": True,
     },
-    # 财务数据：增量模式只给本地还没有 CSV 的股票生成任务，断点续传。
+    # 财务数据：**手动触发**，不做每日调度。
+    # 财务一季才更新一次；而且增量判定已改为「本地最新报告期落后于新浪最新
+    # 报告期」，首次全量下载后每天 20:00 的任务必然生成 0 条，留着只会让人
+    # 误以为在跑。界面「财务数据更新」卡片提供增量刷新与全量重抓两个入口。
     "FINANCIAL_DATA_Update": {
         "title": "更新财务数据",
-        "task_desc": "逐只抓取财务数据写 CSV，队列跑空后装载进 stock_fin",
+        "task_desc": "逐只抓取财务数据写 CSV，队列跑空后装载进 stock_fin（手动触发）",
         "params": '{"mode":"incremental"}',
         "schedule_time": "20:00",
-        "enabled": True,
+        "enabled": False,
     },
     # 成份股半年调样一次，天天全量重抓没有意义：非周六不生成任务。
     "INDEX_COMPONENTS_Update": {
