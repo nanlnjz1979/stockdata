@@ -129,10 +129,15 @@ def compute_visible_date(
         return earliest, PIT_STATUS_UNVERIFIABLE
 
     lag = (earliest - report_period).days
-    if _MIN_TRUSTED_LAG_DAYS <= lag <= _MAX_TRUSTED_LAG_DAYS:
+    if not (_MIN_TRUSTED_LAG_DAYS <= lag <= _MAX_TRUSTED_LAG_DAYS):
+        # 超出可信滞后区间：退回法定窗口（更保守）
+        return min(deadline, earliest), PIT_STATUS_APPROX
+    if earliest > deadline:
+        # 落在法定披露截止日之后 —— 说明这家确实逾期披露（真实存在，如
+        # 延后披露中报的次新股）。可见日本身可信，但它晚于法定窗口，
+        # 消费方应知道这期数据是「迟到的」，不能当作正常节奏使用。
         return earliest, PIT_STATUS_VERIFIED
-    # 超出可信区间时退回法定窗口（更保守）
-    return min(deadline, earliest), PIT_STATUS_APPROX
+    return earliest, PIT_STATUS_VERIFIED
 
 
 def visible_date_for(
