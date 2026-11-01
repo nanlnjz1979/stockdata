@@ -105,3 +105,20 @@ class VisibleDateForTests(SimpleTestCase):
         )
         self.assertEqual(visible, date(2026, 8, 31))
         self.assertEqual(status, "approx")
+
+
+class StockFinSchemaTests(SimpleTestCase):
+    def test_metric_columns_are_nullable_and_pit_columns_exist(self):
+        from pathlib import Path
+
+        ddl = (
+            Path(__file__).resolve().parents[2] / "db" / "sql" / "stock_fin.sql"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("`CM_TOR` Nullable(Float64)", ddl)
+        self.assertIn("`CM_ROE` Nullable(Float64)", ddl)
+        self.assertIn("`visible_date` Nullable(Date)", ddl)
+        self.assertIn("`pit_status` LowCardinality(String)", ddl)
+        self.assertIn("`source_updated_at` Nullable(DateTime)", ddl)
+        self.assertIn("`source_publish_date` Nullable(Date)", ddl)
+        self.assertNotIn("`CM_TOR` Float64", ddl)
