@@ -142,6 +142,23 @@ def select_pending_stock_codes(mode='incremental'):
     }
 
 
+def _abstract_columns():
+    """gjzb（关键指标摘要）提供的 80 个衍生指标列名。
+
+    三大报表只给原始科目，ROE / 毛利率 / 资产负债率这些衍生指标只有
+    gjzb 才有。两者按报告期合并成完整宽表。
+
+    gjzb 不返回「更新日期」，所以它只提供**数值**；可见时点一律由三大报表
+    的「更新日期」决定。
+    """
+    from global_config.data_fetch import CHINESE_TO_ENGLISH_MAPPING
+
+    return sorted(set(CHINESE_TO_ENGLISH_MAPPING.values()))
+
+
+_ABSTRACT_COLUMNS = _abstract_columns()
+
+
 def _parse_update_time(text):
     """把新浪「更新日期」解析成 datetime；无法解析返回 None。"""
     text = str(text or "").strip()

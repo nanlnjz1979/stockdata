@@ -6,6 +6,8 @@
 """
 
 import os
+import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -322,7 +324,28 @@ class TickTests(TestCase):
         self.assertFalse(job.enabled)
 
 
-class LifecycleTests(TestCase):
+class IsolatedSchedulerLockMixin:
+    """把调度器的进程锁指向临时文件。
+
+    跨进程锁用的是 ``logs/scheduler.lock``。本机若正跑着后端服务，那个文件
+    已被真实进程持有，测试就拿不到锁 —— 失败原因与被测逻辑无关。测试必须
+    自带隔离，否则「本机有没有开服务」会决定回归结果。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._lock_dir = tempfile.mkdtemp(prefix="scheduler-lock-")
+        self._lock_path = os.path.join(self._lock_dir, "scheduler.lock")
+        patcher = patch(
+            "stocks.scheduler_light._scheduler_lock_path",
+            return_value=self._lock_path,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self._lock_dir, True)
+
+
+class LifecycleTests(IsolatedSchedulerLockMixin, TestCase):
     def tearDown(self):
         scheduler_light.stop_scheduler()
 
@@ -351,7 +374,7 @@ class LifecycleTests(TestCase):
         self.assertTrue(scheduler_light.start_scheduler())
 
 
-class QueuedRunRecoveryTests(TransactionTestCase):
+class QueuedRunRecoveryTests(IsolatedSchedulerLockMixin, TransactionTestCase):
     """进程重启后，已经落库但尚未开始的调度任务必须继续执行。"""
 
     def tearDown(self):
@@ -402,7 +425,7 @@ class QueuedRunRecoveryTests(TransactionTestCase):
         self.assertEqual(run.result, "claimed")
 
 
-class ProcessLockTests(TestCase):
+class ProcessLockTests(IsolatedSchedulerLockMixin, TestCase):
     """跨进程调度锁：多 worker 部署下只有拿到锁的进程启动调度线程。"""
 
     def tearDown(self):
@@ -483,9 +506,11 @@ class RegisterSchedulesTests(TestCase):
         # register_job 在函数内导入，故 patch 其真实来源
         with patch("stocks.scheduler_light.register_job", side_effect=RuntimeError("db down")):
             count = register_schedules()
-        # 内置计划全部失败，只剩 seed 出来的配置型计划（数量随 DEFAULT_CONFIGS 变化）
+        # 内置计划全部失败，只剩 seed 出来的**启用中**配置型计划。
+        # 停用的计划（如手动触发的财务数据）不计入 —— 它本来就不该被调度。
         from stocks.schedule_configs import DEFAULT_CONFIGS
-        self.assertEqual(count, len(DEFAULT_CONFIGS))
+        expected = sum(1 for config in DEFAULT_CONFIGS.values() if config.get("enabled", True))
+        self.assertEqual(count, expected)
 
 
 class OverdueDetectionTests(TestCase):
