@@ -27,6 +27,12 @@
 --   - market_cap：收盘价 * 股东权益 / 每股净资产，单位为元。
 --   - stock_fin does not contain dividend data，dividend_yield 无法从现有基表可靠计算，保留 NULL。
 --
+-- 财务列已改为 Nullable(Float64)：缺失值现在是 NULL 而不是 0。
+-- 下列 if(条件, ..., CAST(NULL AS Nullable(Float64))) 在条件为 NULL 时走 else 分支，
+-- 与「缺失」语义一致 —— 实测 pe 的 1825 个 NULL 对应的都是 CM_BEPS 为负或 0 的
+-- 亏损股，没有假 0。ttm_beps / market_cap 的算式在任一分量为 NULL 时整体为 NULL，
+-- 不会像旧口径那样让 0 静默参与运算。
+--
 -- 注意：latest_fin 用 EXCEPT 丢掉 date，因此输出里看不出财务指标属于哪个报告期；
 --       各股的 max(date) 并不相同，这 80 列实为不同报告期的混合。
 
