@@ -211,7 +211,7 @@ class VisibleDateForTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_pit.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_pit -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `ModuleNotFoundError: No module named 'stocks.financial_pit'`
@@ -368,10 +368,10 @@ def visible_date_for(
 - [ ] **Step 4: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_pit.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_pit -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS（11 passed）
+Expected: `Ran 11 tests ... OK`
 
 - [ ] **Step 5: 提交**
 
@@ -416,7 +416,7 @@ class StockFinSchemaTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_pit.py::StockFinSchemaTests -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_pit.StockFinSchemaTests -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `AssertionError: '`CM_TOR` Nullable(Float64)' not found`
@@ -435,10 +435,10 @@ Expected: FAIL —— `AssertionError: '`CM_TOR` Nullable(Float64)' not found`
 - [ ] **Step 4: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_pit.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_pit -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS（12 passed）
+Expected: `Ran 12 tests ... OK`
 
 - [ ] **Step 5: 在本机 ClickHouse 执行迁移**
 
@@ -570,7 +570,7 @@ class BuildFinancialRowsTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_fetcher.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_fetcher -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `ImportError: cannot import name 'build_financial_rows'`
@@ -773,10 +773,10 @@ def fetch_financial_csv(code, mode="incremental"):
 - [ ] **Step 6: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_fetcher.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_fetcher -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS（3 passed）
+Expected: `Ran 3 tests ... OK`
 
 - [ ] **Step 7: 提交**
 
@@ -857,7 +857,7 @@ class FetchWithBackoffTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_fetcher.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_fetcher -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `ModuleNotFoundError: No module named 'stocks.financial_fetcher'`
@@ -987,10 +987,10 @@ def fetch_many(codes: Sequence[str], mode: str = "incremental") -> FetchReport:
 - [ ] **Step 4: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_fetcher.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_fetcher -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS（7 passed）
+Expected: `Ran 7 tests ... OK`
 
 - [ ] **Step 5: 提交**
 
@@ -1098,7 +1098,7 @@ class SelectPendingStockCodesTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_data_views.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_data_views -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `ImportError: cannot import name 'local_max_report_period'`
@@ -1291,10 +1291,10 @@ path("api/stocks/update/financial_data/status", FinancialDataStatusView.as_view(
 - [ ] **Step 5: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_financial_data_views.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_financial_data_views -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS（4 passed）
+Expected: `Ran 4 tests ... OK`
 
 - [ ] **Step 6: 提交**
 
@@ -1346,7 +1346,7 @@ class FinancialTaskModeTests(SimpleTestCase):
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_csv_update_tasks.py -q -k FinancialTaskMode 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_csv_update_tasks.FinancialTaskModeTests -v 1 2>&1 | tail -20
 ```
 
 Expected: FAIL —— `AssertionError: True is not false`（调度仍启用）
@@ -1403,10 +1403,10 @@ Expected: FAIL —— `AssertionError: True is not false`（调度仍启用）
 - [ ] **Step 5: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_csv_update_tasks.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_csv_update_tasks -v 1 2>&1 | tail -20
 ```
 
-Expected: PASS
+Expected: `OK`
 
 - [ ] **Step 6: 提交**
 
@@ -1703,7 +1703,7 @@ cd /Users/nan/git/stockdata && git add frontend/index.html frontend/js/status-up
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_stock_data_view_sql.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_stock_data_view_sql -v 1 2>&1 | tail -20
 ```
 
 Expected: 依当前 SQL 内容判断（若已满足则 PASS，否则 FAIL）
@@ -1729,7 +1729,7 @@ Expected: 依当前 SQL 内容判断（若已满足则 PASS，否则 FAIL）
 - [ ] **Step 4: 跑测试确认通过**
 
 ```bash
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/test_stock_data_view_sql.py backend/stocks/tests/test_dataset_quality.py -q 2>&1 | tail -20
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests.test_stock_data_view_sql stocks.tests.test_dataset_quality -v 1 2>&1 | tail -20
 ```
 
 Expected: PASS
@@ -2285,7 +2285,7 @@ AUXILIARY_DATASET_IDS = {
 cd /Users/nan/git/QWeSDK && PYTHONPATH=. .venv/bin/pytest tests/data_access/test_financial_provider.py -q 2>&1 | tail -20
 ```
 
-Expected: PASS（4 passed）
+Expected: `Ran 4 tests ... OK`
 
 - [ ] **Step 7: 跑全量回归**
 
@@ -2536,6 +2536,34 @@ Expected:
 
 ---
 
+## 实施记录（实际执行后的偏差）
+
+| Task | 状态 | 与计划的偏差 |
+|---|---|---|
+| 1 可见日计算 | 完成 | 年差修正规则从「同季度序列取最小年差」改为「**按季度规则定年份**」（Q1/Q2/Q3 当年、Q4 次年）。原规则在 `update_time` 普遍错位时不成立。 |
+| 2 表结构 | 完成 | 实际迁移需 **80 次 ALTER**（含下划线的列名正则匹配不到），耗时约 12 分钟。 |
+| 3 抓取与 CSV | 完成 | 科目映射改为 `raw_*` 前缀（`CM_NPAS`/`CM_GW` 与资产负债表科目同名不同义）。gjzb 需合并进来提供 80 个衍生指标。 |
+| 4 抓取执行器 | 完成 | 新增 `fetch_many` 并发实现：线程数 2×信号量，信号量仍是闸门。 |
+| 5 增量判定 | 完成 | 新增 `FinancialDataStatusView` 与路由 `financial_data/status`。 |
+| 6 关闭调度 | 完成 | `test_scheduler_light` 的 `DEFAULT_CONFIGS` 计数断言需改为只数启用中的配置。 |
+| 7 界面 | 完成 | 新增 `card-badge.manual` 与 `financial-last-run` 三色分级。 |
+| 8 视图复核 | 完成 | Nullable 后估值口径**无需改逻辑**，仅补注释（实测 pe 的 NULL 对应真实亏损股，无假 0）。 |
+| 9 小批量验证 | 完成 | 集成测试类名需以 `Test` 开头才会被 Django runner 收集。 |
+| 10 契约 1.1.0 | 完成 | `schema.py` 需支持按版本加载；契约文件由脚本从 v1 派生而非手工复制。 |
+| 11 QWeSDK Provider | 完成 | `merge_asof` 在跨股票交错排序下报 "keys must be sorted"，改为**逐股票 as-of**。 |
+| 12 Helix | 完成 | 契约需复制进 Helix 的 resources 与前端 constants，两侧从同一份契约读。 |
+| 13 全量重抓 | 执行中 | 串行 171 分钟 → 并发 53 分钟。 |
+
+### 实施中修正的三个真实 bug
+
+1. **`_ABSTRACT_COLUMNS` 未定义** —— 只被使用未定义，测试走了直接调用路径没暴露，
+   真实抓取才炸。已补定义 + 集成测试覆盖。
+2. **装载层把 PIT 列当数值列** —— `visible_date`/`pit_status`/`source_updated_at`
+   全部报「数值格式无效」。已改为 `DatasetSpec` 声明式列类型。
+3. **前端 Jest 直接 import JSON 失败** —— 改为由契约派生成 JS 常量文件。
+
+---
+
 ## 执行顺序与依赖
 
 ```text
@@ -2555,7 +2583,7 @@ Task 1 → Task 2 → Task 3 → Task 4 → Task 5 → Task 6 → Task 8 → Tas
 
 ```bash
 # stockdata
-cd /Users/nan/git/stockdata && python3 -m pytest backend/stocks/tests/ -q
+cd /Users/nan/git/stockdata/backend && ./venv/bin/python manage.py test stocks.tests -v 1
 cd /Users/nan/git/stockdata && git diff --check
 
 # QWeSDK

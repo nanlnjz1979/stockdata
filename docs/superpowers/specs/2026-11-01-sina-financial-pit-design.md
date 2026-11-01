@@ -524,3 +524,60 @@ POST /api/stocks/update/financial_data/generate?mode=incremental|full&dry_run=1
 | 单表体积 / `num` 分页 | `num` 取 100/500/1000 对比 |
 | 交易日历覆盖 | `cn_trade_calendar` 查询（8797 交易日） |
 | 80 指标值正确 | `stock_fin` vs 新浪原表逐位比对 |
+
+## 14. 实施过程中确认/修正的事实
+
+以下几条在设计完成后、实际实现时通过实测确认，已写进代码注释与测试：
+
+### 14.1 新浪两个日期字段都不可靠（已修正设计假设）
+
+原设计曾打算用「更新日期」作为可见日代理。实施时实测发现 `update_time` **同样**
+存在系统性年份错位（四只股票 60~80% 的期数滞后 > 200 天）。
+
+真正的修正规则：**真实披露年份由报告期季度唯一决定** —— Q1/Q2/Q3 在报告当年披露，
+Q4 年报在次年披露。因此「月日取自 update_time、年份按季度规则取报告期年份」
+即可还原真实披露日。实测 600519 全部 104 期修正后滞后落在 16~106 天，
+完全符合季报披露规律。
+
+### 14.2 三大报表结构是转置的
+
+新浪三大报表每行一个报告期、每列一个项目（`营业总收入` 等），
+而 gjzb 关键指标摘要是每行一个指标、每列一个报告期。两者结构相反，
+合并时需分别处理。
+
+`fetch_stock_financial_data` 返回的已是**转换后的宽表**（`code/date/CM_*`），
+不是原始的「选项/指标」形态。
+
+### 14.3 科目映射必须区分同名不同义
+
+`gjzb` 的 `CM_NPAS` 是「归母净利润」、`CM_GW` 是「商誉」，
+与三大报表的「资产总计」「所有者权益合计」**同名不同义**。
+资产负债表科目因此另立 `raw_total_assets` / `raw_total_liabilities` /
+`raw_equity_total` / `raw_equity_parent` 四个 `raw_` 前缀列，
+不复用任何 `CM_` 列。
+
+### 14.4 装载层需要声明式列类型
+
+`csv_archive._normalise_row` 原先只区分「日期列」「文本列」「其余按数值」，
+新加的 `visible_date`（日期）、`pit_status`（文本）、`source_updated_at`（DateTime）
+都会被误判为数值列而报「数值格式无效」。
+
+已改为 `DatasetSpec` 声明 `date_columns` / `text_columns` / `datetime_columns`，
+并保留原有 `TEXT_COLUMNS` 默认集合，不影响其它数据集。
+
+### 14.5 抓取必须并发
+
+串行抓取实测单只 2.06 秒（4983 只约 171 分钟）；
+并发 + 进程级信号量限流后单只 0.63 秒（4983 只约 53 分钟）。
+信号量是真正的闸门，线程数可以开满（开 2 倍让退避期间不空转槽位）。
+
+### 14.6 契约是字段白名单的唯一来源
+
+Helix 的 Java 校验器、Helix 前端表达式解析器、QWeSDK 表达式引擎三处
+原本各自维护字段白名单。现改为：
+
+- QWeSDK：契约 `1.1.0` 的 `expression.field.name.enum`；
+- Helix Java：从 classpath 的 `contracts/factor_research_v1_1.json` 读取；
+- Helix 前端：由契约派生的 `src/constants/factorFieldNames.js`。
+
+任一侧新增字段时三处同时生效，不会出现「后端能保存、Worker 算不出来」。
