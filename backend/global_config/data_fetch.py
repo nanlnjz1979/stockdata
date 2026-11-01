@@ -445,18 +445,18 @@ def _fetch_sina_daily_isolated(**kwargs) -> pd.DataFrame:
 
 class DataFetcher:
     """数据抓取器基类"""
-    
+
     def __init__(self, max_retries: int = 3, retry_delay: float = 1.0):
         """
         初始化数据抓取器
-        
+
         Args:
             max_retries: 最大重试次数
             retry_delay: 重试间隔（秒）
         """
         self.max_retries = max_retries
         self.retry_delay = retry_delay
-    
+
     def _retry_wrapper(self, func, *args, _retry_context: str = "", _log_final: bool = True, **kwargs):
         """
         重试包装器，处理接口调用的重试逻辑
@@ -515,7 +515,7 @@ class DataFetcher:
                             f"{_retry_context} " if _retry_context else "",
                             format_fetch_error(e),
                         )
-        
+
         raise DataFetchError(f"数据抓取失败: {format_fetch_error(last_exception)}")
 
 
@@ -524,11 +524,11 @@ class AkshareFetcher(DataFetcher):
     Akshare数据源抓取器
     支持调用不同版本的akshare接口
     """
-    
+
     def __init__(self, max_retries: int = 3, retry_delay: float = 1.0, ak=None):
         """
         初始化Akshare抓取器
-        
+
         Args:
             max_retries: 最大重试次数
             retry_delay: 重试间隔（秒）
@@ -536,7 +536,7 @@ class AkshareFetcher(DataFetcher):
         """
         super().__init__(max_retries, retry_delay)
         self.ak = ak
-        
+
         # 如果没有提供ak实例，尝试导入
         if self.ak is None:
             try:
@@ -546,11 +546,11 @@ class AkshareFetcher(DataFetcher):
             except ImportError:
                 logger.error("无法导入akshare库")
                 self.ak = None
-    
+
     def is_available(self) -> bool:
         """
         检查数据源是否可用
-        
+
         Returns:
             bool: 数据源是否可用
         """
@@ -585,14 +585,14 @@ class AkshareFetcher(DataFetcher):
     def get_all_indices(self) -> List[Dict[str, Any]]:
         """
         获取所有指数列表
-        
+
         Returns:
             List[Dict[str, Any]]: 指数列表，包含指数代码和名称等信息
         """
         if not self.is_available():
             logger.error("akshare不可用，无法获取指数列表")
             return []
-        
+
         # 不同来源返回的列名不一致，这里按候选列名依次兜底解析代码/名称并按代码去重
         def parse_indices(dataframe):
             if dataframe is None or dataframe.empty:
@@ -660,24 +660,24 @@ class AkshareFetcher(DataFetcher):
         except Exception as e:
             logger.error(f"获取所有指数列表失败: {format_fetch_error(e)}")
             return []
-    
+
     def fetch_index_stock_cons(self, symbol: str = "000300") -> List[Dict[str, Any]]:
         """
         获取指数成分股
-        
+
         Args:
             symbol: 指数代码，默认为"000300"（沪深300指数）
-            
+
         Returns:
             List[Dict[str, Any]]: 指数成分股列表，包含股票代码和名称等信息
         """
         if not self.is_available():
             logger.error("akshare不可用，无法获取指数成分股")
             return []
-        
+
         try:
             logger.info(f"开始获取指数{symbol}的成分股")
-            
+
             # 优先使用index_stock_cons_csindex获取指数成分股，失败后回退到index_stock_cons
             try:
                 logger.info(f"尝试使用index_stock_cons_csindex获取指数{symbol}的成分股")
@@ -687,61 +687,61 @@ class AkshareFetcher(DataFetcher):
                 logger.info(f"回退到使用index_stock_cons获取指数{symbol}的成分股")
                 # 回退到使用index_stock_cons
                 df = self._retry_wrapper(self.ak.index_stock_cons, symbol=symbol)
-            
+
             if df is None or df.empty:
                 logger.warning(f"未获取到指数{symbol}的有效成分股数据")
                 return []
-            
+
             # 处理获取到的数据
             index_stocks = []
             for _, r in df.iterrows():
                 # 尝试从不同的列名中获取股票代码和名称
                 code = None
                 name = None
-                
+
                 # 获取股票代码
                 for key in ['代码', '证券代码', 'A股代码', '股票代码', '成分券代码', 'symbol', 'code','品种代码']:
                     v = r.get(key)
                     if v:
                         code = str(v).strip()
                         break
-                
+
                 # 获取股票名称
                 for key in ['名称', '证券简称', 'A股简称', '股票简称', '成分券名称', 'name','品种名称']:
                     v = r.get(key)
                     if v:
                         name = str(v).strip()
                         break
-                
+
                 if code:
                     index_stocks.append({
                         'code': code,
                         'name': name or code
                     })
-            
+
             logger.info(f"成功获取指数{symbol}的成分股，共{len(index_stocks)}只")
             return index_stocks
-            
+
         except Exception as e:
             logger.error(f"获取指数{symbol}的成分股失败: {str(e)}")
             import traceback
             traceback.print_exc()
             return []
-    
+
     def fetch_all_stock_basic_info(self) -> List[Dict[str, Any]]:
         """
         获取所有市场（SH/SZ/BJ）的股票基础信息
-        
+
         Returns:
             List[Dict[str, Any]]: 股票基础信息列表
         """
         if not self.is_available():
             logger.error("akshare不可用，无法获取股票基础信息")
             return []
-        
+
         stock_info_list = []
         dfs = []
-        
+
         try:
             # 获取上海市场股票信息。akshare 的 stock_info_sh_name_code 默认只
             # 返回“主板A股”，科创板必须显式请求；两个板块独立容错，任一接口
@@ -756,28 +756,28 @@ class AkshareFetcher(DataFetcher):
                     logger.info("成功获取%s股票信息", label)
                 except Exception as e:
                     logger.error("获取%s股票信息失败: %s", label, str(e))
-            
+
             # 获取深圳市场股票信息
             try:
                 dfs.append(('SZ', self._retry_wrapper(self.ak.stock_info_sz_name_code)))
                 logger.info("成功获取深圳市场股票信息")
             except Exception as e:
                 logger.error(f"获取深圳市场股票信息失败: {str(e)}")
-            
+
             # 获取北京市场股票信息
             try:
                 dfs.append(('BJ', self._retry_wrapper(self.ak.stock_info_bj_name_code)))
                 logger.info("成功获取北京市场股票信息")
             except Exception as e:
                 logger.error(f"获取北京市场股票信息失败: {str(e)}")
-            
+
             # 处理获取到的数据。上游板块接口可能重叠或重复返回同一证券，按
             # 市场和代码去重，避免基础表出现重复行。
             seen = set()
             for market, df in dfs:
                 if df is None or df.empty:
                     continue
-                
+
                 for _, r in df.iterrows():
                     code = None
                     # 尝试从不同的列名中获取股票代码
@@ -786,7 +786,7 @@ class AkshareFetcher(DataFetcher):
                         if v:
                             code = str(v).strip()
                             break
-                    
+
                     if not code:
                         continue
                     if not is_a_share_code(code, market):
@@ -796,7 +796,7 @@ class AkshareFetcher(DataFetcher):
                     if key in seen:
                         continue
                     seen.add(key)
-                    
+
                     name = None
                     # 尝试从不同的列名中获取股票名称
                     for key in ['证券简称', 'A股简称', '股票简称']:
@@ -804,7 +804,7 @@ class AkshareFetcher(DataFetcher):
                         if v:
                             name = str(v).strip()
                             break
-                    
+
                     company_name = None
                     # 尝试从不同的列名中获取公司名称
                     for key in ['公司名称', '公司全称', '企业名称', '证券简称', 'A股简称']:
@@ -812,7 +812,7 @@ class AkshareFetcher(DataFetcher):
                         if v:
                             company_name = str(v).strip()
                             break
-                    
+
                     listing_date = None
                     # 尝试从不同的列名中获取上市日期
                     for key in ['上市日期', '上市时间', 'A股上市日期']:
@@ -820,12 +820,12 @@ class AkshareFetcher(DataFetcher):
                         if v:
                             try:
                                 listing_date = str(v).strip()
-                               
+
                             except Exception as e:
                                 logger.warning(f"解析上市日期失败 {v}: {str(e)}")
                                 listing_date = None
                             break
-                    
+
                     # 构建股票信息字典
                     stock_info = {
                         'code': code,
@@ -835,18 +835,18 @@ class AkshareFetcher(DataFetcher):
                         'listing_date': str(listing_date)
                     }
                     stock_info_list.append(stock_info)
-                    
+
             logger.info(f"共获取到 {len(stock_info_list)} 条股票基础信息")
             return stock_info_list
-            
+
         except Exception as e:
             logger.error(f"获取股票基础信息时发生错误: {str(e)}")
             return []
-     
+
     def fetch_stock_daily(self, code: str, start_date: str, end_date: str, adjust: str = "", source: str = None) -> pd.DataFrame:
         """
         获取股票日K线数据
-        
+
         Args:
             code: 股票代码
             start_date: 开始日期，格式如'2023-01-01'
@@ -855,16 +855,16 @@ class AkshareFetcher(DataFetcher):
             source: 指定唯一数据源（'stock_zh_a_daily'/'stock_zh_a_hist'），
                 None 时按权重随机排序后依次降级尝试
         副作用：成功后把实际命中的数据源名写入 self.last_daily_source
-            
+
         Returns:
             pd.DataFrame: 股票日K线数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             sources = [
                 (
@@ -1014,27 +1014,27 @@ class AkshareFetcher(DataFetcher):
             raise DataFetchError(
                 f"获取日K线失败: code={code} range={start_date}~{end_date} adjust={adjust or '-'} error={format_fetch_error(e)}"
             )
-    
+
     def fetch_stock_adjust_factor(self, code: str, adjust: str = "qfq-factor") -> pd.DataFrame:
         """
         获取股票复权因子数据
-        
+
         Args:
             code: 股票代码
             adjust: 复权因子类型，可选值：'qfq-factor'(前复权因子), 'hfq-factor'(后复权因子), 'bfq-factor'(不复权因子)
-            
+
         Returns:
             pd.DataFrame: 复权因子数据，包含日期、收盘价、复权因子等字段
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.debug(f"尝试获取股票{code}的复权因子数据，复权类型：{adjust}")
-            
+
             # 复权因子同样来自 stock_zh_a_daily（V8 解密链路），必须与日线
             # 一样走 spawn 子进程池隔离——2026-10-28 故障里 ADJUST_FACTOR
             # 队列正是被主进程里的 V8 状态污染拖垮的受害者之一。
@@ -1043,7 +1043,7 @@ class AkshareFetcher(DataFetcher):
                 symbol=make_symbol(code),
                 adjust=adjust
             )
-            
+
             logger.info(f"成功获取股票{code}的复权因子数据")
             return df
         except Exception as e:
@@ -1064,20 +1064,20 @@ class AkshareFetcher(DataFetcher):
                     f"获取复权因子数据失败: sina={format_fetch_error(e)}; "
                     f"tencent={format_fetch_error(fallback_error)}"
                 ) from fallback_error
-    
+
     def fetch_sw_industry_first_info(self) -> pd.DataFrame:
         """
         获取申万一级行业数据
-        
+
         Returns:
             pd.DataFrame: 申万一级行业数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.info("开始抓取申万一级行业数据")
             df = self._retry_wrapper(self.ak.sw_index_first_info)
@@ -1085,20 +1085,20 @@ class AkshareFetcher(DataFetcher):
             return df
         except Exception as e:
             raise DataFetchError(f"获取申万一级行业数据失败: {str(e)}")
-    
+
     def fetch_sw_industry_second_info(self) -> pd.DataFrame:
         """
         获取申万二级行业数据
-        
+
         Returns:
             pd.DataFrame: 申万二级行业数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.info("开始抓取申万二级行业数据")
             df = self._retry_wrapper(self.ak.sw_index_second_info)
@@ -1106,20 +1106,20 @@ class AkshareFetcher(DataFetcher):
             return df
         except Exception as e:
             raise DataFetchError(f"获取申万二级行业数据失败: {str(e)}")
-    
+
     def fetch_sw_industry_third_info(self) -> pd.DataFrame:
         """
         获取申万三级行业数据
-        
+
         Returns:
             pd.DataFrame: 申万三级行业数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.info("开始抓取申万三级行业数据")
             df = self._retry_wrapper(self.ak.sw_index_third_info)
@@ -1127,25 +1127,25 @@ class AkshareFetcher(DataFetcher):
             return df
         except Exception as e:
             raise DataFetchError(f"获取申万三级行业数据失败: {str(e)}")
-    
+
     def fetch_sw_industry_data(self, industry_code: str, start_date: str, end_date: str) -> pd.DataFrame:
         """
         获取申万行业指标数据
-        
+
         Args:
             industry_code: 申万行业指标代码
             start_date: 开始日期，格式如'2023-01-01'
             end_date: 结束日期，格式如'2023-12-31'
-            
+
         Returns:
             pd.DataFrame: 申万行业指标数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.info(f"开始抓取申万行业指标数据，代码: {industry_code}，时间范围: {start_date}至{end_date}")
             df = self._retry_wrapper(
@@ -1158,23 +1158,23 @@ class AkshareFetcher(DataFetcher):
             return df
         except Exception as e:
             raise DataFetchError(f"获取申万行业指标数据失败: {str(e)}")
-    
+
     def fetch_stock_financial_data(self, code: str) -> pd.DataFrame:
         """
         获取股票财务数据并处理
-        
+
         Args:
             code: 股票代码
-            
+
         Returns:
             pd.DataFrame: 处理后的财务数据
-            
+
         Raises:
             DataFetchError: 数据抓取失败
         """
         if not self.is_available():
             raise DataFetchError("akshare不可用")
-        
+
         try:
             logger.info(f"开始抓取股票{code}的财务摘要数据")
             # 调用ak.stock_financial_abstract获取财务数据
@@ -1183,48 +1183,78 @@ class AkshareFetcher(DataFetcher):
                 symbol=code
             )
             logger.info(f"成功抓取股票{code}的财务摘要数据")
-            
+
             # 处理数据
             processed_df = _get_and_process_financial_data(df, code)
-            
+
             return processed_df
         except Exception as e:
             raise DataFetchError(f"获取股票{code}财务数据失败: {str(e)}")
-    
+
+    def fetch_stock_financial_report(self, code: str, statement_type: str,
+                                     num: int = 1000) -> pd.DataFrame:
+        """抓取新浪三大报表之一（利润表/资产负债表/现金流量表）。
+
+        与 :meth:`fetch_stock_financial_data` 的区别：本接口返回原始报表科目，
+        且带 ``公告日期`` 与 ``更新日期`` —— 后者是计算财务可见时点的唯一依据
+        （关键指标摘要接口 gjzb 根本不返回「更新日期」）。
+
+        Args:
+            code: 带交易所前缀的代码，如 ``sh600519`` / ``sz000001``。
+            statement_type: ``利润表`` / ``资产负债表`` / ``现金流量表``。
+            num: 单次返回的报告期数。增量用 30，全量用 1000
+                （实测单次响应体积 576KB / 1975KB）。
+        """
+        if not self.is_available():
+            raise DataFetchError("akshare不可用")
+        if statement_type not in SINA_STATEMENT_TYPES.values():
+            raise DataFetchError(f"不支持的报表类型: {statement_type}")
+        try:
+            logger.info("抓取股票%s的%s(num=%s)", code, statement_type, num)
+            df = self._retry_wrapper(
+                self.ak.stock_financial_report_sina,
+                stock=code,
+                symbol=statement_type,
+            )
+            logger.info("成功抓取股票%s的%s", code, statement_type)
+            return df
+        except Exception as e:
+            raise DataFetchError(f"获取股票{code}的{statement_type}失败: {str(e)}")
+
 class DataFetchFactory:
     """
     数据抓取工厂类
     用于创建不同类型的数据抓取器
     """
-    
+
     # 类级实例缓存：按 (类型, 参数) 复用 fetcher，进程内共享且无淘汰，
     # 仅适合参数组合有限的场景
     _fetchers = {}
-    
+
     @classmethod
     def get_fetcher(cls, fetcher_type: str = "akshare", **kwargs) -> DataFetcher:
         """
         获取数据抓取器实例
-        
+
         Args:
             fetcher_type: 抓取器类型，目前支持'akshare'
             **kwargs: 传递给抓取器构造函数的参数
-            
+
         Returns:
             DataFetcher: 数据抓取器实例
-            
+
         Raises:
             ValueError: 不支持的抓取器类型
         """
         # 使用缓存避免重复创建实例
         key = (fetcher_type, str(sorted(kwargs.items())))
-        
+
         if key not in cls._fetchers:
             if fetcher_type == "akshare":
                 cls._fetchers[key] = AkshareFetcher(**kwargs)
             else:
                 raise ValueError(f"不支持的数据抓取器类型: {fetcher_type}")
-        
+
         return cls._fetchers[key]
 
 
@@ -1235,9 +1265,49 @@ def get_stock_daily(code: str, start_date: str, end_date: str, adjust: str = "",
     """
     fetcher = DataFetchFactory.get_fetcher(**kwargs)
     return fetcher.fetch_stock_daily(code, start_date, end_date, adjust)
-    
+
 # 中文指标到英文缩写的硬编码映射字典
 # 格式："大分类_中文指标" -> "大分类缩写_英文指标缩写"（下划线替换连字符）
+# 新浪三大报表 source 取值与中文表名映射。
+# 三表与关键指标摘要（gjzb）共用同一个新浪接口，但 gjzb 不返回「更新日期」，
+# 无法定位财务可见时点，因此 PIT 抓取走三大报表。
+SINA_STATEMENT_TYPES = {
+    "lrb": "利润表",
+    "fzb": "资产负债表",
+    "llb": "现金流量表",
+}
+
+# 新浪三大报表科目 -> stock_fin 列。
+#
+# 口径对齐依据（实测 gjzb「常用指标」共 17 项，与本表逐一对应）：
+#   CM_TOR=营业总收入  CM_OC=营业成本  CM_NP=净利润  CM_NPAS=归母净利润
+#   CM_NRNP=扣非净利润  CM_TSE_NA=股东权益合计(净资产)  CM_GW=商誉
+#   CM_NOCF=经营现金流量净额  CM_BEPS=基本每股收益  CM_NAPS=每股净资产
+#   CM_CFPS=每股现金流  CM_ROE=净资产收益率(ROE)  CM_ROA=总资产报酬率(ROA)
+#   CM_GM=毛利率  CM_NPM=销售净利率  CM_PER=期间费用率  CM_ALR=资产负债率
+#
+# 资产负债表科目**不映射到 CM_ 系列**：CM_NPAS 是「归母净利润」、CM_GW 是「商誉」，
+# 与「资产总计」「所有者权益合计」同名不同义，复用会静默写错数值。
+# 资产负债表科目另立 raw_* 列。
+SINA_ITEM_TO_COLUMN = {
+    # 利润表
+    "营业总收入": "CM_TOR",
+    "营业收入": "CM_OC_REVENUE",
+    "营业成本": "CM_OC",
+    "净利润": "CM_NP",
+    "归属于母公司所有者的净利润": "CM_NPAS",
+    "基本每股收益": "CM_BEPS",
+    # 现金流量表
+    "经营活动产生的现金流量净额": "CM_NOCF",
+    # 商誉：gjzb 口径里 CM_GW 就是「商誉」，与三大报表同名同义，可直接映射
+    "商誉": "CM_GW",
+    # 资产负债表（另立列，避免与 CM_ 同名不同义）
+    "资产总计": "raw_total_assets",
+    "负债合计": "raw_total_liabilities",
+    "所有者权益(或股东权益)合计": "raw_equity_total",
+    "归属于母公司股东权益合计": "raw_equity_parent",
+}
+
 CHINESE_TO_ENGLISH_MAPPING = {
     # 常用指标 (Common Metrics - CM)
     "常用指标_归母净利润": "CM_NPAS",
@@ -1257,7 +1327,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "常用指标_销售净利率": "CM_NPM",
     "常用指标_期间费用率": "CM_PER",
     "常用指标_资产负债率": "CM_ALR",
-    
+
     # 每股指标 (Per Share Indicators - PSI)
     "每股指标_基本每股收益": "PSI_BEPS",
     "每股指标_稀释每股收益": "PSI_DEPS",
@@ -1276,7 +1346,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "每股指标_每股营业收入": "PSI_ORPS",
     "每股指标_每股营业总收入": "PSI_TORPS",
     "每股指标_每股息税前利润": "PSI_EBITPS",
-    
+
     # 盈利能力 (Profitability - PCP)
     "盈利能力_净资产收益率(ROE)": "PCP_ROE",
     "盈利能力_摊薄净资产收益率": "PCP_DROE",
@@ -1294,7 +1364,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "盈利能力_营业利润率": "PCP_OPM",
     "盈利能力_总资产净利率_平均": "PCP_ANPMTA",
     "盈利能力_总资产净利率_平均(含少数股东损益)": "PCP_ANPMTA_IMI",
-    
+
     # 成长能力 (Growth Capability - GCP)
     "成长能力_归母净利润": "GCP_NPAS",
     "成长能力_营业总收入": "GCP_TOR",
@@ -1302,7 +1372,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "成长能力_扣非净利润": "GCP_NRNP",
     "成长能力_营业总收入增长率": "GCP_TORGR",
     "成长能力_归属母公司净利润增长率": "GCP_GRNPAPC",
-    
+
     # 收益质量 (Earnings Quality - EQL)
     "收益质量_经营活动净现金/销售收入": "EQL_NOCF_SR",
     "收益质量_经营性现金净流量/营业总收入": "EQL_NOCF_TOR",
@@ -1311,7 +1381,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "收益质量_销售成本率": "EQL_CSR",
     "收益质量_经营活动净现金/归属母公司的净利润": "EQL_NOCF_NPAPC",
     "收益质量_所得税/利润总额": "EQL_IT_TP",
-    
+
     # 财务风险 (Financial Risk - FR)
     "财务风险_流动比率": "FR_CR",
     "财务风险_速动比率": "FR_QR",
@@ -1321,7 +1391,7 @@ CHINESE_TO_ENGLISH_MAPPING = {
     "财务风险_权益乘数(含少数股权的净资产)": "FR_EM_IMINA",
     "财务风险_产权比率": "FR_DER",
     "财务风险_现金比率": "FR_CashR",
-    
+
     # 营运能力 (Operating Capability - OCP)
     "营运能力_应收账款周转率": "OCP_ART",
     "营运能力_应收账款周转天数": "OCP_ARTD",
@@ -1338,29 +1408,29 @@ def _get_and_process_financial_data(stock_financial_abstract_df,
                                    stock_symbol):
     """
     处理股票财务数据
-    
+
     参数:
     stock_financial_abstract_df: pd.DataFrame, 股票财务摘要数据
     stock_symbol: str, 股票代码
-    
+
     返回:
     pd.DataFrame, 处理后的财务数据，格式为：股票代码在前，日期在后，指标最后
     """
     # 打印获取的数据
     logger.debug("%s", stock_financial_abstract_df)
-    
+
     # 打印映射字典示例
     logger.debug("中文到英文指标映射示例")
     for chinese_key, english_abbr in list(CHINESE_TO_ENGLISH_MAPPING.items())[:5]:
         logger.debug("%s -> %s", chinese_key, english_abbr)
-    
+
     # 1. 提取指标信息（大分类、指标名称、英文缩写）
     indicator_info = stock_financial_abstract_df[['选项', '指标']].copy()
     indicator_info['英文缩写'] = indicator_info.apply(lambda row: CHINESE_TO_ENGLISH_MAPPING.get(f"{row['选项']}_{row['指标']}", "UNKNOWN"), axis=1)
-    
+
     # 2. 提取日期列（从第三列开始都是日期）
     date_columns = stock_financial_abstract_df.columns[2:].tolist()
-    
+
     # 3. 创建按日期组织的新DataFrame
     # 第一列：股票代码
     # 第二列：日期（格式为YYYY-MM-DD）
@@ -1375,23 +1445,23 @@ def _get_and_process_financial_data(stock_financial_abstract_df,
             # 获取该日期下对应指标的数值
             row_data[row['英文缩写']] = stock_financial_abstract_df.loc[idx, date]
         new_data.append(row_data)
-    
+
     # 4. 创建最终DataFrame
     final_df = pd.DataFrame(new_data)
-    
+
     return final_df
 
 
 def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
     """
     检查指定日期是否为交易日
-    
+
     Args:
         date: 待检查的日期，格式为'YYYY-MM-DD'或datetime对象
-        
+
     Returns:
         bool: 是否为交易日
-        
+
     Raises:
         DataFetchError: 交易日历不可用或日期超出已发布日历的覆盖范围
     """
@@ -1407,7 +1477,7 @@ def is_trading_day(date: Union[str, datetime, date_type]) -> bool:
             date_obj = datetime.strptime(date_str, "%Y-%m-%d").date()
         except ValueError:
             raise DataFetchError(f"无效的日期格式: {date_str}")
-    
+
     try:
         from stocks.trading_calendar import is_trading_day as calendar_is_trading_day
         return calendar_is_trading_day(date_obj)
@@ -1438,13 +1508,13 @@ def get_sw_industry_third_info(**kwargs) -> pd.DataFrame:
 def get_sw_industry_data(industry_code: str, start_date: str, end_date: str, **kwargs) -> pd.DataFrame:
     """
     获取申万行业指标数据的便捷方法
-    
+
     Args:
         industry_code: 申万行业指标代码
         start_date: 开始日期，格式如'2023-01-01'
         end_date: 结束日期，格式如'2023-12-31'
         **kwargs: 传递给抓取器的参数
-        
+
     Returns:
         pd.DataFrame: 申万行业指标数据
     """

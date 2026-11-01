@@ -16,6 +16,8 @@ CREATE TABLE default.stock_fin
     `CM_NPAS` Nullable(Float64) CODEC(ZSTD(1)),
     `CM_TOR` Nullable(Float64) CODEC(ZSTD(1)),
     `CM_OC` Nullable(Float64) CODEC(ZSTD(1)),
+    -- 营业收入：与营业成本(CM_OC)分列，避免混淆两个口径
+    `CM_OC_REVENUE` Nullable(Float64) CODEC(ZSTD(1)),
     `CM_NP` Nullable(Float64) CODEC(ZSTD(1)),
     `CM_NRNP` Nullable(Float64) CODEC(ZSTD(1)),
     `CM_TSE_NA` Nullable(Float64) CODEC(ZSTD(1)),
@@ -96,6 +98,13 @@ CREATE TABLE default.stock_fin
     -- 该报告期可用于交易信号的最早交易日。严格晚于报告期（报告期末）。
     -- 计算口径见 backend/stocks/financial_pit.py：取「法定最后披露日」与
     -- 「年差修正后的新浪更新日期」中更早者，再顺延到下一个交易日。
+    -- 三大报表原始科目（资产负债表）。与 CM_ 系列**同名不同义**，
+    -- 故另立 raw_ 前缀列：CM_NPAS 是「归母净利润」、CM_GW 是「商誉」，
+    -- 都不是这里的「资产总计」「所有者权益合计」。
+    `raw_total_assets` Nullable(Float64) CODEC(ZSTD(1)),
+    `raw_total_liabilities` Nullable(Float64) CODEC(ZSTD(1)),
+    `raw_equity_total` Nullable(Float64) CODEC(ZSTD(1)),
+    `raw_equity_parent` Nullable(Float64) CODEC(ZSTD(1)),
     `visible_date` Nullable(Date),
     -- 可见时点可信度：verified（可信）/ approx（回退法定窗口，偏保守）/
     -- unverifiable（落在新浪批量导入期，可见日不可信，仅供研究）。
