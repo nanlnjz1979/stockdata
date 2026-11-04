@@ -22,7 +22,7 @@
 
 import hashlib
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
 
 class ManifestError(ValueError):
@@ -41,6 +41,24 @@ def canonical_json(manifest: Dict[str, Any]) -> str:
     )
 
 
+def sha256_excluding(payload: Dict[str, Any], excluded_field: str) -> str:
+    """计算 payload 的 SHA-256 摘要，排除指定的顶层字段。
+
+    嵌套对象内的同名字段保留。用于 Bundle 的 bundleHash 计算，确保
+    其计算结果不受 bundleHash 自身取值影响。
+    """
+    if not isinstance(payload, dict):
+        raise ManifestError("待摘要内容必须是 JSON 对象")
+    normalized = {
+        key: value for key, value in payload.items()
+        if key != excluded_field
+    }
+    digest = hashlib.sha256(
+        canonical_json(normalized).encode("utf-8")
+    ).hexdigest()
+    return f"sha256:{digest}"
+
+
 def manifest_sha256(manifest: Dict[str, Any]) -> str:
     """计算 manifestHash，格式 sha256:{64位小写十六进制}。
 
@@ -49,10 +67,7 @@ def manifest_sha256(manifest: Dict[str, Any]) -> str:
     """
     if not isinstance(manifest, dict):
         raise ManifestError("Manifest 必须是 JSON 对象")
-    payload = {key: value for key, value in manifest.items() if key != "manifestHash"}
-    canonical = canonical_json(payload)
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
+    return sha256_excluding(manifest, "manifestHash")
 
 
 def verify_manifest_hash(manifest: Dict[str, Any], expected_hash: str) -> None:
