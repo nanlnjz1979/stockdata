@@ -311,6 +311,21 @@ class DatasetOverviewView(APIView):
                 ),
                 "activeVersion": active_versions.get(item["dataset_id"]),
             })
+            # 组合数据集要展示被冻结的成员版本，成员只来自已落盘的 bundle 原文
+            if item.get("kind") == "composite" and latest is not None:
+                try:
+                    bundle = read_published_artifact(latest)
+                except (PublishError, ManifestError):
+                    bundle = None
+                if isinstance(bundle, dict):
+                    item["members"] = bundle.get("members") or []
+                    item["bundleHash"] = bundle.get("bundleHash")
+                    item["coverageStart"] = (
+                        (bundle.get("coverage") or {}).get("start")
+                    )
+                    item["coverageEnd"] = (
+                        (bundle.get("coverage") or {}).get("end")
+                    )
 
         latest_run = TaskRun.objects.filter(
             func=PUBLISH_FUNCTION,

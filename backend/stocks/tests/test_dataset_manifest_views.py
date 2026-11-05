@@ -126,6 +126,34 @@ class VersionListViewTests(ViewTestCase):
         self.assertEqual(self.body(response)["count"], 0)
 
 
+class CompositeOverviewTests(ViewTestCase):
+    """概览里的组合项要带出已发布 bundle 的冻结成员，供界面展示。"""
+
+    # 概览会读 TaskRun（进度快照），需要真实数据库
+    databases = {"default"}
+
+    def test_overview_exposes_frozen_bundle_members(self):
+        from stocks.dataset_publish import publish_dataset_bundle
+        from stocks.tests.bundle_fixture import make_test_bundle
+        from views.dataset_manifest_views import DatasetOverviewView
+
+        bundle = make_test_bundle()
+        publish_dataset_bundle(self.conn, bundle, base_dir=self.base)
+
+        response = DatasetOverviewView.as_view()(self.factory.get("/x"))
+        body = self.body(response)
+        composite = next(
+            item for item in body["datasets"]
+            if item["dataset_id"] == "cn-all-in-one"
+        )
+        self.assertEqual(composite["kind"], "composite")
+        self.assertEqual(len(composite["members"]), 6)
+        self.assertEqual(composite["bundleHash"], bundle["bundleHash"])
+        self.assertEqual(composite["coverageEnd"], bundle["coverage"]["end"])
+        self.assertEqual(composite["members"][0]["version"],
+                         bundle["members"][0]["version"])
+
+
 class BundleArtifactViewTests(ViewTestCase):
     """组合包与 Manifest 共用版本表，接口必须按产物类型返回对应正文。"""
 

@@ -397,8 +397,8 @@ def published_dataset_catalog():
     """Return safe display metadata for every externally published dataset.
 
     组合项排在第一，六个叶子保持 ``AUTO_PUBLISH_DATASETS`` 的既有顺序。
-    ``details`` 的深度拷贝避免界面层改动污染模块级常量；``members`` 目前为空
-    数组，Task 4 会用已发布 bundle 的冻结成员版本填充。
+    ``details`` 的深度拷贝避免界面层改动污染模块级常量；组合项的 ``members``
+    由视图层用已发布 bundle 的冻结成员版本填充，目录本身不带运行时状态。
     """
     catalog = [{
         "dataset_id": COMPOSITE_DATASET_ID,
