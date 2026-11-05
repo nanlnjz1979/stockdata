@@ -84,6 +84,14 @@ class DatasetBundleContractTests(unittest.TestCase):
         self.assertEqual(stock["qualityStatus"], "passed")
         self.assertEqual(stock["storageMode"], "current_view")
 
+    def test_bundle_declares_its_storage_mode(self):
+        """组合包的存储模式必须写在产物里，Helix 靠它识别产物类型。"""
+        bundle = build_dataset_bundle(
+            member_manifests(),
+            generated_at=datetime(2026, 11, 4, 12, 0, tzinfo=CST),
+        )
+        self.assertEqual(bundle["storageMode"], "bundle")
+
     def test_bundle_market_selection_maps_both_primary_datasets(self):
         """市场选择覆盖 A 股与 ETF 两个主数据集。"""
         bundle = build_dataset_bundle(

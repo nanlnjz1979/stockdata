@@ -57,6 +57,7 @@ def bundle_release_version(generated_at: Optional[datetime]) -> str:
     return f"{moment.date().isoformat()}-b1"
 
 
+
 def bundle_quality(members: List[Dict[str, Any]]) -> str:
     """根据成员的质量状态决定 Bundle 的质量状态。
     
@@ -162,6 +163,8 @@ def build_dataset_bundle(
         "schemaVersion": BUNDLE_SCHEMA_VERSION,
         "datasetId": BUNDLE_DATASET_ID,
         "releaseVersion": bundle_release_version(generated_at),
+        # 组合包的存储模式写在产物里，Helix 登记与数据库约束都按它识别
+        "storageMode": BUNDLE_STORAGE_MODE,
         "generatedAt": _format_generated_at(generated_at),
         "coverage": {
             "start": coverage_start.isoformat(),
@@ -201,8 +204,8 @@ def verify_dataset_bundle(bundle: Mapping[str, Any]) -> None:
     # 检查必需字段
     required = (
         "sourceType", "schemaVersion", "datasetId", "releaseVersion",
-        "generatedAt", "coverage", "qualityStatus", "marketSelection",
-        "members", "bundleHash",
+        "generatedAt", "storageMode", "coverage", "qualityStatus",
+        "marketSelection", "members", "bundleHash",
     )
     for key in required:
         if key not in bundle:
@@ -220,6 +223,10 @@ def verify_dataset_bundle(bundle: Mapping[str, Any]) -> None:
     if bundle["datasetId"] != BUNDLE_DATASET_ID:
         raise ManifestError(
             f"datasetId 必须为 {BUNDLE_DATASET_ID!r}，实际为 {bundle['datasetId']!r}"
+        )
+    if bundle["storageMode"] != BUNDLE_STORAGE_MODE:
+        raise ManifestError(
+            f"storageMode 必须为 {BUNDLE_STORAGE_MODE!r}，实际为 {bundle['storageMode']!r}"
         )
     
     # 检查成员集合

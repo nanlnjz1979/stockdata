@@ -1193,6 +1193,7 @@ def _available_bundle(conn, manifests):
     发布判为失败；这里改写 releaseVersion 并重算 bundleHash，绝不覆盖旧文件。
     """
     bundle = build_dataset_bundle(manifests)
+    # 修订号从已生成 bundle 的版本号派生，保证同一份产物的日期前缀一致
     base_version = bundle["releaseVersion"].rsplit("-b1", 1)[0]
     for revision in range(2, 10):
         existing = find_published(
