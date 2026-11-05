@@ -71,6 +71,27 @@ class FakeConn:
             if spec is None:
                 raise RuntimeError(f"Table {adjusted_table} doesn't exist")
             return list(spec.get("recent_missing_keys", []))[:5]
+        if "AS probe_bucket" in sql:
+            match = re.search(r"\bFROM\s+\w+\.(\w+)", sql)
+            if not match:
+                raise RuntimeError(f"unexpected probe SQL: {sql}")
+            spec = self.tables.get(match.group(1))
+            if spec is None:
+                raise RuntimeError(f"Table {match.group(1)} doesn't exist")
+            minimum, maximum = spec.get("min"), spec.get("max")
+            if minimum is None or maximum is None:
+                return []
+            minimum_date = minimum.date() if isinstance(minimum, datetime) else minimum
+            maximum_date = maximum.date() if isinstance(maximum, datetime) else maximum
+            rows = []
+            if minimum_date <= START.replace(day=31):
+                rows.append(("start", minimum, minimum))
+            if maximum_date >= END.replace(day=2):
+                clipped = min(maximum_date, END)
+                rows.append(("end", clipped, clipped))
+            if maximum_date > END:
+                rows.append(("future", maximum, maximum))
+            return rows
         # 三种 SQL 形态：SELECT ... FROM db.t ... / DESCRIBE TABLE db.t
         if "FROM" in sql:
             match = re.search(r"\bFROM\s+\w+\.(\w+)", sql)
@@ -383,6 +404,19 @@ class BoundedProbeConn:
             return self.future_rows
         if sql.startswith("SELECT 1 FROM"):
             return [(1,)]
+        if "AS probe_bucket" in sql:
+            rows = []
+            if self.start_span is not None:
+                rows.append(("start", *self.start_span))
+            if self.end_span is not None:
+                rows.append(("end", *self.end_span))
+            if self.future_rows:
+                rows.append((
+                    "future",
+                    min(row[0] for row in self.future_rows),
+                    max(row[0] for row in self.future_rows),
+                ))
+            return rows
         if "min(date), max(date)" in sql and "WHERE date >=" in sql:
             if "toDate('2024-01-01')" in sql:
                 return [self.start_span or (None, None)]
@@ -397,6 +431,17 @@ class BoundedProbeConn:
 
 
 class BoundedQualityProbeTests(SimpleTestCase):
+    def test_each_table_uses_one_combined_date_probe_query(self):
+        conn = BoundedProbeConn(
+            start_span=(date(2024, 1, 2), date(2024, 1, 31)),
+            end_span=(date(2024, 12, 2), date(2024, 12, 31)),
+        )
+
+        check_dataset_quality(conn, TABLES, START, END)
+
+        combined = [sql for sql in conn.calls if "AS probe_bucket" in sql]
+        self.assertEqual(len(combined), len(TABLES))
+
     def test_quality_uses_backing_row_scale_and_bounded_date_probes(self):
         conn = BoundedProbeConn(
             start_span=(date(2024, 1, 2), date(2024, 1, 31)),

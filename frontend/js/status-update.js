@@ -1416,8 +1416,13 @@
   const queueProcessingCountEl = document.getElementById('queueUpdateProcessingCount');
   const queuePendingCountEl = document.getElementById('queueUpdatePendingCount');
   const queueLoadStatusEl = document.getElementById('queueLoadStatus');
+	  const queueLoadMetricsEl = document.getElementById('queueLoadMetrics');
+	  const queueLoadQueuePanelEl = document.getElementById('queueLoadQueuePanel');
+	  const queueLoadQueueEl = document.getElementById('queueLoadQueue');
+	  const queueLoadQueueCountEl = document.getElementById('queueLoadQueueCount');
   const loadRetryBtn = document.getElementById('queueLoadRetry');
   const loadNowBtn = document.getElementById('queueLoadNow');
+	  const loadProgressUI = window.LoadProgressUI;
   // 最近一次装载任务快照，重试时用它还原 main/append/table 三个参数
   let lastLoadJob = null;
   // 各数据集待装载 CSV 总数（来自 /api/stocks/update/status 的 load_pending）
@@ -1580,19 +1585,15 @@
       return;
     }
 
-    activeItems.slice(0, 8).forEach((code) => {
+    // 全部显示，不做「还有 N 个」折叠：折叠掉的代码看不出在跑什么，
+    // 排查时只能看到前几个。并发上限就是 worker 数（默认 10），
+    // 容器 flex-wrap 会自动换行，不会撑破布局。
+    activeItems.forEach((code) => {
       const chip = document.createElement('span');
       chip.className = 'queue-code-chip';
       chip.textContent = code;
       containerEl.appendChild(chip);
     });
-
-    if (activeItems.length > 8) {
-      const chip = document.createElement('span');
-      chip.className = 'queue-code-chip idle';
-      chip.textContent = `还有 ${activeItems.length - 8} 个`;
-      containerEl.appendChild(chip);
-    }
   }
 
   function updateProgressVisualState(targets, state = {}, options = {}) {
@@ -1686,8 +1687,12 @@
 	  // 没人知道是接口挂了、限流了还是代码有问题。
 	  const QUEUE_TASK_TYPE_LABELS = {
 	    STOCK_Update: '股票日线',
+	    SPOT_SNAPSHOT_Update: '全市场快照',
 	    INDEX_Update: '指数日线',
 	    ETF_Update: 'ETF 日线',
+	    ADJUST_FACTOR_Update: '复权因子',
+	    FINANCIAL_DATA_Update: '财务数据',
+	    INDEX_COMPONENTS_Update: '指数成份',
 	    SW_INDEX_Update: '申万指数',
 	  };
 
@@ -1879,10 +1884,62 @@
 	    });
 	  }
 
+	  function renderLoadDetails(job, pending) {
+	    if (!loadProgressUI || !queueLoadMetricsEl || !queueLoadQueuePanelEl || !queueLoadQueueEl) {
+	      return;
+	    }
+
+	    const metrics = loadProgressUI.metricItems(job);
+	    queueLoadMetricsEl.replaceChildren();
+	    metrics.forEach((metric) => {
+	      const item = document.createElement('div');
+	      item.className = 'load-progress-metric';
+	      const label = document.createElement('span');
+	      label.className = 'load-progress-metric-label';
+	      label.textContent = metric.label;
+	      const value = document.createElement('strong');
+	      value.className = 'load-progress-metric-value';
+	      value.textContent = metric.value;
+	      item.append(label, value);
+	      queueLoadMetricsEl.appendChild(item);
+	    });
+	    queueLoadMetricsEl.hidden = metrics.length === 0;
+
+	    const queue = loadProgressUI.queueItems(job, pending);
+	    queueLoadQueueEl.replaceChildren();
+	    queue.forEach((item) => {
+	      const row = document.createElement('li');
+	      row.className = 'load-queue-item';
+	      const position = document.createElement('span');
+	      position.className = 'load-queue-position';
+	      position.textContent = String(item.position);
+	      const name = document.createElement('span');
+	      name.className = 'load-queue-name';
+	      name.textContent = item.label;
+	      if (item.tableName && item.tableName !== item.label) {
+	        const table = document.createElement('code');
+	        table.textContent = item.tableName;
+	        name.appendChild(table);
+	      }
+	      const files = document.createElement('span');
+	      files.className = 'load-queue-files';
+	      files.textContent = item.pendingFiles > 0
+	        ? `${item.pendingFiles.toLocaleString('zh-CN')} 个文件`
+	        : '';
+	      row.append(position, name, files);
+	      queueLoadQueueEl.appendChild(row);
+	    });
+	    if (queueLoadQueueCountEl) {
+	      queueLoadQueueCountEl.textContent = `${queue.length.toLocaleString('zh-CN')} 个`;
+	    }
+	    queueLoadQueuePanelEl.hidden = queue.length === 0;
+	  }
+
 	  function renderLoadPipeline(job, pending, queueRunning) {
 	    if (!queueLoadStatusEl) return;
 	    queueLoadStatusEl.classList.remove('ok', 'error', 'busy');
 	    lastLoadJob = job || null;
+	    renderLoadDetails(job, pending);
 	    const pendingTotal = Number(pending && pending.total) || 0;
 	    pendingLoadFiles = pendingTotal;
 	    renderCardPending(pending);
@@ -1917,7 +1974,7 @@
 	      return;
 	    }
 
-	    const table = job.table_name ? `（${job.table_name}）` : '';
+	    const table = job.label ? `（${job.label}）` : (job.table_name ? `（${job.table_name}）` : '');
 	    if (job.status === 'queued') {
 	      const position = Number(job.queue_position) || 0;
 	      queueLoadStatusEl.textContent = position > 0
@@ -1927,9 +1984,9 @@
 	      return;
 	    }
 	    if (job.status === 'running') {
-	      const stage = LOAD_STAGE_LABELS[job.stage] || '处理中';
+	      const stage = loadProgressUI?.stageLabel(job.stage) || LOAD_STAGE_LABELS[job.stage] || '处理中';
 	      const percent = Number(job.percent) || 0;
-	      queueLoadStatusEl.textContent = `装载：${stage} ${percent}%${table}${Number(job.queued_count) > 0 ? `，另有 ${job.queued_count} 个排队` : ''}`;
+	      queueLoadStatusEl.textContent = `装载：${stage} ${percent}%${table}${Number(job.queued_count) > 0 ? `，队列中还有 ${job.queued_count} 个` : ''}`;
 	      queueLoadStatusEl.classList.add('busy');
 	      return;
 	    }
@@ -3407,8 +3464,8 @@
 })();
 
 // 手动任务卡片：提交一次后台任务并轮询结果
-// ETF 采集、数据集发布用的是同一套交互（提交 → 轮询 → 收尾），差别只在文案与
-// 接口地址，所以做成一个工厂，避免两份几乎一样的代码各自演化。
+// ETF 采集、复权因子刷新用的是同一套交互（提交 → 轮询 → 收尾），差别只在
+// 文案与接口地址，所以做成一个工厂，避免两份几乎一样的代码各自演化。
 (function initManualJobs() {
   // 轮询上限：后端一 reload 就会杀掉正在跑的任务，记录可能永远停在「运行中」。
   // 到点就停手并提示，避免按钮一直卡在「采集中」。
@@ -3826,14 +3883,4 @@
     labels: { queued: '排队中', running: '刷新中', success: '成功', failed: '失败' },
   });
 
-  createManualJob({
-    buttonId: 'publishDataset',
-    statusId: 'publishDatasetStatus',
-    endpoint: `${API_BASE}/api/datasets/publish`,
-    buttonText: '发布数据集',
-    runningText: '发布中...',
-    doneMessage: '数据集发布完成',
-    failPrefix: '数据集发布失败：',
-    labels: { queued: '排队中', running: '发布中', success: '成功', failed: '失败' },
-  });
 })();

@@ -45,7 +45,7 @@ from stocks.archive_service import (
     commit_merged_files,
     prepare_archive_dataset,
 )
-from stocks.csv_archive import DATASET_REGISTRY
+from stocks.csv_archive import DATASET_REGISTRY, snapshot_pending_directory
 from stocks.csv_archive_clickhouse import load_delta_dataset, load_shadow_dataset
 
 # 配置日志记录器
@@ -57,6 +57,11 @@ _merge_jobs_lock = threading.RLock()
 _active_merge_job_id = None
 # 排队等待装载的 job_id（FIFO）。装载单并发，但请求不能丢：见 _register_load_job
 _load_queue = []
+# 一批连续装载中至少有一个成功时，队列排空后自动发布一次。失败批次不能发布。
+_load_batch_succeeded = False
+_auto_publish_lock = threading.Lock()
+_auto_publish_running = False
+_auto_publish_rerun_requested = False
 
 # 进程内任务表保留上限：超出后清理最旧的已完成任务，避免长期运行内存无限增长。
 MAX_MERGE_JOBS = 50
@@ -841,12 +846,54 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         # 原目录；本次任务只处理快照中的文件。
         job_dir = join_path(settings.BASE_DIR, f'data/backup_exports/{job_id}')
         _stage('merging', percent=5, archive_dir=job_dir)
+        pending_snapshot = None
+        pending_snapshot_dir = None
+        merge_file_keys = None
+        if mode == LOAD_MODE_DELTA and os.path.realpath(main_full_path) != os.path.realpath(
+            append_full_path
+        ):
+            pending_snapshot_dir = join_path(
+                job_dir,
+                f'source/local-pending/{archive_dataset_id}',
+            )
+            pending_snapshot = snapshot_pending_directory(
+                append_full_path,
+                pending_snapshot_dir,
+            )
+            merge_file_keys = sorted({
+                os.path.splitext(str(item.get('name') or ''))[0]
+                for item in pending_snapshot
+                if item.get('name')
+            })
+            if not merge_file_keys:
+                completed_job = _update(
+                    persist=True,
+                    status='completed',
+                    percent=100,
+                    total=0,
+                    completed=0,
+                    loaded_rows=0,
+                    current_code=None,
+                    import_message='没有待装载文件',
+                    ended_at=datetime.now().isoformat(timespec='seconds'),
+                )
+                _update_task_load_state(
+                    completed_job,
+                    load_status='completed',
+                    completed=True,
+                    error_message='',
+                )
+                return
+
         prepared = prepare_archive_dataset(
             archive_dataset_id,
             main_full_path,
             append_full_path,
             None,
             job_dir,
+            file_keys=merge_file_keys,
+            pending_snapshot=pending_snapshot,
+            pending_snapshot_dir=pending_snapshot_dir,
         )
         manifest = prepared['manifest']
         dataset_summary = manifest['datasets'][archive_dataset_id]['summary']
@@ -950,6 +997,9 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         _update_task_load_state(
             completed_job, load_status='completed', completed=True, error_message='',
         )
+        global _load_batch_succeeded
+        with _merge_jobs_lock:
+            _load_batch_succeeded = True
         # 补一次按代码反查的回填：source_task_ids 只覆盖「本次队列运行」成功的
         # 任务，而待装载目录里可能还有上一轮跑完的 CSV。那些任务行不回填的话，
         # 界面上会显示成「下载完成但没入库」，实际数据早已在 ClickHouse 里。
@@ -1322,6 +1372,13 @@ def _task_ids_for_pending_codes(task_type, codes):
         for task in candidates:
             if task.load_status == 'completed':
                 continue
+            # `no_data` 表示这一轮抓取时本地已是最新、本次没有产出 CSV。
+            # 按代码反查会命中同一代码的历史任务行，若把 no_data 改写成
+            # completed，这些「本次无产出」的任务就被算进「下载完成」，数据集
+            # 永远显示「待入库」（2026-11-03 ETF 实测：下载完成 3381、已入库
+            # 358，差额全部来自这里）。它们的语义要保留。
+            if task.load_status == 'no_data':
+                continue
             try:
                 params = json.loads(task.task_params or '{}')
             except (TypeError, ValueError):
@@ -1459,10 +1516,60 @@ def _launch_load_job(job_id, main_path, append_path, table_name, mode=LOAD_MODE_
     ).start()
 
 
-def _start_next_load_job():
-    """当前装载结束后，把队列里的下一个拉起来；队列空了就释放占用标记。"""
-    global _active_merge_job_id
+def _run_auto_publish_worker():
+    """串行执行自动发布；运行期间收到的触发合并成一次补跑。"""
+    global _auto_publish_running, _auto_publish_rerun_requested
 
+    from stocks.dataset_auto_publish import auto_publish_job
+
+    while True:
+        try:
+            result = auto_publish_job()
+            logger.info('[自动发布] 装载队列结束后执行完成: %s', result)
+        except Exception:
+            logger.exception('[自动发布] 装载队列结束后执行异常')
+
+        with _auto_publish_lock:
+            if _auto_publish_rerun_requested:
+                # 两批装载先后完成时，第一批的发布可能尚未结束；只补跑一次，
+                # 让后一批数据也被纳入发布，同时避免发布请求无限堆积。
+                _auto_publish_rerun_requested = False
+                continue
+            _auto_publish_running = False
+            return
+
+
+def _launch_auto_publish_job():
+    """在后台发布队列刚刚装载完的数据集；同一进程内不并发发布。"""
+    global _auto_publish_running, _auto_publish_rerun_requested
+
+    with _auto_publish_lock:
+        if _auto_publish_running:
+            _auto_publish_rerun_requested = True
+            logger.info('[自动发布] 已有发布任务在执行，已合并一次补跑请求')
+            return
+        _auto_publish_running = True
+
+    try:
+        threading.Thread(
+            target=_run_auto_publish_worker,
+            daemon=True,
+            name='dataset-auto-publish',
+        ).start()
+    except Exception:
+        with _auto_publish_lock:
+            _auto_publish_running = False
+            _auto_publish_rerun_requested = False
+        logger.exception('[自动发布] 启动发布线程失败')
+        raise
+
+
+def _start_next_load_job():
+    """拉起下一个装载；队列排空时，对成功批次触发一次自动发布。"""
+    global _active_merge_job_id, _load_batch_succeeded
+
+    should_publish = False
+    promoted_job = None
     with _merge_jobs_lock:
         while _load_queue:
             next_id = _load_queue.pop(0)
@@ -1479,7 +1586,14 @@ def _start_next_load_job():
             break
         else:
             _active_merge_job_id = None
-            return
+            should_publish = _load_batch_succeeded
+            _load_batch_succeeded = False
+
+    if should_publish:
+        _launch_auto_publish_job()
+        return
+    if promoted_job is None:
+        return
 
     _persist_load_job(promoted_job)
     _update_task_load_state(promoted_job, load_status='loading', error_message='')
@@ -1562,11 +1676,19 @@ def _serialize_load_job(job):
         'status': job.get('status'),
         'stage': job.get('stage'),
         'percent': job.get('percent', 100 if job.get('status') in ('completed', 'failed') else 0),
+        'total_files': int(job.get('total') or job.get('total_files') or 0),
+        'completed_files': int(job.get('completed') or job.get('completed_files') or 0),
+        'success_count': int(job.get('success_count') or 0),
+        'failed_count': int(job.get('failed_count') or 0),
+        'current_code': job.get('current_code') or '',
+        'merged_rows': int(job.get('total_new_lines') or job.get('merged_rows') or 0),
+        'conflict_rows': int(job.get('conflict_rows') or 0),
         'table_name': job.get('table_name'),
         'mode': job.get('mode'),
         'trigger': job.get('trigger'),
         'queue_position': job.get('queue_position'),
         'queued_count': int(job.get('queued_count') or 0),
+        'queued_jobs': job.get('queued_jobs') or [],
         'error': job.get('error') or job.get('error_message'),
         'import_message': job.get('import_message'),
         'append_cleared': job.get('append_cleared'),
@@ -1601,7 +1723,17 @@ def latest_load_job():
             )
             target = running or (queued[0] if queued else jobs[-1])
             payload = _serialize_load_job(target)
-            payload['queued_count'] = len(queued) if running else max(0, len(queued) - 1)
+            remaining = queued if running else queued[1:]
+            payload['queued_count'] = len(remaining)
+            payload['queued_jobs'] = [
+                {
+                    'job_id': job.get('job_id'),
+                    'label': _serialize_load_job(job)['label'],
+                    'table_name': job.get('table_name'),
+                    'queue_position': int(job.get('queue_position') or 0),
+                }
+                for job in remaining
+            ]
             return payload
 
     try:

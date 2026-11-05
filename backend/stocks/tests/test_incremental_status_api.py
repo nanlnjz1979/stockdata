@@ -1,8 +1,9 @@
 """今日增量闭环接口：下载完成、CSV 产出与 ClickHouse 入库分开统计。"""
 
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -22,8 +23,21 @@ class IncrementalStatusApiTests(TestCase):
         query.update(params)
         with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
                 patch('views.views._clickhouse_daily_coverage',
-                      return_value=('2026-10-23', 1, 0)):
+                      return_value=('2026-10-23', {'000001'}, set(), True)):
             return self.client.get(self.url, query)
+
+    def request_items(self, dataset_id='stock_daily', **params):
+        """单独取明细：汇总接口不再附带 items，明细由 items_only=1 拉取。"""
+        query = {
+            'date': self.day.date().isoformat(),
+            'dataset_id': dataset_id,
+            'items_only': '1',
+        }
+        query.update(params)
+        with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
+                patch('views.views._clickhouse_daily_coverage',
+                      return_value=('2026-10-23', {'000001'}, set(), True)):
+            return self.client.get(self.url, query).json()
 
     def make_task(self, task_id, *, task_type='STOCK_Update', status='待处理',
                   created_at=None, ended_at=None, load_status='', load_job_id='',
@@ -61,6 +75,28 @@ class IncrementalStatusApiTests(TestCase):
             source_task_ids=source_task_ids or '[]',
         )
 
+    def test_clickhouse_coverage_reuses_dataset_snapshot_cache(self):
+        from views.views import _clickhouse_daily_coverage
+
+        connection = type('Connection', (), {})()
+        connection.execute = Mock(side_effect=lambda sql, *args, **kwargs: [
+            ('2026-10-23',),
+        ] if 'max(date)' in sql else [('000001',)])
+        cache_key = 'incremental_ch_coverage:stock_daily:2026-10-23'
+        latest_key = 'incremental_ch_latest:stock_daily'
+        cache.delete_many([cache_key, latest_key])
+        with patch('db.db_pool.get_conn', return_value=connection), \
+                patch('db.db_pool.put_conn'), \
+                patch('stocks.trading_calendar.latest_trading_day',
+                      return_value=datetime(2026, 10, 23).date()):
+            first = _clickhouse_daily_coverage('stock_daily', ['000001', '000002'])
+            second = _clickhouse_daily_coverage('stock_daily', ['000001', '000002'])
+
+        self.assertEqual(first[1], {'000001'})
+        self.assertEqual(first[2], {'000002'})
+        self.assertEqual(second, first)
+        self.assertEqual(connection.execute.call_count, 2)
+
     def test_generated_and_completed_use_their_own_timestamps(self):
         self.make_task('pending', created_at=self.day)
         self.make_task(
@@ -84,8 +120,9 @@ class IncrementalStatusApiTests(TestCase):
         self.assertEqual(body['summary']['download_completed'], 1)
         self.assertEqual(body['summary']['download_failed'], 1)
         self.assertEqual(body['summary']['csv_produced'], 1)
+        detail = self.request_items()
         self.assertEqual(
-            {item['task_id'] for item in body['items']},
+            {item['task_id'] for item in detail['items']},
             {'pending', 'completed', 'failed'},
         )
         stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
@@ -120,7 +157,8 @@ class IncrementalStatusApiTests(TestCase):
         self.assertEqual(stock['loaded_rows'], 120)
         self.assertEqual(stock['loaded_codes'], 1)
         self.assertEqual(stock['status'], '已完成')
-        self.assertEqual(body['items'][0]['load_status'], '已入库')
+        detail = self.request_items()
+        self.assertEqual(detail['items'][0]['load_status'], '已入库')
 
     def test_loaded_codes_include_tasks_linked_by_load_job(self):
         for task_id in ('linked-1', 'linked-2'):
@@ -188,7 +226,8 @@ class IncrementalStatusApiTests(TestCase):
         stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
         self.assertEqual(stock['download_completed'], 1)
         self.assertEqual(stock['no_data'], 1)
-        noop = next(item for item in body['items'] if item['task_id'] == 'noop')
+        detail = self.request_items()
+        noop = next(item for item in detail['items'] if item['task_id'] == 'noop')
         self.assertEqual(noop['csv_status'], '无数据')
         self.assertEqual(noop['load_status'], '无需入库')
 
@@ -203,16 +242,22 @@ class IncrementalStatusApiTests(TestCase):
             ended_at=self.day + timedelta(hours=1),
         )
 
-        body = self.request().json()
+        with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
+                patch('views.views._clickhouse_daily_coverage',
+                      return_value=('2026-10-23', set(), {'000001'}, True)):
+            body = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+            }).json()
 
         self.assertEqual(body['summary']['download_completed'], 1)
         self.assertEqual(body['summary']['loaded_rows'], 0)
         stock = body['datasets'][0]
         self.assertEqual(stock['status'], '装载失败')
         self.assertEqual(stock['status_tone'], 'error')
-        self.assertEqual(body['items'][0]['csv_status'], '已产出')
-        self.assertEqual(body['items'][0]['load_status'], '装载失败')
-        self.assertIn('ClickHouse', body['items'][0]['error'])
+        detail = self.request_items()
+        self.assertEqual(detail['items'][0]['csv_status'], '已产出')
+        self.assertEqual(detail['items'][0]['load_status'], '装载失败')
+        self.assertIn('ClickHouse', detail['items'][0]['error'])
 
     def test_multiple_datasets_and_dataset_filter(self):
         self.make_task('stock', ended_at=self.day + timedelta(hours=1), status='成功')
@@ -272,17 +317,169 @@ class IncrementalStatusApiTests(TestCase):
                 ended_at=self.day + timedelta(hours=1),
             )
 
-        page = self.request(page=2, page_size=2).json()
+        page = self.request_items(page=2, page_size=2)
         self.assertEqual(page['pagination'], {
             'page': 2, 'page_size': 2, 'total': 3, 'has_more': False,
         })
         self.assertEqual(len(page['items']), 1)
+
+    def test_items_only_paginates_without_building_the_full_snapshot(self):
+        for index in range(3):
+            self.make_task(
+                f'page-{index}', code=f'00000{index}', status='成功',
+                ended_at=self.day + timedelta(hours=index),
+            )
+
+        with patch('views.views._incremental_closure_snapshot',
+                   side_effect=AssertionError('full snapshot must not run')):
+            response = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+                'dataset_id': 'stock_daily',
+                'items_only': '1',
+                'page': '2',
+                'page_size': '1',
+            })
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['pagination']['total'], 3)
+        self.assertEqual(body['pagination']['has_more'], True)
+        self.assertEqual([item['task_id'] for item in body['items']], ['page-1'])
+
+    def test_clickhouse_coverage_failure_is_not_reported_as_completed(self):
+        self.make_task(
+            'downloaded', status='成功', ended_at=self.day + timedelta(hours=1),
+        )
+
+        with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
+                patch('views.views._clickhouse_daily_coverage',
+                      return_value=(None, None, None, False)):
+            body = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+            }).json()
+
+        stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
+        self.assertEqual(stock['status'], '入库查询失败')
+        self.assertEqual(stock['status_tone'], 'error')
+        self.assertFalse(stock['coverage_available'])
+        self.assertEqual(stock['loaded_codes'], 0)
+
+    def test_clickhouse_coverage_is_the_loaded_code_count(self):
+        self.make_task(
+            'downloaded-but-not-linked-to-load-job', status='成功',
+            ended_at=self.day + timedelta(hours=1),
+        )
+
+        with patch('views.restore_backup.pending_load_summary', return_value=self.pending), \
+                patch('views.views._clickhouse_daily_coverage',
+                      return_value=('2026-10-23', {'000001'}, set(), True)):
+            body = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+            }).json()
+
+        stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
+        self.assertEqual(stock['loaded_codes'], 1)
+        self.assertEqual(body['summary']['loaded_codes'], 1)
 
         with patch('views.restore_backup.pending_load_summary',
                    return_value={'total': 0, 'items': []}):
             invalid = self.client.get(self.url, {'date': '2026/10/26'})
         self.assertEqual(invalid.status_code, 400)
         self.assertIn('YYYY-MM-DD', invalid.json()['error'])
+
+    def test_summary_request_does_not_load_detail_items(self):
+        """汇总页只用到 summary/datasets，不应再为它跑一遍明细分页查询。"""
+        for index in range(3):
+            self.make_task(
+                f'sum-{index}', code=f'00000{index}', status='成功',
+                ended_at=self.day + timedelta(hours=index),
+            )
+
+        with patch('views.views._incremental_detail_page',
+                   side_effect=AssertionError('detail query must not run for summary')):
+            response = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+            })
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['items'], [])
+        self.assertEqual(body['pagination']['total'], 0)
+
+    def test_dataset_filter_summary_still_returns_items_for_legacy_callers(self):
+        """带 dataset_id 的汇总请求仍要返回明细，兼容旧调用方。"""
+        self.make_task(
+            'legacy', code='000001', status='成功',
+            ended_at=self.day + timedelta(hours=1),
+        )
+
+        body = self.request(dataset_id='stock_daily').json()
+
+        self.assertEqual(body['pagination']['total'], 1)
+        self.assertEqual([item['task_id'] for item in body['items']], ['legacy'])
+
+    def test_closure_counts_match_task_rows(self):
+        """SQL 条件聚合的计数必须与逐行统计完全一致。"""
+        self.make_task('ok', code='000001', status='成功',
+                       ended_at=self.day + timedelta(hours=1))
+        self.make_task('ok-nodata', code='000002', status='成功',
+                       load_status='no_data', ended_at=self.day + timedelta(hours=1))
+        self.make_task('bad', code='000003', status='失败',
+                       ended_at=self.day + timedelta(hours=1))
+        self.make_task('waiting', code='000004', status='待处理')
+        self.make_task('running', code='000005', status='处理中')
+        self.make_task('loaded', code='000006', status='成功',
+                       load_status='completed', ended_at=self.day + timedelta(hours=1),
+                       loaded_at=self.day + timedelta(hours=2))
+
+        body = self.request().json()
+        stock = next(item for item in body['datasets'] if item['dataset_id'] == 'stock_daily')
+
+        self.assertEqual(stock['generated'], 6)
+        self.assertEqual(stock['download_completed'], 2)
+        self.assertEqual(stock['no_data'], 1)
+        self.assertEqual(stock['download_failed'], 1)
+        # 已入库按 ClickHouse 实际覆盖算：mock 里 000001 已覆盖，
+        # 而当天下载完成且有代码的任务正是 000001。
+        self.assertEqual(stock['loaded_codes'], 1)
+
+    def test_closure_uses_database_aggregation_not_full_row_scan(self):
+        """汇总统计必须下推到数据库，不能把当天任务全部物化成模型对象。"""
+        self.make_task('one', code='000001', status='成功',
+                       ended_at=self.day + timedelta(hours=1))
+
+        from views import views as views_module
+
+        with patch.object(views_module, '_incremental_task_aggregates') as aggregates:
+            aggregates.return_value = {
+                'STOCK_Update': {
+                    'generated': 1, 'pending': 0, 'running': 0, 'no_data': 0,
+                    'completed': 1, 'failed': 0, 'loaded': 0, 'codes': ('000001',),
+                },
+            }
+            response = self.client.get(self.url, {
+                'date': self.day.date().isoformat(),
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(aggregates.called)
+
+    def test_index_supports_task_date_lookups(self):
+        """结束/入库时间要有索引，否则闭环统计只能全表扫描。"""
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='tasks'")
+            names = {row[0] for row in cursor.fetchall()}
+
+        self.assertTrue(
+            any('ended_at' in name for name in names),
+            f'tasks 缺少 ended_at 索引，实际索引: {sorted(names)}',
+        )
+        self.assertTrue(
+            any('loaded_at' in name for name in names),
+            f'tasks 缺少 loaded_at 索引，实际索引: {sorted(names)}',
+        )
 
     def test_default_date_uses_server_local_date_with_use_tz_disabled(self):
         with patch('views.views.timezone.now', return_value=self.day), \

@@ -254,7 +254,7 @@ def write_index_daily_csv(rows: Sequence[tuple]) -> int:
 def incremental_ranges(catalog, last_dates, today) -> List[Dict[str, Any]]:
     """计算每个指数的增量区间：start_date = 库内最新日期+1 天；无历史则为 None（全量）。
 
-    起点已不早于 today 的指数跳过（无新数据）。
+    库内最新日期已等于 today 的指数跳过（当天数据已在库里，没有新数据）。
     """
     if isinstance(today, datetime):
         today_text = today.strftime("%Y%m%d")
@@ -272,9 +272,14 @@ def incremental_ranges(catalog, last_dates, today) -> List[Dict[str, Any]]:
         if last_day is None:
             ranges.append({**item, "start_date": None})
             continue
-        start_text = (last_day + timedelta(days=1)).strftime("%Y%m%d")
-        if start_text >= today_text:
+        if last_day.strftime("%Y%m%d") >= today_text:
+            # 库里已经有 today（甚至更新）的数据，没有新数据可抓。
             continue
+        # 起点就是 today 是正常的：库里最新是前一交易日时，今天的数据
+        # 还没抓。旧写法用 ``start_text >= today_text`` 跳过，把「起点当天
+        # 正是要抓的那天」也当成无增量，于是指数日线永远停在上一交易日
+        # （2026-11-03 实测：11-02 之后再也没有生成过任务）。
+        start_text = (last_day + timedelta(days=1)).strftime("%Y%m%d")
         ranges.append({**item, "start_date": start_text})
     return ranges
 

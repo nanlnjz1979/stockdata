@@ -58,13 +58,21 @@ from views.delisted_api import (
     DelistedSummaryView,
 )
 from views.config_views import ScheduleConfigView
+from views.spot_snapshot_api import (
+    SpotSnapshotBatchListView,
+    SpotSnapshotBatchDetailView,
+    SpotSnapshotBatchResetView,
+    SpotSnapshotGenerateView,
+)
 from views.restore_backup import GetRestoreStockFiles, RestoreStockData, RestoreStockAllData, MergeStockItem, MergeStockMergeStatus, RunDailyLoadPipeline, PendingLoadView
 from views.adjust_factor_views import AdjustFactorGenerateView
 from views.financial_data_views import FinancialDataGenerateView, FinancialDataStatusView
 from views.index_components_views import IndexComponentsGenerateView
 from views.trading_calendar_views import TradingCalendarView
 from views.dataset_manifest_views import (
+    DatasetOverviewView,
     DatasetPublishView,
+    DatasetPublishHistoryView,
     DatasetRegistrationView,
     DatasetVersionDetailView,
     DatasetVersionListView,
@@ -106,6 +114,12 @@ urlpatterns = [
     path('stocks/tasks/<str:task_id>/retry', TaskItemView.as_view()),   # 单任务重试
     path('stocks/tasks/<str:task_id>', TaskItemView.as_view()),         # 单任务删除(DELETE)
     path('configs/schedule', ScheduleConfigView.as_view()),
+
+    # 全市场日终快照：按批次展示，不复用「今日增量闭环」的逐股口径
+    path('stocks/spot-snapshot/batches', SpotSnapshotBatchListView.as_view()),
+    path('stocks/spot-snapshot/batches/<str:batch_id>', SpotSnapshotBatchDetailView.as_view()),
+    path('stocks/spot-snapshot/batches/<str:batch_id>/reset', SpotSnapshotBatchResetView.as_view()),
+    path('stocks/spot-snapshot/generate', SpotSnapshotGenerateView.as_view()),
     
     #  任务监控相关API
     path('tasks/monitor', TaskMonitorView.as_view()),           # 任务统计
@@ -203,7 +217,9 @@ urlpatterns = [
     path('datasets/versions', DatasetVersionListView.as_view()),# 列出已发布版本
     path('datasets/versions/<str:dataset_id>/<str:version>', DatasetVersionDetailView.as_view()),
     path('datasets/versions/<str:dataset_id>/<str:version>/registration', DatasetRegistrationView.as_view()),
+    path('datasets/overview', DatasetOverviewView.as_view()),# 数据集中心总览
     path('datasets/publish', DatasetPublishView.as_view()),# 手动触发一次发布
+    path('datasets/publish/history', DatasetPublishHistoryView.as_view()),# 发布进度快照历史
 
     # 数据库备份：SQLite 元数据 + ClickHouse 表结构，打包成 zip
     path('backup/list', BackupListView.as_view()),# 列出已有备份

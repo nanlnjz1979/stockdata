@@ -4,7 +4,8 @@
 
     python manage.py publish_dataset --dataset-id cn-stock-daily --version 2026-08-11
 
-默认对日线三张表（none/qfq/hfq）做质量检查、构建 Manifest 并发布。
+默认对日线三张表（none/qfq/hfq）做质量检查，并以 current_view 模式构建
+Manifest 并发布：只记录表名、覆盖日期与 hash，不做版本冻结、不创建发布级视图。
 质量检查未通过时默认拒绝发布；``--allow-failed`` 供人工强制发布，
 此时应把原因记入审计。
 
@@ -30,6 +31,8 @@ from stocks.dataset_registration import (
     build_registration_request,
 )
 from stocks.dataset_versioned_views import (
+    base_adjustment_sources,
+    base_execution_mappings,
     create_fixed_execution_views,
     execution_source_cutoffs,
     execution_view_mappings,
@@ -63,9 +66,11 @@ class Command(BaseCommand):
                             help="前复权表名")
         parser.add_argument("--hfq-table", default=DEFAULT_TABLES["hfq"],
                             help="后复权表名")
-        parser.add_argument("--storage-mode", default="versioned_view",
-                            choices=("versioned_view", "current_view", "immutable_table"),
-                            help="存储模式；默认创建带 _version cutoff 的不可变执行视图")
+        parser.add_argument(
+            "--storage-mode", default="current_view",
+            choices=("current_view", "versioned_base", "versioned_view", "immutable_table"),
+            help="存储模式；默认 current_view（只记表名/日期/hash，不做版本冻结）",
+        )
         parser.add_argument("--allow-failed", action="store_true",
                             help="质量检查未通过时仍强制发布（需自行记录原因）")
         parser.add_argument("--dry-run", action="store_true",
@@ -142,6 +147,17 @@ class Command(BaseCommand):
                     spec,
                     source_cutoffs=cutoffs,
                     execution_mappings=mappings,
+                )
+            elif spec.storage_mode == "current_view":
+                # 不冻结版本：执行角色直接映射到物理基表，回测读当前滚动视图
+                spec = replace(
+                    spec,
+                    execution_mappings=base_execution_mappings(
+                        tables=tables,
+                        component_tables=None,
+                        backtest_daily_execution=True,
+                    ),
+                    adjustment_sources=base_adjustment_sources(tables),
                 )
 
             manifest = build_manifest(conn, spec, quality_report=report)

@@ -45,6 +45,9 @@ BUILTIN_SCHEDULES = (
     ("INTEGRITY_SCAN", "stocks.tasks.IntegrityScanTask:integrity_scan_job", "17:00:00"),
     # 无成交名单：收盘后采集当日全市场事实，作为停牌与真缺口的判定依据
     ("SYNC_STOCK_NO_TRADE", "stocks.tasks.stock_no_trade:sync_stock_no_trade_job", "15:10:00"),
+    # 全市场快照的装载恢复：只重提 ready/load_failed 批次，不重新取数。
+    # 排在快照（15:45）与 16:30 逐股兜底之间，让没提交成功的批次还有机会入库。
+    ("SPOT_SNAPSHOT_RECOVER", "stocks.tasks.spot_snapshot_update:recover_job", "16:20:00"),
     ("SW_INDEX_SYNC", "stocks.tasks.sw_akshare_update:sw_akshare_job", "18:00:00"),
     # ETF 复权因子：依赖 etf_daily 的收盘价，排在 ETF 日线更新之后；同样周六为主
     ("ETF_FACTOR_SYNC", "stocks.tasks.etf_factors:etf_factor_sync_job", "19:30:00"),
@@ -59,6 +62,7 @@ from stocks.tasks.etf_update import EtfUpdateTask
 from stocks.tasks.adjust_factor_update import AdjustFactorTask
 from stocks.tasks.financial_update import FinancialDataTask
 from stocks.tasks.index_components_update import IndexComponentsTask
+from stocks.tasks.spot_snapshot_update import SpotSnapshotTask
 tasks = {
     'STOCK_Update': IncrementalUpdateTask,
     'INDEX_Update': IndexUpdateTask,
@@ -66,6 +70,7 @@ tasks = {
     'ADJUST_FACTOR_Update': AdjustFactorTask,
     'FINANCIAL_DATA_Update': FinancialDataTask,
     'INDEX_COMPONENTS_Update': IndexComponentsTask,
+    'SPOT_SNAPSHOT_Update': SpotSnapshotTask,
 }
 
 

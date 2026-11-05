@@ -43,6 +43,8 @@ from datetime import timedelta
 from django.db import close_old_connections
 from django.utils import timezone
 
+from stocks.job_context import current_task_run_id
+
 logger = logging.getLogger(__name__)
 
 # 调度循环的轮询间隔。定时任务通常按天触发，30 秒精度足够，
@@ -72,6 +74,9 @@ _scheduler_lock_fh = None
 # 连续失败通常意味着连接层已经坏了（2026-10-20 那次是 SQLite WAL 打不开，
 # 每 30 秒重试一次、连错 13 小时，日志刷了 1596 份 traceback 却没人发现）。
 FAILURE_THRESHOLD = 3
+
+# TaskRun.result 的写入上限；摘要文本也要守这个上限，避免 result 字段超长。
+_MAX_RESULT_TEXT = 4000
 
 # 失败后的退避上限。指数退避到 5 分钟就够：真有长期故障时既不会刷爆日志，
 # 恢复后也能在一个周期内重新跟上。
@@ -499,6 +504,27 @@ def _outcome_is_success(outcome):
     return True
 
 
+def _format_outcome_text(outcome) -> str:
+    """把任务返回值转成写进 TaskRun.result 的可读文本。
+
+    有些任务函数返回 dict（如 ETF 复权因子刷新返回
+    ``{'started': True, 'codes': 1716, 'rows': 1453728, ...}``）。直接
+    ``str(dict)`` 会得到 Python repr，前端会把原始 JSON 直接显示给用户看。
+    这里把 dict 转成 ``key=value`` 摘要；其余类型保持 str() 行为不变。
+    """
+    if outcome is None:
+        return ""
+    if isinstance(outcome, dict):
+        parts = []
+        for key, value in outcome.items():
+            if isinstance(value, (dict, list, tuple, set)):
+                value = f"{len(value)} 项"
+            parts.append(f"{key}={value}")
+        text = " · ".join(parts)
+        return text[:_MAX_RESULT_TEXT]
+    return str(outcome)
+
+
 def _claim_task_run(job_id, started_at=None):
     """原子领取一条排队任务；只有把 started 从 NULL 写成功的线程继续执行。"""
     from stocks.models import TaskRun
@@ -534,9 +560,13 @@ def _execute_job(job_id):
         func = _resolve_callable(run.func)
         args = json.loads(run.args) if run.args else []
         kwargs = json.loads(run.kwargs) if run.kwargs else {}
-        outcome = func(*args, **kwargs)
+        token = current_task_run_id.set(run.id)
+        try:
+            outcome = func(*args, **kwargs)
+        finally:
+            current_task_run_id.reset(token)
         success = _outcome_is_success(outcome)
-        result_text = "" if outcome is None else str(outcome)
+        result_text = _format_outcome_text(outcome)
     except Exception as exc:
         logger.exception("定时任务执行失败 name=%s", run.name)
         result_text = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-800:]}"

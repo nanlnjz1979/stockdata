@@ -1,15 +1,20 @@
 """巡检修复（补数任务生成）测试。
 
 重点：dry_run 不入队、去重生效、区间计算正确、数据集级 finding 不生成个股任务。
+
+退市股过滤：已确认退市的股票不再交易，行情接口永远抓不到，巡检不能为它
+生成补数任务。2026-10-29 巡检为 002680（长生退）生成了
+``20200101~20261029`` 的补数任务，此后一直失败重试，把 STOCK_Update 队列
+拖到熔断（2026-11-01）。
 """
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 
 from django.test import TestCase
 
-from stocks.models import IntegrityFinding, IntegrityRun
+from stocks.models import DelistedStock, IntegrityFinding, IntegrityRun
 from stocks import integrity_repair
 
 
@@ -233,3 +238,89 @@ class RecommendationsTests(TestCase):
 
         self.assertIn('update_adjust_factors', result['recommendations'])
         self.assertIn('drop_future_data', result['recommendations'])
+
+
+class DelistedStockSkippedTests(TestCase):
+    """巡检不能为已确认退市的股票生成补数任务。
+
+    退市股不再交易，东财/腾讯/新浪都不再返回它们的行情，补数任务永远抓不到，
+    只会失败并被重试机制捡回来重入队，把队列拖到熔断。2026-10-29 巡检为
+    002680（长生退）生成了 20200101~20261029 的补数任务，此后一直失败重试。
+    """
+
+    def setUp(self):
+        self.run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        self.delisted = DelistedStock.objects.create(
+            code='600000',
+            name='退市样本',
+            market='sh',
+            status=DelistedStock.STATUS_CONFIRMED,
+            last_trade_date=date(2026, 8, 20),
+            delist_date=date(2026, 8, 28),
+            reason=DelistedStock.REASON_OTHER,
+            note='交易所终止上市',
+            evidence_url='https://www.sse.com.cn/assortment/stock/list/delisting/',
+            created_by='tester',
+            updated_by='tester',
+        )
+
+    def _finding(self, code, last_date='2026-09-20'):
+        IntegrityFinding.objects.create(
+            run=self.run, code=code, name='X', status='partial', severity='warning',
+            total_records=1, last_date=last_date, issues='[]',
+        )
+
+    def _patch_orm(self):
+        created = []
+
+        class FakeOrm:
+            def list_tasks(self, status=None, task_type=None, limit=0):
+                return []
+
+            def create_task(self, task_type, task_desc='', task_params='{}',
+                            priority=0, status='待处理', task_id=None):
+                created.append(json.loads(task_params))
+                return 'tid'
+
+        return FakeOrm(), created
+
+    def _run(self, fake, dry_run=False):
+        with patch('stocks.integrity_repair._load_known_stock_codes',
+                   return_value={'600000', '600001'}), \
+             patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day',
+                   return_value=datetime(2026, 9, 30)):
+            return integrity_repair.build_repair_tasks(self.run, dry_run=dry_run)
+
+    def test_confirmed_delisted_stock_is_not_repaired(self):
+        self._finding('600000')
+        fake, created = self._patch_orm()
+
+        result = self._run(fake)
+
+        self.assertEqual(result['generated'], 0)
+        self.assertEqual(created, [])
+        self.assertEqual(result['skipped_delisted'], 1)
+
+    def test_pending_delisted_status_is_still_repaired(self):
+        """待核验（pending）不排除：可能误登记，误排除会漏掉真实缺口。"""
+        DelistedStock.objects.filter(code='600000').update(
+            status=DelistedStock.STATUS_PENDING)
+        self._finding('600000')
+        fake, created = self._patch_orm()
+
+        result = self._run(fake)
+
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]['code'], '600000')
+
+    def test_normal_stock_is_still_repaired(self):
+        self._finding('600001')
+        fake, created = self._patch_orm()
+
+        result = self._run(fake)
+
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]['code'], '600001')

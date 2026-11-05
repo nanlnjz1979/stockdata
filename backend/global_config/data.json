@@ -9532,7 +9532,7 @@
         },
         {
             "code": "600186",
-            "name": "莲花控股",
+            "name": "XD莲花控",
             "company_name": "莲花控股股份有限公司",
             "market": "SH",
             "listing_date": "1998-08-25"
@@ -21369,7 +21369,7 @@
         },
         {
             "code": "688151",
-            "name": "华强科技",
+            "name": "XD华强科",
             "company_name": "湖北华强科技股份有限公司",
             "market": "SH",
             "listing_date": "2021-12-06"
@@ -21839,7 +21839,7 @@
         {
             "code": "688225",
             "name": "亚信安全",
-            "company_name": "亚信安全科技股份有限公司",
+            "company_name": "亚信智能科技集团股份有限公司",
             "market": "SH",
             "listing_date": "2022-02-09"
         },
@@ -23518,7 +23518,7 @@
         },
         {
             "code": "688563",
-            "name": "XD航材股",
+            "name": "航材股份",
             "company_name": "北京航空材料研究院股份有限公司",
             "market": "SH",
             "listing_date": "2023-07-19"
@@ -27536,8 +27536,8 @@
         },
         {
             "code": "000972",
-            "name": "中基健康",
-            "company_name": "中基健康",
+            "name": "*ST中基",
+            "company_name": "*ST中基",
             "market": "SZ",
             "listing_date": "2000-09-26"
         },
@@ -28387,6 +28387,13 @@
             "company_name": "华纬科技",
             "market": "SZ",
             "listing_date": "2023-05-16"
+        },
+        {
+            "code": "001381",
+            "name": "C皇冠新材",
+            "company_name": "C皇冠新材",
+            "market": "SZ",
+            "listing_date": "2026-11-03"
         },
         {
             "code": "001382",
@@ -46422,8 +46429,8 @@
         },
         {
             "code": "920306",
-            "name": "N天元",
-            "company_name": "N天元",
+            "name": "天元重工",
+            "company_name": "天元重工",
             "market": "BJ",
             "listing_date": "2026-10-29"
         },
@@ -47136,8 +47143,8 @@
         },
         {
             "code": "920726",
-            "name": "朱老六",
-            "company_name": "朱老六",
+            "name": "XD朱老六",
+            "company_name": "XD朱老六",
             "market": "BJ",
             "listing_date": "2021-05-27"
         },

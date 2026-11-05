@@ -40,6 +40,36 @@ os.environ['NO_PROXY'] = os.environ['no_proxy']
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _load_local_env():
+    """加载本地 .env 里的凭证（如 Helix 远端数据集同步的管理员账号）。
+
+    这些值只在本机保存（.env 已被 .gitignore 忽略），不能进仓库或日志。
+    已经存在的环境变量优先，不被文件覆盖——这样临时用
+    ``HELIX_ADMIN_PASSWORD=xxx ./start_backend.sh`` 覆盖是可行的。
+
+    在这里加载（而不是只放在启动脚本里）是为了覆盖所有启动方式：launchd
+    守护、手工跑 runserver、或者直接调管理命令。
+    """
+    for candidate in (BASE_DIR.parent / "scripts" / ".env", BASE_DIR / ".env"):
+        try:
+            if not candidate.is_file():
+                continue
+            for raw in candidate.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and not os.environ.get(key):
+                    os.environ[key] = value
+        except OSError:
+            continue
+
+
+_load_local_env()
+
 # 日志目录。启动时确保存在，否则 RotatingFileHandler 会因目录缺失而报错。
 LOG_DIR = Path(os.getenv('STOCKDATA_LOG_DIR', BASE_DIR / 'logs'))
 LOG_DIR.mkdir(parents=True, exist_ok=True)

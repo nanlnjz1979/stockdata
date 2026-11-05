@@ -5,6 +5,7 @@
 同时更新百分比、进度条和三类计数。
 """
 
+import re
 from pathlib import Path
 
 from django.conf import settings
@@ -106,3 +107,62 @@ class QueueUpdateConsoleTests(SimpleTestCase):
         ):
             with self.subTest(selector=selector):
                 self.assertIn(selector, self.css)
+
+
+class QueueBlockDarkThemeTests(SimpleTestCase):
+    """暗色主题下任务分布方块的三种状态必须能区分。
+
+    原先 `:root[data-theme="dark"] .queue-block` 写在 `.queue-block.done` /
+    `.queue-block.active` 之后且特异性相同，把三个状态色全部覆盖成同一个
+    `rgba(255,255,255,0.16)`——暗色下「已完成 / 处理中 / 待处理」全是灰块，
+    图例也分不出颜色。规则的本意只是「未处理方块别太亮」，不该碰状态色。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.css = (FRONTEND_DIR / 'styles.css').read_text(encoding='utf-8')
+
+    def _dark_rules(self):
+        """取出所有暗色主题下的 .queue-block 相关规则。"""
+        rules = []
+        for match in re.finditer(
+            r':root\[data-theme="dark"\]\s+\.queue-block[^\{]*\{([^}]*)\}', self.css
+        ):
+            rules.append((match.group(0), match.group(1)))
+        return rules
+
+    def test_dark_theme_keeps_done_and_active_colours(self):
+        """兜底规则会设背景色，所以状态色规则必须排在它后面才不被覆盖。"""
+        base_index = self.css.find(':root[data-theme="dark"] .queue-block {')
+        self.assertNotEqual(base_index, -1, '缺少暗色兜底规则')
+        for state in ('done', 'active'):
+            state_index = self.css.find(f':root[data-theme="dark"] .queue-block.{state} {{')
+            self.assertNotEqual(state_index, -1, f'缺少暗色 .{state} 规则')
+            self.assertGreater(
+                state_index, base_index,
+                f'.queue-block.{state} 的暗色规则被兜底规则覆盖了',
+            )
+
+    def test_dark_theme_defines_distinct_colour_per_state(self):
+        """暗色下三种状态各自要有颜色规则。"""
+        for state in ('done', 'active', 'pending'):
+            pattern = re.compile(
+                r':root\[data-theme="dark"\]\s+\.queue-block\.%s\s*\{([^}]*)\}' % state
+            )
+            match = pattern.search(self.css)
+            with self.subTest(state=state):
+                self.assertIsNotNone(match, f'暗色主题缺少 .queue-block.{state} 的颜色规则')
+                self.assertIn('background', match.group(1))
+
+    def test_dark_base_rule_does_not_override_state_colours(self):
+        """兜底规则必须排在状态色规则之前，否则会像现在这样把状态色盖掉。"""
+        base_index = self.css.find(':root[data-theme="dark"] .queue-block {')
+        self.assertNotEqual(base_index, -1, '缺少暗色兜底规则')
+        for state in ('done', 'active', 'pending'):
+            state_index = self.css.find(f':root[data-theme="dark"] .queue-block.{state} {{')
+            self.assertNotEqual(state_index, -1, f'缺少暗色 .{state} 规则')
+            self.assertGreater(
+                state_index, base_index,
+                f'.queue-block.{state} 的暗色规则必须排在兜底规则之后，否则会被覆盖',
+            )

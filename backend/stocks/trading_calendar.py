@@ -57,7 +57,8 @@ CALENDAR_DDL = (
         source String,
         published_at DateTime64(3)
     ) ENGINE = ReplacingMergeTree(published_at)
-    ORDER BY (market, published_at, snapshot_id)""",
+    ORDER BY (market, published_at, snapshot_id)
+    SETTINGS min_age_to_force_merge_seconds = 60""",
 )
 
 # Exchange holidays announced for 2026. Weekend dates are included for clarity;

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase, TransactionTestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
 from stocks import scheduler_light
@@ -190,6 +190,19 @@ class TriggerNowTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, "failed")
         self.assertIn("ValueError", run.result)
+
+    def test_execute_job_binds_current_task_run_id(self):
+        from stocks.job_context import current_task_run_id
+
+        with patch.object(
+            scheduler_light,
+            "_resolve_callable",
+            return_value=lambda: current_task_run_id.get(),
+        ):
+            run = scheduler_light.trigger_now("CTX", "test:current-run")
+
+        run.refresh_from_db()
+        self.assertEqual(run.result, str(run.id))
 
 
 class TriggerInThreadTests(TransactionTestCase):
@@ -788,3 +801,41 @@ class SchedulerHealthTests(TestCase):
         self.assertGreaterEqual(calls["n"], 3)
         self.assertFalse(thread.is_alive())
         self.assertEqual(scheduler_light.get_health()["state"], "failed")
+
+
+class OutcomeResultTextTests(SimpleTestCase):
+    """任务返回值写进 TaskRun.result 时的文本化。
+
+    有些任务函数返回 dict（如 ETF 复权因子刷新返回 {'started': True, 'codes': 1716,
+    ...}）。直接 str(dict) 会得到 Python repr，前端会把这坨原始 JSON 直接显示给
+    用户看。dict 必须转成可读摘要。
+    """
+
+    def test_dict_outcome_becomes_readable_summary(self):
+        text = scheduler_light._format_outcome_text(
+            {'started': True, 'codes': 1716, 'rows': 1453728, 'failed': 0}
+        )
+        self.assertNotIn('{', text)
+        self.assertNotIn("'", text)
+        self.assertIn('codes=1716', text)
+        self.assertIn('rows=1453728', text)
+        self.assertIn('failed=0', text)
+
+    def test_string_outcome_unchanged(self):
+        self.assertEqual(
+            scheduler_light._format_outcome_text('done: 1716 只，1453728 行'),
+            'done: 1716 只，1453728 行',
+        )
+
+    def test_none_outcome_is_empty(self):
+        self.assertEqual(scheduler_light._format_outcome_text(None), '')
+
+    def test_bool_outcome_readable(self):
+        self.assertEqual(scheduler_light._format_outcome_text(True), 'True')
+        self.assertEqual(scheduler_light._format_outcome_text(False), 'False')
+
+    def test_long_dict_is_truncated_not_broken(self):
+        payload = {f'k{i}': 'x' * 200 for i in range(50)}
+        text = scheduler_light._format_outcome_text(payload)
+        self.assertLessEqual(len(text), 4000)
+        self.assertNotIn('{', text)

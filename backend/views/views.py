@@ -446,7 +446,7 @@ def _incremental_item_payload(task, dataset_id, label, job_by_id):
 def _incremental_dataset_status(*, generated, download_pending, download_running,
                                 download_completed, download_failed, pending_files,
                                 loaded_codes, active_job, load_failed,
-                                pending_to_load=None):
+                                pending_to_load=None, coverage_available=True):
     """按当前动作优先、今日完成结果兜底，给出数据集闭环状态。
 
     ``generated`` 是今日新建任务数，不能拿来推断当前是否还有待下载任务：
@@ -466,6 +466,8 @@ def _incremental_dataset_status(*, generated, download_pending, download_running
         return ('下载失败', 'error')
     if load_failed and loaded_codes == 0:
         return ('装载失败', 'error')
+    if download_completed > 0 and not coverage_available:
+        return ('入库查询失败', 'error')
     if pending_files > 0:
         return ('待装载', 'warning')
     # 「待入库」= 已下载完成、但对应的数据还没进 ClickHouse。
@@ -512,11 +514,11 @@ def _loaded_codes_from_jobs(dataset_jobs):
     return len(loaded_codes)
 
 
-def _clickhouse_daily_coverage(table_name, codes=None):
-    """从 ClickHouse 查某张日线表的实际覆盖情况。
+def _clickhouse_daily_coverage(table_name, codes=None, *, include_latest=True):
+    """从 ClickHouse 查询代码覆盖，返回 ``(最新日期, 已覆盖, 待覆盖, 可用)``。
 
-    返回 ``(最新日期, 有该日期数据的代码数)``。传入 ``codes`` 时，额外返回
-    这些代码里「还没到最新日期」的数量——那就是真正待入库的量。
+    覆盖以最新交易日为准。每只代码的最新行情日期至少到达该交易日才算已入库。
+    单代码结果短暂缓存；增量队列持续完成时，只查询新完成的代码。
 
     为什么不用任务行的 load_status：任务行的回填依赖 ``source_task_ids``，
     而那只带「本次队列运行」成功的任务。待装载目录里可能还躺着上一轮跑完、
@@ -524,53 +526,55 @@ def _clickhouse_daily_coverage(table_name, codes=None):
     下载完成、只有 742 条有回填，差值 4274 条全是这个原因，而数据其实早已
     在 ClickHouse 里。库里的真实覆盖才是权威口径。
     """
+    from django.core.cache import cache
     from db.db_pool import get_conn, put_conn
+    from stocks.trading_calendar import latest_trading_day
 
     conn = None
     try:
         conn = get_conn()
-        rows = conn.execute(
-            f"SELECT max(date), uniqExact(code) FROM {table_name} "
-            f"WHERE date = (SELECT max(date) FROM {table_name})"
-        )
-        if not rows or not rows[0] or not rows[0][0]:
-            return None, 0, 0
-        latest = rows[0][0]
-        latest_text = str(latest)
-        if hasattr(latest, 'date'):
-            latest_text = latest.date().isoformat()
-        covered = int(rows[0][1] or 0)
+        latest_text = ''
+        if include_latest:
+            latest_key = f'incremental_ch_latest:{table_name}'
+            latest_text = cache.get(latest_key) or ''
+            if not latest_text:
+                rows = conn.execute(f"SELECT max(date) FROM {table_name}")
+                if rows and rows[0] and rows[0][0]:
+                    latest = rows[0][0]
+                    latest_text = latest.date().isoformat() if hasattr(latest, 'date') else str(latest)
+                    cache.set(latest_key, latest_text, timeout=30)
 
-        pending = 0
-        if codes:
-            wanted = sorted({str(code) for code in codes if str(code or '').strip()})
-            if wanted:
-                # 「待入库」= 下载完成了，但库里的最新日期还落后于基准日。
-                # 不能拿「库里绝对最新日」当基准：那会让当天正常还没补的股票
-                # 全被算成待入库（2026-10-28 实测 4956 只里有 1052 只是当天
-                # 正常未补，只有 5 只真落后于基准日）。
-                from stocks.trading_calendar import latest_trading_day
+        wanted = sorted({str(code) for code in (codes or []) if str(code or '').strip()})
+        if not wanted:
+            return latest_text or None, 0, 0, True
 
-                reference = latest_trading_day()
-                reference_text = reference.isoformat()
-                # 分批查，避免 IN 列表过长；用参数化传日期，max(date) 是
-                # datetime，字符串拼接会变成非法 SQL。
-                stale = 0
-                for start in range(0, len(wanted), 500):
-                    chunk = wanted[start:start + 500]
-                    # 必须先按 code 取 max(date) 再比：直接对所有行做
-                    # date < 基准日 会把「有历史行但今天没更新」的股票也算进去
-                    # （每只股票都有几百行早于基准日），结果是全部误判为待入库。
-                    stale_rows = conn.execute(
-                        f"SELECT uniqExact(code) FROM ("
-                        f"SELECT code, toDate(max(date)) AS last_day FROM {table_name} "
-                        f"WHERE code IN (%(codes)s) GROUP BY code"
-                        f") WHERE last_day < toDate(%(reference)s)",
-                        {'reference': reference, 'codes': chunk},
-                    )
-                    stale += int((stale_rows[0][0] if stale_rows else 0) or 0)
-                pending = stale
-        return latest_text, covered, pending
+        reference = latest_trading_day()
+        reference_text = reference.isoformat()
+        coverage_key = f'incremental_ch_coverage:{table_name}:{reference_text}'
+        cached_state = cache.get(coverage_key) or {}
+        checked = set(cached_state.get('checked', ()))
+        cached_covered = set(cached_state.get('covered', ()))
+        covered = set(wanted) & cached_covered
+        missing = [code for code in wanted if code not in checked]
+
+        for batch_start in range(0, len(missing), 1000):
+            chunk = missing[batch_start:batch_start + 1000]
+            rows = conn.execute(
+                f"SELECT DISTINCT code FROM {table_name} "
+                f"WHERE date >= toDate(%(reference)s) AND code IN (%(codes)s)",
+                {'reference': reference, 'codes': chunk},
+            )
+            batch_covered = {str(row[0]) for row in (rows or [])}
+            covered.update(batch_covered)
+            checked.update(chunk)
+            cached_covered.update(batch_covered)
+            cache.set(coverage_key, {
+                'checked': checked,
+                'covered': cached_covered,
+            }, timeout=30)
+
+        pending = set(wanted) - covered
+        return latest_text or None, covered, pending, True
     except Exception as exc:
         logger.warning("[增量闭环] 查询 %s 覆盖失败: %s", table_name, exc)
     finally:
@@ -579,7 +583,128 @@ def _clickhouse_daily_coverage(table_name, codes=None):
                 put_conn(conn)
             except Exception:
                 pass
-    return None, 0, 0
+    return None, None, None, False
+
+
+def _normalize_incremental_code(value):
+    """把任务参数里的代码归一化成 6 位，与 ``_incremental_param_code`` 一致。"""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    return text.zfill(6) if text.isdigit() else text
+
+
+def _incremental_task_aggregates(day, task_types, load_job_ids=None):
+    """把「当天任务」的计数与代码一次性在数据库里算出来。
+
+    之前是先把当天所有任务整行拉进 Python 再逐条统计：当天 7000 多条任务
+    物化成 ORM 对象要 170ms，而实际只需要几个计数。实测（12 万行 tasks 表）：
+    整行物化 172ms，条件聚合 22ms。
+
+    两个要点：
+    1. 用 ``MATERIALIZED`` CTE 包住时间范围条件。SQLite 只有在时间条件与
+       ``task_type`` 过滤分离时才会走 MULTI-INDEX OR（对 created_at /
+       ended_at / loaded_at / status 四个索引各扫一段再合并）；把
+       ``task_type`` 直接放进同一个 WHERE 会让优化器退回单索引全表扫描。
+    2. 计数用 ``SUM(CASE WHEN ...)`` 在 SQL 里算完，不在 Python 里遍历。
+    """
+    from django.db import connection
+
+    if not task_types:
+        return {}
+
+    start = datetime.combine(day, datetime_time.min)
+    end = start + timedelta(days=1)
+    type_placeholders = ','.join('%s' for _ in task_types)
+    job_placeholders = ','.join('%s' for _ in (load_job_ids or ()))
+
+    # 任务范围与逐行统计口径保持一致：当天创建/当天结束/当天入库，
+    # 外加「仍是待处理或处理中」以及「挂在当天装载任务上的历史任务」。
+    job_filter = ''
+    job_params = []
+    if load_job_ids:
+        job_filter = ' OR load_job_id IN ({})'.format(job_placeholders)
+        job_params = list(load_job_ids)
+
+    sql = f"""
+        WITH scope AS MATERIALIZED (
+            SELECT task_type, status, load_status, created_at, ended_at,
+                   loaded_at, task_params
+            FROM tasks
+            WHERE (created_at >= %s AND created_at < %s)
+               OR (ended_at >= %s AND ended_at < %s)
+               OR (loaded_at >= %s AND loaded_at < %s)
+               OR (status IN ('待处理', '处理中'))
+               {job_filter}
+        )
+        SELECT task_type,
+               SUM(CASE WHEN created_at >= %s AND created_at < %s THEN 1 ELSE 0 END) AS generated,
+               SUM(CASE WHEN status = '待处理' THEN 1 ELSE 0 END) AS pending,
+               SUM(CASE WHEN status = '处理中' THEN 1 ELSE 0 END) AS running,
+               SUM(CASE WHEN status = '成功' AND load_status = 'no_data'
+                         AND ended_at >= %s AND ended_at < %s THEN 1 ELSE 0 END) AS no_data,
+               SUM(CASE WHEN status = '成功' AND ended_at >= %s AND ended_at < %s
+                         AND load_status <> 'no_data' THEN 1 ELSE 0 END) AS completed,
+               SUM(CASE WHEN status = '失败' AND ended_at >= %s AND ended_at < %s THEN 1 ELSE 0 END) AS failed,
+               SUM(CASE WHEN load_status = 'completed' AND loaded_at >= %s AND loaded_at < %s
+                         THEN 1 ELSE 0 END) AS loaded,
+               GROUP_CONCAT(
+                   CASE WHEN status = '成功' AND ended_at >= %s AND ended_at < %s
+                             AND load_status <> 'no_data'
+                        THEN COALESCE(
+                                 json_extract(task_params, '$.code'),
+                                 json_extract(task_params, '$.index_code'),
+                                 json_extract(task_params, '$.IndustryCode'),
+                                 json_extract(task_params, '$.industry_code')
+                             )
+                   END
+               ) AS codes
+        FROM scope
+        WHERE task_type IN ({type_placeholders})
+        GROUP BY task_type
+    """
+    # 占位符顺序必须与 SQL 里出现顺序一致：CTE 的三段时间范围 ->
+    # job_filter -> 外层各 CASE 的时间范围 -> task_type 列表。
+    # 占位符顺序必须与 SQL 里出现顺序一致：
+    #   1) CTE 的三段时间范围（created_at / ended_at / loaded_at）  -> 6 个
+    #   2) job_filter 的装载任务号                                  -> N 个
+    #   3) 外层 6 个 CASE 各自的时间范围（generated/no_data/completed/
+    #      failed/loaded/codes）                                     -> 12 个
+    #   4) task_type IN 列表                                         -> M 个
+    params = [
+        start, end, start, end, start, end,
+        *job_params,
+        start, end,
+        start, end,
+        start, end,
+        start, end,
+        start, end,
+        start, end,
+        *task_types,
+    ]
+
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+
+    aggregates = {}
+    for row in rows:
+        task_type = row[0]
+        codes_raw = row[8] or ''
+        aggregates[task_type] = {
+            'generated': int(row[1] or 0),
+            'pending': int(row[2] or 0),
+            'running': int(row[3] or 0),
+            'no_data': int(row[4] or 0),
+            'completed': int(row[5] or 0),
+            'failed': int(row[6] or 0),
+            'loaded': int(row[7] or 0),
+            'codes': tuple(
+                normalized for code in codes_raw.split(',')
+                if code and (normalized := _normalize_incremental_code(code))
+            ),
+        }
+    return aggregates
 
 
 def _incremental_closure_snapshot(day):
@@ -602,23 +727,8 @@ def _incremental_closure_snapshot(day):
     ).order_by('-updated_at'))
     relevant_job_ids = {job.job_id for job in today_jobs + active_jobs}
 
-    task_scope = (
-        Q(created_at__gte=start, created_at__lt=end) |
-        Q(ended_at__gte=start, ended_at__lt=end) |
-        Q(loaded_at__gte=start, loaded_at__lt=end) |
-        Q(status__in=('待处理', '处理中'))
-    )
-    if relevant_job_ids:
-        task_scope |= Q(load_job_id__in=relevant_job_ids)
-    tasks = list(Task.objects.filter(task_scope, task_type__in=task_types))
-
-    all_jobs = {job.job_id: job for job in today_jobs + active_jobs}
-    for task in tasks:
-        if task.load_job_id and task.load_job_id not in all_jobs:
-            try:
-                all_jobs[task.load_job_id] = LoadJob.objects.get(job_id=task.load_job_id)
-            except LoadJob.DoesNotExist:
-                pass
+    # 计数与代码全部在数据库里算完，不再把当天任务整行拉进 Python。
+    aggregates = _incremental_task_aggregates(day, task_types, relevant_job_ids)
 
     pending = pending_load_summary()
     pending_by_dataset = {
@@ -627,10 +737,10 @@ def _incremental_closure_snapshot(day):
     }
 
     tasks_by_dataset = {}
-    for task in tasks:
-        dataset_id = INCREMENTAL_TASK_DATASETS.get(task.task_type)
+    for task_type in aggregates:
+        dataset_id = INCREMENTAL_TASK_DATASETS.get(task_type)
         if dataset_id:
-            tasks_by_dataset.setdefault(dataset_id, []).append(task)
+            tasks_by_dataset.setdefault(dataset_id, []).append(task_type)
 
     today_jobs_by_dataset = {}
     for job in today_jobs:
@@ -667,25 +777,29 @@ def _incremental_closure_snapshot(day):
         'loaded_codes': 0,
     }
     for dataset_id in sorted(dataset_ids, key=lambda item: DATASET_REGISTRY[item].label):
-        dataset_tasks = tasks_by_dataset.get(dataset_id, [])
+        dataset_task_types = tasks_by_dataset.get(dataset_id, [])
         dataset_jobs = today_jobs_by_dataset.get(dataset_id, [])
-        generated = sum(1 for task in dataset_tasks
-                        if task.created_at and start <= task.created_at < end)
-        download_pending = sum(1 for task in dataset_tasks
-                               if task.status == '待处理')
-        download_running = sum(1 for task in dataset_tasks
-                               if task.status == '处理中')
+        # 同一个数据集可能对应多个任务类型（如股票与 ETF 各自独立），
+        # 这里把它们各自的计数加起来。
+        merged = {
+            'generated': 0, 'pending': 0, 'running': 0, 'no_data': 0,
+            'completed': 0, 'failed': 0, 'loaded': 0, 'codes': (),
+        }
+        for task_type in dataset_task_types:
+            agg = aggregates.get(task_type) or {}
+            for key in ('generated', 'pending', 'running', 'no_data',
+                        'completed', 'failed', 'loaded'):
+                merged[key] += int(agg.get(key) or 0)
+            merged['codes'] = merged['codes'] + tuple(agg.get('codes') or ())
+        generated = merged['generated']
+        download_pending = merged['pending']
+        download_running = merged['running']
         # no_data 是「抓取成功但本地已是最新、没写 CSV」的任务：它没有可装载的
         # 东西，算进下载完成只会让「下载完成 / 已入库」永远差一截（页面上的
         # 待入库多半就是这么来的）。单独统计，不计入完成。
-        no_data = sum(1 for task in dataset_tasks
-                      if task.status == '成功' and task.load_status == 'no_data'
-                      and task.ended_at and start <= task.ended_at < end)
-        completed = sum(1 for task in dataset_tasks
-                        if task.status == '成功' and task.ended_at and start <= task.ended_at < end
-                        and task.load_status != 'no_data')
-        failed = sum(1 for task in dataset_tasks
-                     if task.status == '失败' and task.ended_at and start <= task.ended_at < end)
+        no_data = merged['no_data']
+        completed = merged['completed']
+        failed = merged['failed']
         # 下载成功即代表该任务已产出 CSV；旧任务或升级前由旧进程完成的任务
         # 可能还没有 csv_path/load_job_id，不能因此把已产出的文件统计成 0。
         csv_produced = completed
@@ -694,17 +808,10 @@ def _incremental_closure_snapshot(day):
         # 少算一大截（2026-10-28 实测少算 4274 条，而数据其实都在库里）。
         # 今天下载完成的任务涉及的代码：这些代码里还没到最新交易日的，
         # 就是真正「待入库」的量
-        completed_codes = []
-        for task in dataset_tasks:
-            if task.status != '成功' or not task.ended_at:
-                continue
-            if not (start <= task.ended_at < end):
-                continue
-            if task.load_status == 'no_data':
-                continue
-            code = _incremental_param_code(_incremental_task_params(task))
-            if code:
-                completed_codes.append(code)
+        completed_codes = [
+            code for code in merged['codes']
+            if code and code != '-'
+        ]
         # 「已入库」按今天的 load job 的 source_task_ids 统计，不看任务行的
         # loaded_at：任务行的回填只覆盖「本次队列运行」成功的任务，历史任务
         # 行永远不回填，统计会少算一大截（2026-10-28 实测 5016 条下载完成、
@@ -714,30 +821,36 @@ def _incremental_closure_snapshot(day):
         # 一只股票可能几年没除权，拿 max(date) 判断覆盖没有意义。
         spec = DATASET_REGISTRY[dataset_id]
         if dataset_id in DAILY_QUOTE_DATASETS:
-            loaded_codes = _loaded_codes_from_jobs(dataset_jobs)
-            # 「待入库」= 下载完成了但数据还没进 ClickHouse。按待装载目录里的
-            # 代码与库里的最新日期比对：落后于基准日的才算真缺口。
-            _ch_latest, _ch_codes, pending_to_load = _clickhouse_daily_coverage(
+            # 直接按当天成功任务的代码与 ClickHouse 最新交易日覆盖核对，避免
+            # LoadJob.source_task_ids 不完整时少算已入库代码。
+            _ch_latest, covered_codes, pending_codes, coverage_available = _clickhouse_daily_coverage(
                 spec.table_name, completed_codes
             )
+            loaded_codes = len(covered_codes or ())
+            pending_to_load = len(pending_codes or ()) if coverage_available else None
         else:
-            loaded_codes = sum(
-                1 for task in dataset_tasks
-                if task.load_status == 'completed' and task.loaded_at
-                and start <= task.loaded_at < end
-            )
+            loaded_codes = merged['loaded']
             pending_to_load = None
+            coverage_available = True
         completed_jobs = [
             job for job in dataset_jobs
             if job.status == LoadJob.STATUS_COMPLETED and job.ended_at
             and start <= job.ended_at < end
         ]
         loaded_rows = sum(int(job.loaded_rows or 0) for job in completed_jobs)
-        load_failed = any(
-            job.status == LoadJob.STATUS_FAILED and job.ended_at
-            and start <= job.ended_at < end
-            for job in dataset_jobs
-        )
+        # 「装载失败」要看当天最后一次装载的结果，而不是当天有没有失败过。
+        # 重试是正常流程：18:03 那批失败、19:59 重装成功，数据其实已经进库，
+        # 但只要当天存在过一个失败 job，数据集就一直显示「装载失败」
+        # （2026-11-03 申万指数实测）。取当天最后结束的 job 判定。
+        load_failed = False
+        load_outcome_jobs = [
+            job for job in dataset_jobs
+            if job.ended_at and start <= job.ended_at < end
+            and job.status in (LoadJob.STATUS_COMPLETED, LoadJob.STATUS_FAILED)
+        ]
+        if load_outcome_jobs:
+            latest_job = max(load_outcome_jobs, key=lambda job: job.ended_at)
+            load_failed = latest_job.status == LoadJob.STATUS_FAILED
         pending_files = int(pending_by_dataset.get(dataset_id) or 0)
         current_status, status_tone = _incremental_dataset_status(
             generated=generated,
@@ -750,6 +863,7 @@ def _incremental_closure_snapshot(day):
             active_job=active_by_dataset.get(dataset_id),
             load_failed=load_failed,
             pending_to_load=pending_to_load,
+            coverage_available=coverage_available,
         )
         row = {
             'dataset_id': dataset_id,
@@ -765,25 +879,100 @@ def _incremental_closure_snapshot(day):
             'table_latest_date': latest_dates.get(dataset_id) or '',
             'status': current_status,
             'status_tone': status_tone,
+            'coverage_available': coverage_available,
         }
         datasets.append(row)
         for key in ('generated', 'download_completed', 'download_failed',
                     'csv_produced', 'no_data', 'loaded_rows', 'loaded_codes'):
             summary[key] += row[key]
 
-    items = []
-    for task in tasks:
-        dataset_id = INCREMENTAL_TASK_DATASETS.get(task.task_type)
-        if dataset_id not in DATASET_REGISTRY:
-            continue
-        items.append(_incremental_item_payload(
-            task, dataset_id, DATASET_REGISTRY[dataset_id].label, all_jobs,
-        ))
-    items.sort(
-        key=lambda item: item.get('loaded_at') or item.get('ended_at') or item.get('created_at') or '',
-        reverse=True,
+    return summary, datasets, []
+
+
+def _incremental_detail_page(day, dataset_id, page, page_size):
+    """只查询一个数据集当前页的代码任务，不触发汇总和全量 ClickHouse 统计。"""
+    from django.db.models import Q
+    from django.db.models.functions import Coalesce
+    from stocks.csv_archive import DATASET_REGISTRY
+    from stocks.models import LoadJob, Task
+
+    task_types = tuple(
+        task_type for task_type, target in INCREMENTAL_TASK_DATASETS.items()
+        if not dataset_id or target == dataset_id
     )
-    return summary, datasets, items
+    start = datetime.combine(day, datetime_time.min)
+    end = start + timedelta(days=1)
+    jobs_scope = LoadJob.objects.all()
+    if dataset_id:
+        jobs_scope = jobs_scope.filter(dataset_id=dataset_id)
+    today_jobs = list(jobs_scope.filter(
+        Q(created_at__gte=start, created_at__lt=end) |
+        Q(ended_at__gte=start, ended_at__lt=end)
+    ).values_list('job_id', flat=True))
+    active_jobs = list(jobs_scope.filter(
+        status__in=(LoadJob.STATUS_QUEUED, LoadJob.STATUS_RUNNING),
+    ).values_list('job_id', flat=True))
+    relevant_job_ids = set(today_jobs + active_jobs)
+
+    task_scope = (
+        Q(created_at__gte=start, created_at__lt=end) |
+        Q(ended_at__gte=start, ended_at__lt=end) |
+        Q(loaded_at__gte=start, loaded_at__lt=end) |
+        Q(status__in=('待处理', '处理中'))
+    )
+    if relevant_job_ids:
+        task_scope |= Q(load_job_id__in=relevant_job_ids)
+
+    queryset = Task.objects.filter(task_scope, task_type__in=task_types)
+    total = queryset.count()
+    offset = (page - 1) * page_size
+    tasks = list(queryset.only(
+        'task_id', 'task_type', 'task_params', 'status', 'created_at', 'ended_at',
+        'load_job_id', 'load_status', 'loaded_at', 'error_message',
+    ).annotate(
+        sort_at=Coalesce('loaded_at', 'ended_at', 'created_at'),
+    ).order_by('-sort_at', '-task_id')[offset:offset + page_size])
+
+    job_ids = {task.load_job_id for task in tasks if task.load_job_id}
+    jobs = {
+        job.job_id: job
+        for job in LoadJob.objects.filter(job_id__in=job_ids)
+    } if job_ids else {}
+    task_datasets = [INCREMENTAL_TASK_DATASETS[task.task_type] for task in tasks]
+    items = [
+        _incremental_item_payload(
+            task, target, DATASET_REGISTRY[target].label, jobs,
+        )
+        for task, target in zip(tasks, task_datasets)
+    ]
+
+    daily_codes = {}
+    for item, task, target in zip(items, tasks, task_datasets):
+        if (target in DAILY_QUOTE_DATASETS and task.status == '成功'
+                and task.load_status != 'no_data' and item['code'] != '-'):
+            daily_codes.setdefault(target, []).append(item['code'])
+    for target, codes in daily_codes.items():
+        _latest, covered_codes, _pending_codes, available = _clickhouse_daily_coverage(
+            DATASET_REGISTRY[target].table_name, codes, include_latest=False,
+        )
+        for item, task, item_target in zip(items, tasks, task_datasets):
+            if item_target != target or task.status != '成功' or task.load_status == 'no_data':
+                continue
+            if task.load_status == 'failed':
+                continue
+            if not available:
+                item['load_status'] = '入库状态未知'
+            elif item['code'] in (covered_codes or ()):
+                item['load_status'] = '已入库'
+            else:
+                item['load_status'] = '待入库'
+
+    return items, {
+        'page': page,
+        'page_size': page_size,
+        'total': total,
+        'has_more': offset + page_size < total,
+    }
 
 
 class IncrementalStatusView(APIView):
@@ -805,25 +994,42 @@ class IncrementalStatusView(APIView):
             except (TypeError, ValueError):
                 return Response({'error': 'page/page_size 必须是整数'}, status=400)
 
-            summary, datasets, items = _incremental_closure_snapshot(day)
+            items_only = request.query_params.get('items_only') == '1'
+            if items_only and not dataset_id:
+                return Response({'error': 'items_only=1 时必须指定 dataset_id'}, status=400)
+            if items_only:
+                items, pagination = _incremental_detail_page(
+                    day, dataset_id, page, page_size,
+                )
+                return Response({
+                    'date': day.isoformat(),
+                    'generated_at': timezone.now().isoformat(timespec='seconds'),
+                    'items': items,
+                    'pagination': pagination,
+                })
+
+            summary, datasets, _items = _incremental_closure_snapshot(day)
             if dataset_id:
                 datasets = [item for item in datasets if item['dataset_id'] == dataset_id]
-                items = [item for item in items if item['dataset_id'] == dataset_id]
-
-            total = len(items)
-            offset = (page - 1) * page_size
+            # 汇总页（不带 dataset_id）只渲染 summary/datasets，明细由展开时
+            # 用 items_only=1 单独拉。这里不再附带明细查询：实测同一请求里
+            # 重复查一次明细要多花 54ms，而页面根本用不到。
+            if dataset_id:
+                items, pagination = _incremental_detail_page(
+                    day, dataset_id, page, page_size,
+                )
+            else:
+                items, pagination = [], {
+                    'page': page, 'page_size': page_size,
+                    'total': 0, 'has_more': False,
+                }
             return Response({
                 'date': day.isoformat(),
                 'generated_at': timezone.now().isoformat(timespec='seconds'),
                 'summary': summary,
                 'datasets': datasets,
-                'items': items[offset:offset + page_size],
-                'pagination': {
-                    'page': page,
-                    'page_size': page_size,
-                    'total': total,
-                    'has_more': offset + page_size < total,
-                },
+                'items': items,
+                'pagination': pagination,
             })
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)

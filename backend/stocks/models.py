@@ -70,6 +70,12 @@ class Task(models.Model):
             models.Index(fields=['status', 'priority', 'created_at']),
             models.Index(fields=['-created_at']),      # 列表默认按创建时间倒序
             models.Index(fields=['load_status', '-ended_at']),
+            # 「今日增量闭环」按当天结束时间/入库时间统计任务，这两个字段
+            # 原先没有索引，闭环统计只能全表扫描 tasks（12 万行）。
+            # 有了它们，SQLite 才能对 created_at/ended_at/loaded_at/status
+            # 四个条件走 MULTI-INDEX OR（实测 17.8ms -> 0.9ms）。
+            models.Index(fields=['ended_at'], name='tasks_ended_at_idx'),
+            models.Index(fields=['loaded_at'], name='tasks_loaded_at_idx'),
         ]
 
     def __str__(self):
@@ -95,6 +101,8 @@ class TaskRun(models.Model):
     stopped = models.DateTimeField(null=True, blank=True)    # 结束时间；与 started 共同推导 status
     success = models.BooleanField(null=True, blank=True)     # 仅在 stopped 非空时有意义
     result = models.TextField(blank=True)                    # 结果或异常摘要，写入时截断
+    progress = models.TextField(blank=True, default="")      # 通用任务进度 JSON 快照
+    progress_updated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -83,6 +83,18 @@ class ServiceProcessDetectionTests(SimpleTestCase):
             _is_service_process(["gunicorn", "stockdata.wsgi:application"], {})
         )
 
+    def test_stdin_script_is_not_a_service_process(self):
+        """``python - <<EOF`` 这类脚本不能被当成服务进程。
+
+        它的 argv 是 ['-']，里面没有 manage.py。早先只按「argv 里有没有
+        manage.py」判断，会把它当成服务进程；它的 AppConfig.ready() 于是把
+        另一个真实服务进程里正在跑的装载 job 标成「服务重启导致装载中断」
+        （2026-11-03 实测：刚启动 7 秒的 ETF 装载被另一个脚本进程杀掉）。
+        """
+        for argv in (["-"], ["-c"], ["script.py"]):
+            with self.subTest(argv=argv):
+                self.assertFalse(_is_service_process(argv, {}))
+
 
 class ReadyBootstrapTests(TestCase):
     """``ready()`` 在父进程里不该拉起调度线程。"""

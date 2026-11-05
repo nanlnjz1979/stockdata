@@ -1,0 +1,100 @@
+{
+  "bundleHash": "sha256:afa5a980a361004525036e5b9d2a83a0e80a0ae5063a6015cda89ec5e3a0902c",
+  "coverage": {
+    "end": "2026-09-30",
+    "start": "2016-10-31"
+  },
+  "datasetId": "cn-all-in-one",
+  "generatedAt": "2026-11-05T12:25:19+08:00",
+  "marketSelection": {
+    "CN_A_ETF": "cn-etf-daily",
+    "CN_A_SHARE": "cn-stock-daily"
+  },
+  "members": [
+    {
+      "coverage": {
+        "end": "2026-11-03",
+        "start": "2016-10-31"
+      },
+      "datasetId": "cn-etf-daily",
+      "manifestHash": "sha256:40870c4c0c6114d804639140636c9cd9ab6f808b317687df7ceee6cd37744f0e",
+      "market": "CN_A_ETF",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "primaryEtfDaily",
+      "storageMode": "current_view",
+      "version": "2026-11-03-v9"
+    },
+    {
+      "coverage": {
+        "end": "2026-11-04",
+        "start": "2010-01-01"
+      },
+      "datasetId": "cn-index-daily",
+      "manifestHash": "sha256:43fb67239cb61630d536a1675532dd59c56005fe8801cb4e307f1814f4804613",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "indexDaily",
+      "storageMode": "current_view",
+      "version": "2026-11-04-v2"
+    },
+    {
+      "coverage": {
+        "end": "2026-11-04",
+        "start": "2010-01-01"
+      },
+      "datasetId": "cn-stock-daily",
+      "manifestHash": "sha256:82a5c9dbaa97ba5929d353ab894d11f99152700ce2ec05c93f8fc606412aab60",
+      "market": "CN_A_SHARE",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "primaryStockDaily",
+      "storageMode": "current_view",
+      "version": "2026-11-04-v8"
+    },
+    {
+      "coverage": {
+        "end": "2026-11-03",
+        "start": "2010-01-01"
+      },
+      "datasetId": "cn-stock-dimensions",
+      "manifestHash": "sha256:b9237501ff6476820eb70adb8a2ce6f51306cd590747f1d3e0ac49e9b2d71d35",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "dimensions",
+      "storageMode": "current_view",
+      "version": "2026-11-04"
+    },
+    {
+      "coverage": {
+        "end": "2026-09-30",
+        "start": "2010-01-01"
+      },
+      "datasetId": "cn-stock-financials",
+      "manifestHash": "sha256:44d822f2ce114fc873a8fe48d2c35b3866d3f0419c6cdd79f14288f2f20776df",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "financials",
+      "storageMode": "current_view",
+      "version": "2026-11-04"
+    },
+    {
+      "coverage": {
+        "end": "2026-11-03",
+        "start": "2010-01-01"
+      },
+      "datasetId": "cn-sw-industry",
+      "manifestHash": "sha256:38a8dd497f37eee9458c3be4117d63e57eac39a180d0dd58df682d8d8fd275c2",
+      "qualityStatus": "passed",
+      "required": true,
+      "role": "industry",
+      "storageMode": "current_view",
+      "version": "2026-11-04"
+    }
+  ],
+  "qualityStatus": "passed",
+  "releaseVersion": "2026-11-05-b1",
+  "schemaVersion": "dataset-bundle-v1",
+  "sourceType": "dataset_bundle",
+  "storageMode": "bundle"
+}

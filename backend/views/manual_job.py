@@ -10,6 +10,7 @@ ETF 采集、数据集发布这类「点一下就在后台跑一次」的入口�
 抽成基类是为了让上面这些细节只写一份。子类只需给出任务函数路径与展示名。
 """
 
+import json
 import logging
 
 from django.utils import timezone
@@ -35,12 +36,23 @@ def serialize_run(run):
     """把 TaskRun 压成前端需要的最小结构；无记录返回 None。"""
     if run is None:
         return None
+    progress = None
+    if run.progress:
+        try:
+            progress = json.loads(run.progress)
+        except (TypeError, ValueError):
+            progress = None
     return {
         "id": run.id,
         "status": run.status,  # queued / running / success / failed
         "started": run.started.isoformat() if run.started else None,
         "stopped": run.stopped.isoformat() if run.stopped else None,
         "result": run.result or None,
+        "progress": progress,
+        "progressUpdatedAt": (
+            run.progress_updated_at.isoformat()
+            if run.progress_updated_at else None
+        ),
     }
 
 

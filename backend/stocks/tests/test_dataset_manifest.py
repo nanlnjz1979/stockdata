@@ -9,10 +9,13 @@
 """
 
 import json
+from copy import deepcopy
 from datetime import date, datetime
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from stocks.ddl_introspection import collect_structure_catalog, structure_catalog_sha256
 from stocks.dataset_manifest import (
     DatasetSpec,
     ManifestBuildError,
@@ -21,13 +24,26 @@ from stocks.dataset_manifest import (
 )
 from stocks.dataset_quality import PASSED, QualityReport
 from stocks.manifest_hash import ManifestError, manifest_sha256
-from stocks.ddl_introspection import structure_catalog_sha256
-from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
+from stocks.tests.manifest_fixture_conn import ManifestFixtureConn, _default_objects
 
 TABLES = {
     "none": "stock_daily",
     "qfq": "stock_daily_qfq_v",
     "hfq": "stock_daily_hfq_v",
+}
+BASE_SOURCE_CUTOFFS = {"fq_factor": "101", "stock_daily": "202"}
+BASE_EXECUTION_MAPPINGS = {
+    "daily": {
+        "none": "stock_daily",
+        "qfq": "stock_daily",
+        "hfq": "stock_daily",
+    },
+    "auxiliary": {},
+}
+BASE_ADJUSTMENT_SOURCES = {
+    "none": {"price": "stock_daily"},
+    "qfq": {"price": "stock_daily", "factor": "fq_factor"},
+    "hfq": {"price": "stock_daily", "factor": "fq_factor"},
 }
 START = date(2024, 1, 1)
 END = date(2024, 12, 31)
@@ -47,6 +63,20 @@ JAVA_VERIFIED_HASH = (
 
 
 FakeConn = ManifestFixtureConn
+
+
+def base_conn():
+    objects = deepcopy(_default_objects())
+    objects["fq_factor"] = {
+        "engine": "ReplacingMergeTree",
+        "columns": ("code", "date", "qfq", "hfq"),
+        "ddl": (
+            "CREATE TABLE default.fq_factor (code String, date DateTime, "
+            "qfq Float64, hfq Float64) "
+            "ENGINE = ReplacingMergeTree ORDER BY (code, date)"
+        ),
+    }
+    return ManifestFixtureConn(objects=objects)
 
 
 def spec(**overrides):
@@ -102,6 +132,92 @@ def build(**overrides):
     )
 
 
+def build_base(**overrides):
+    values = dict(
+        storage_mode="versioned_base",
+        source_cutoffs=BASE_SOURCE_CUTOFFS,
+        execution_mappings=BASE_EXECUTION_MAPPINGS,
+        adjustment_sources=BASE_ADJUSTMENT_SOURCES,
+    )
+    values.update(overrides)
+    return build_manifest(
+        base_conn(),
+        spec(**values),
+        quality_report=healthy_report(),
+        generated_at=FIXED_TIME,
+    )
+
+
+def build_catalog_only_base(**overrides):
+    values = dict(
+        dataset_id="cn-stock-financials",
+        release_version="2026-08-11",
+        tables=None,
+        coverage_start=START,
+        coverage_end=END,
+        component_tables={"financial": ("stock_fin",)},
+        backtest_daily_execution=False,
+        storage_mode="versioned_base",
+        source_cutoffs={"stock_fin": "303"},
+        execution_mappings={
+            "daily": {},
+            "auxiliary": {"financialMetrics": "stock_fin"},
+        },
+        component_source_cutoffs={"financial": {"stock_fin": "303"}},
+    )
+    values.update(overrides)
+    report = QualityReport(
+        status=PASSED,
+        issues=[],
+        row_counts={"stock_fin": 100},
+        date_ranges={},
+    )
+    return build_manifest(
+        FakeConn(),
+        DatasetSpec(**values),
+        quality_report=report,
+        generated_at=FIXED_TIME,
+    )
+
+
+def build_dimensions_base(**overrides):
+    values = dict(
+        dataset_id="cn-stock-dimensions",
+        release_version="2026-08-11",
+        tables=None,
+        coverage_start=START,
+        coverage_end=END,
+        component_tables={"dimensions": ("stock_info",)},
+        backtest_daily_execution=False,
+        storage_mode="versioned_base",
+        source_cutoffs={},
+        execution_mappings={"daily": {}, "auxiliary": {}},
+        component_source_cutoffs={"dimensions": {}},
+    )
+    values.update(overrides)
+    objects = deepcopy(_default_objects())
+    objects["stock_info"] = {
+        "engine": "ReplacingMergeTree",
+        "columns": ("code", "name"),
+        "ddl": (
+            "CREATE TABLE default.stock_info (code String, name String) "
+            "ENGINE = ReplacingMergeTree ORDER BY code"
+        ),
+    }
+    report = QualityReport(
+        status=PASSED,
+        issues=[],
+        row_counts={"stock_info": 100},
+        date_ranges={},
+    )
+    return build_manifest(
+        FakeConn(objects=objects),
+        DatasetSpec(**values),
+        quality_report=report,
+        generated_at=FIXED_TIME,
+    )
+
+
 class JavaParityTests(SimpleTestCase):
     def test_hash_matches_java_recomputation(self):
         """用完整真实 Manifest 与 Java 复算结果对齐。
@@ -114,6 +230,9 @@ class JavaParityTests(SimpleTestCase):
     def test_hash_is_self_consistent(self):
         manifest = build()
         verify_manifest(manifest)
+
+    def test_versioned_base_hash_is_self_consistent(self):
+        verify_manifest(build_base())
 
 
 class RequiredFieldTests(SimpleTestCase):
@@ -138,6 +257,45 @@ class RequiredFieldTests(SimpleTestCase):
         daily = build()["components"]["daily"]
         self.assertNotIn("columns", daily)
         self.assertNotIn("columns", build())
+
+    def test_versioned_base_declares_adjustment_sources_and_base_tables(self):
+        manifest = build_base()
+
+        self.assertEqual(manifest["storageMode"], "versioned_base")
+        self.assertEqual(manifest["sourceCutoffs"], BASE_SOURCE_CUTOFFS)
+        self.assertEqual(manifest["executionMappings"], BASE_EXECUTION_MAPPINGS)
+        self.assertEqual(manifest["adjustmentSources"], BASE_ADJUSTMENT_SOURCES)
+        self.assertFalse(any(
+            table.startswith("qv_")
+            for mapping in manifest["executionMappings"].values()
+            for table in mapping.values()
+        ))
+
+    def test_catalog_only_versioned_base_carries_component_cutoff(self):
+        manifest = build_catalog_only_base()
+
+        component = manifest["components"]["financial"]
+        self.assertEqual(component["storageMode"], "versioned_base")
+        self.assertEqual(component["sourceCutoffs"], {"stock_fin": "303"})
+        self.assertEqual(
+            manifest["executionMappings"],
+            {"daily": {}, "auxiliary": {"financialMetrics": "stock_fin"}},
+        )
+        verify_manifest(manifest)
+
+    def test_catalog_only_without_execution_roles_carries_empty_cutoffs(self):
+        manifest = build_dimensions_base()
+
+        self.assertEqual(manifest["sourceCutoffs"], {})
+        self.assertEqual(
+            manifest["executionMappings"],
+            {"daily": {}, "auxiliary": {}},
+        )
+        self.assertEqual(
+            manifest["components"]["dimensions"]["sourceCutoffs"],
+            {},
+        )
+        verify_manifest(manifest)
 
     def test_complete_structure_catalog_is_embedded(self):
         catalog = build()["structureCatalog"]
@@ -174,6 +332,23 @@ class RequiredFieldTests(SimpleTestCase):
         )
         show_create = [sql for sql, _ in conn.queries if sql.startswith("SHOW CREATE TABLE")]
         self.assertIn("SHOW CREATE TABLE default.stock_fin", show_create)
+
+    def test_build_manifest_reuses_provided_structure_catalog(self):
+        catalog = collect_structure_catalog(FakeConn())
+
+        with patch(
+            "stocks.dataset_manifest.collect_structure_catalog",
+            side_effect=AssertionError("duplicate structure introspection"),
+        ):
+            manifest = build_manifest(
+                FakeConn(),
+                spec(),
+                quality_report=healthy_report(),
+                generated_at=FIXED_TIME,
+                structure_catalog=catalog,
+            )
+
+        self.assertEqual(manifest["structureCatalog"], catalog)
 
     def test_catalog_only_manifest_has_no_daily_component(self):
         manifest = build_catalog_only()
@@ -265,6 +440,25 @@ class SpecValidationTests(SimpleTestCase):
         with self.assertRaises(ManifestBuildError):
             build(latest_complete_trading_date=date(2025, 6, 1))
 
+    def test_versioned_base_requires_adjustment_sources(self):
+        with self.assertRaisesRegex(ManifestBuildError, "adjustmentSources"):
+            build_base(adjustment_sources=None)
+
+    def test_versioned_base_daily_mapping_must_match_price_source(self):
+        mappings = deepcopy(BASE_EXECUTION_MAPPINGS)
+        mappings["daily"]["qfq"] = "other_price"
+
+        with self.assertRaisesRegex(ManifestBuildError, "executionMappings.daily.qfq"):
+            build_base(execution_mappings=mappings)
+
+    def test_versioned_base_requires_factor_source_cutoff(self):
+        with self.assertRaisesRegex(ManifestBuildError, "adjustmentSources.qfq.factor"):
+            build_base(source_cutoffs={"stock_daily": "202"})
+
+    def test_catalog_only_versioned_base_requires_component_cutoff(self):
+        with self.assertRaisesRegex(ManifestBuildError, "component_source_cutoffs"):
+            build_catalog_only_base(component_source_cutoffs=None)
+
 
 class OptionalFieldTests(SimpleTestCase):
     def test_latest_complete_defaults_to_coverage_end(self):
@@ -336,4 +530,43 @@ class VerifyManifestTests(SimpleTestCase):
         )
         manifest["manifestHash"] = manifest_sha256(manifest)
         with self.assertRaisesRegex(ManifestError, "structureCatalog 缺少 components"):
+            verify_manifest(manifest)
+
+    def test_versioned_base_rejects_release_view_mapping(self):
+        manifest = build_base()
+        manifest["executionMappings"]["daily"]["none"] = "qv_stock_daily_release"
+        manifest["manifestHash"] = manifest_sha256(manifest)
+
+        with self.assertRaisesRegex(ManifestError, "不能引用 qv_"):
+            verify_manifest(manifest)
+
+    def test_versioned_base_requires_factor_source_in_structure_catalog(self):
+        manifest = build_base()
+        manifest["structureCatalog"]["objects"] = [
+            item for item in manifest["structureCatalog"]["objects"]
+            if item["name"] != "fq_factor"
+        ]
+        manifest["structureCatalog"]["catalogHash"] = structure_catalog_sha256(
+            manifest["structureCatalog"]
+        )
+        manifest["manifestHash"] = manifest_sha256(manifest)
+
+        with self.assertRaisesRegex(ManifestError, "structureCatalog 缺少 components"):
+            verify_manifest(manifest)
+
+    def test_catalog_only_versioned_base_requires_component_cutoff_on_verify(self):
+        manifest = build_catalog_only_base()
+        del manifest["components"]["financial"]["sourceCutoffs"]
+        manifest["manifestHash"] = manifest_sha256(manifest)
+
+        with self.assertRaisesRegex(ManifestError, "sourceCutoffs"):
+            verify_manifest(manifest)
+
+    def test_versioned_base_rejects_cutoff_for_catalog_only_table(self):
+        manifest = build_dimensions_base()
+        manifest["sourceCutoffs"] = {"stock_info": "1"}
+        manifest["components"]["dimensions"]["sourceCutoffs"] = {"stock_info": "1"}
+        manifest["manifestHash"] = manifest_sha256(manifest)
+
+        with self.assertRaisesRegex(ManifestError, "非执行源"):
             verify_manifest(manifest)

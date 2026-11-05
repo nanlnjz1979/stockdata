@@ -41,6 +41,11 @@ BASELINE_API_ROUTES = {
     "api/stocks/tasks/<str:task_id>/retry": "TaskItemView",
     "api/stocks/tasks/<str:task_id>": "TaskItemView",
     "api/configs/schedule": "ScheduleConfigView",
+    # 2026-11-03 新增：全市场日终快照按批次展示，不复用逐股增量闭环口径
+    "api/stocks/spot-snapshot/batches": "SpotSnapshotBatchListView",
+    "api/stocks/spot-snapshot/batches/<str:batch_id>": "SpotSnapshotBatchDetailView",
+    "api/stocks/spot-snapshot/batches/<str:batch_id>/reset": "SpotSnapshotBatchResetView",
+    "api/stocks/spot-snapshot/generate": "SpotSnapshotGenerateView",
     # 2026-10-20 移除：ScheduleApplyView（调度定义收敛到 SQLite，保存即生效）
     "api/tasks/monitor": "TaskMonitorView",
     "api/tasks/list": "QTaskListView",
@@ -117,6 +122,8 @@ BASELINE_API_ROUTES = {
     "api/datasets/versions/<str:dataset_id>/<str:version>": "DatasetVersionDetailView",
     "api/datasets/versions/<str:dataset_id>/<str:version>/registration": "DatasetRegistrationView",
     "api/datasets/publish": "DatasetPublishView",
+    "api/datasets/publish/history": "DatasetPublishHistoryView",
+    "api/datasets/overview": "DatasetOverviewView",
     "api/backup/list": "BackupListView",
     "api/backup/run": "BackupRunView",
     "api/backup/download": "BackupDownloadView",

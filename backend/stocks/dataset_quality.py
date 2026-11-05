@@ -262,6 +262,89 @@ def _fetch_future_date(conn, database: str, table: str, coverage_end: date) -> O
     return _as_date(rows[0][0])
 
 
+def _fetch_date_probe_windows(
+    conn,
+    database: str,
+    table: str,
+    *,
+    coverage_start: date,
+    coverage_end: date,
+) -> tuple:
+    """一次扫描取得起始窗口、结束窗口和未来数据探测结果。
+
+    稳定复权视图每次查询都会重新执行 join。把三个窗口合并成一个带条件聚合的
+    查询，可避免同一视图在发布质量检查中被重复扫描。覆盖区间过短、首尾窗口
+    重叠时仍退回三个独立查询，保证结果不因 bucket 归类而丢失。
+    """
+    _require_identifier(database, "database")
+    _require_identifier(table, "table")
+    start_window_end = coverage_start + timedelta(days=_START_PROBE_DAYS - 1)
+    end_window_start = coverage_end - timedelta(days=_END_PROBE_DAYS - 1)
+
+    if start_window_end >= end_window_start:
+        return (
+            _fetch_bounded_date_span(
+                conn,
+                database,
+                table,
+                window_start=coverage_start,
+                window_end=start_window_end,
+            ),
+            _fetch_bounded_date_span(
+                conn,
+                database,
+                table,
+                window_start=end_window_start,
+                window_end=coverage_end,
+            ),
+            _fetch_future_date(conn, database, table, coverage_end),
+        )
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            multiIf(
+                date >= toDate('{coverage_start.isoformat()}')
+                    AND date <= toDate('{start_window_end.isoformat()}'),
+                'start',
+                date >= toDate('{end_window_start.isoformat()}')
+                    AND date <= toDate('{coverage_end.isoformat()}'),
+                'end',
+                date > toDate('{coverage_end.isoformat()}'),
+                'future',
+                'other'
+            ) AS probe_bucket,
+            min(date) AS min_date,
+            max(date) AS max_date
+        FROM {database}.{table}
+        WHERE (
+                date >= toDate('{coverage_start.isoformat()}')
+                AND date <= toDate('{start_window_end.isoformat()}')
+              )
+           OR (
+                date >= toDate('{end_window_start.isoformat()}')
+                AND date <= toDate('{coverage_end.isoformat()}')
+              )
+           OR date > toDate('{coverage_end.isoformat()}')
+        GROUP BY probe_bucket
+        """
+    ) or []
+
+    buckets = {}
+    for row in rows:
+        if len(row) < 3:
+            raise QualityCheckError(
+                f"{database}.{table} 的日期探测返回了不完整结果"
+            )
+        buckets[str(row[0])] = (row[1], row[2])
+
+    start_span = buckets.get("start")
+    end_span = buckets.get("end")
+    future_span = buckets.get("future")
+    future_date = _as_date(future_span[0]) if future_span else None
+    return start_span, end_span, future_date
+
+
 def _fetch_columns(conn, database: str, table: str) -> List[str]:
     rows = conn.execute(f"DESCRIBE TABLE {database}.{table}")
     return [str(row[0]) for row in rows or []]
@@ -372,21 +455,13 @@ def check_dataset_quality(
             continue
 
         try:
-            start_span = _fetch_bounded_date_span(
+            start_span, end_span, future_date = _fetch_date_probe_windows(
                 conn,
                 database,
                 table,
-                window_start=coverage_start,
-                window_end=coverage_start + timedelta(days=_START_PROBE_DAYS - 1),
+                coverage_start=coverage_start,
+                coverage_end=coverage_end,
             )
-            end_span = _fetch_bounded_date_span(
-                conn,
-                database,
-                table,
-                window_start=coverage_end - timedelta(days=_END_PROBE_DAYS - 1),
-                window_end=coverage_end,
-            )
-            future_date = _fetch_future_date(conn, database, table, coverage_end)
         except Exception as exc:
             raise QualityCheckError(f"无法探测 {database}.{table} 的日期覆盖: {exc}") from exc
 

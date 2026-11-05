@@ -39,6 +39,18 @@ _SOURCE_FIRST_WEIGHTS = {
     "stock_zh_a_hist": 2,
     "stock_zh_a_hist_tx": 1,
 }
+# 「可信源」：确认自己能对「区间内确实没有成交」给出正确空结果的源。
+#
+# 背景：降级链里各源的失败语义不同——东财（stock_zh_a_hist）不可达时是
+# 抛异常，新浪/腾讯是返回空表。于是同一只票可能出现「新浪空 + 腾讯空 +
+# 东财报错」，既像真停牌，也像数据源集体失灵。仅凭「空表」就判无数据，
+# 会重演 2026-10-29 事故：当时新浪对正常在市股票 301176 也返回空表，
+# 若东财恰好同时报错，1052 只股票的当日行情就会被静默记成「成功」而漏数。
+#
+# 腾讯源（stock_zh_a_hist_tx）不走 py_mini_racer/V8，实测能正确区分两种
+# 情况：真停牌返回空、正常在市返回数据。因此只有当至少一个可信源明确
+# 返回空，才认定「区间内确实没有成交」；否则维持报错，让任务失败重试。
+_TRUSTED_EMPTY_SOURCES = frozenset({"stock_zh_a_hist_tx"})
 # 进程递归状态异常标记：_retry_wrapper 捕获 RecursionError 快速失败时写入
 # 错误文案，QueueUpdateTask 熔断时据此区分「环境异常需重启进程」与「数据源
 # 故障」——2026-10-28 故障里进程状态损坏被误报成数据源故障，带偏了排查方向。
@@ -536,6 +548,11 @@ class AkshareFetcher(DataFetcher):
         """
         super().__init__(max_retries, retry_delay)
         self.ak = ak
+        # 本次抓取是否由「可信源确认区间内无成交」得出。
+        # 调用方据此区分「这只票确实没成交（停牌/退市，正常跳过）」与
+        # 「数据源集体失灵（必须失败重试，否则会静默漏数）」。2026-11-02
+        # 实测 38 只停牌股在东财整体不可达时会被误判成失败，靠这个标记放行。
+        self.no_trade_confirmed = False
 
         # 如果没有提供ak实例，尝试导入
         if self.ak is None:
@@ -854,7 +871,9 @@ class AkshareFetcher(DataFetcher):
             adjust: 复权类型，可选值：'qfq'(前复权), 'hfq'(后复权), None(不复权)
             source: 指定唯一数据源（'stock_zh_a_daily'/'stock_zh_a_hist'），
                 None 时按权重随机排序后依次降级尝试
-        副作用：成功后把实际命中的数据源名写入 self.last_daily_source
+        副作用：成功后把实际命中的数据源名写入 self.last_daily_source；
+        当「可信源确认区间内无成交、其余源报错」而按无数据返回时，把
+        self.no_trade_confirmed 置为 True，供调用方区分停牌与数据源故障。
 
         Returns:
             pd.DataFrame: 股票日K线数据
@@ -988,6 +1007,29 @@ class AkshareFetcher(DataFetcher):
             # 所有源都试过了：要么有源报错（errors 非空），要么所有源都
             # 正常返回空（empty_sources）。后者是「确实没数据」——新股未上市、
             # 长期停牌，属正常，返回空 DataFrame 让上层按「无新数据」处理。
+            #
+            # 关键：报错与空表同时出现时，不能只看「有没有空表」就判无数据。
+            # 2026-11-02 实测 38 只停牌股（002827/601326/002717 等）呈现
+            # 「新浪空 + 腾讯空 + 东财报错」——东财 push2his 整体不可达，
+            # 三个源里两个返回空、一个抛异常，于是任务被记成「失败」。
+            # 这些票区间内确实零成交，本就该按「无新数据」跳过。
+            #
+            # 但 2026-10-29 事故是同一个形态的反例：当时新浪对正常在市
+            # 股票 301176 也返回空表，若照此放行，当日 1052 只股票的行情会
+            # 被静默记成「成功」而漏数。两者的区别只能靠可信源判定：
+            # 腾讯源不走 V8，实测能正确区分「真停牌(空)」与「正常在市(有数据)」。
+            # 只有至少一个可信源明确返回空，才认定区间内确实没有成交。
+            trusted_empty = [
+                name for name in empty_sources if name in _TRUSTED_EMPTY_SOURCES
+            ]
+            if errors and trusted_empty:
+                logger.info(
+                    "[日线] 可信源确认无成交，忽略其余源报错 code=%s range=%s~%s "
+                    "trusted_empty=%s errors=%s",
+                    code, start_date, end_date, ",".join(trusted_empty), "; ".join(errors),
+                )
+                self.no_trade_confirmed = True
+                return pd.DataFrame()
             if errors:
                 raise DataFetchError("; ".join(errors))
             if empty_sources:

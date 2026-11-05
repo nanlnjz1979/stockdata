@@ -588,13 +588,17 @@ def _missing_factor_codes(conn) -> List[str]:
 
     只比较全表最大日期会漏掉新上市 ETF：其他代码的因子仍是最新，但新代码
     完全不在因子表中。这里按代码做反连接，直接找出这类缺口。
+
+    反连接**只按代码**，不能带日期条件：etf_fq_factor 存的是因子变化点
+    （实测 2016-11-04 起 2425 个日期），不是每日一行。按 ``r.date = f.date``
+    匹配会让绝大多数正常 ETF 也被判成缺因子（实测 1717/1717 只全中），
+    工作日就会触发全量因子重抓，真正的缺口反而被淹没。
     """
     rows = conn.execute(
         "SELECT DISTINCT r.code "
         "FROM default.etf_daily AS r FINAL "
         "LEFT ANTI JOIN default.etf_fq_factor AS f FINAL "
-        "ON r.code = f.code AND r.date = f.date "
-        "WHERE r.date = (SELECT max(date) FROM default.etf_daily) "
+        "ON r.code = f.code "
         "ORDER BY r.code"
     )
     return [str(row[0]) for row in rows or [] if row and row[0]]

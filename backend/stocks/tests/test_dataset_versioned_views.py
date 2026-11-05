@@ -7,6 +7,7 @@ from django.test import SimpleTestCase
 
 from stocks.dataset_versioned_views import (
     FixedViewError,
+    component_source_cutoffs,
     create_fixed_execution_views,
     execution_source_cutoffs,
     execution_view_mappings,
@@ -108,6 +109,30 @@ class VersionedViewTests(SimpleTestCase):
         )
 
         self.assertEqual(cutoffs, CUTOFFS)
+
+    def test_component_cutoffs_ignore_catalog_only_tables(self):
+        cutoffs = component_source_cutoffs(
+            {"dimensions": (
+                "stock_info", "stock_info_v", "fq_factor",
+                "cn_trade_calendar", "etf_fq_factor",
+            )},
+            {"fq_factor": "101", "etf_fq_factor": "202"},
+        )
+
+        self.assertEqual(cutoffs, {"dimensions": {}})
+
+    def test_component_cutoffs_include_only_actual_execution_roles(self):
+        cutoffs = component_source_cutoffs(
+            {"industry": (
+                "stock_info", "sw_industry_stocks_v",
+            )},
+            {"sw_industry_stocks": "303"},
+        )
+
+        self.assertEqual(
+            cutoffs,
+            {"industry": {"sw_industry_stocks": "303"}},
+        )
 
     def test_daily_views_apply_cutoff_before_deduplication(self):
         conn = FixedViewConnection()

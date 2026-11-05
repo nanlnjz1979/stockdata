@@ -68,15 +68,25 @@ def _delisted_code_set() -> set:
 
 
 def _cancel_delisted_tasks(queryset) -> int:
-    """把 queryset 里属于已确认退市股票的任务标记为「已取消」。
+    """把 queryset 里属于已确认退市股票、或代码根本不是 A 股的任务标记为「已取消」。
 
-    返回取消条数。退市表读不出来时不动任何任务（宁可留重复任务，也不误取消）。
+    两类任务都永远抓不到行情，留着只会失败并被重试机制捡回来，白白消耗队列：
+    - 已确认退市的股票：不再交易，东财/腾讯/新浪都不返回它们的行情；
+    - 债券/基金代码（010706、019xxx、111xxx 之类）：走个股日线接口必然失败。
+      历史任务表里这类不少——2026-10-29 巡检把它们当个股修复过。
+
+    返回取消条数。退市表读不出来时只按「非 A 股」判断，不动其它任务
+    （宁可留重复任务，也不误取消）。
     """
     import json as _json
 
     codes = _delisted_code_set()
-    if not codes:
-        return 0
+
+    try:
+        from stocks.security_codes import is_a_share_code
+    except Exception:  # noqa: BLE001
+        def is_a_share_code(_code):
+            return True
 
     target_ids = []
     for task in queryset.only('task_id', 'task_params'):
@@ -85,7 +95,9 @@ def _cancel_delisted_tasks(queryset) -> int:
         except (TypeError, ValueError):
             continue
         code = str(params.get('code') or '').strip()
-        if code in codes:
+        if not code:
+            continue
+        if code in codes or not is_a_share_code(code):
             target_ids.append(task.task_id)
 
     if not target_ids:
@@ -93,6 +105,30 @@ def _cancel_delisted_tasks(queryset) -> int:
     return int(
         Task.objects.filter(task_id__in=target_ids).update(status='已取消') or 0
     )
+
+
+# 个股行情任务：退市登记表里记的都是个股代码，退市过滤只对这一类任务有意义。
+# ETF_Update / INDEX_Update 的 code 是 ETF/指数代码，不会与退市表里的个股代码
+# 撞上；财务数据等任务与退市无关，统统不该被牵连。
+_DELISTED_FILTER_TASK_TYPES = ('STOCK_Update',)
+
+
+def cancel_delisted_pending_tasks(task_types=None) -> int:
+    """把「待处理」与「失败」状态下、属于已确认退市股票的任务标记为「已取消」。
+
+    「待处理」会被队列消费，「失败」会被重试机制捡回来重入队，两者都会让退市股
+    的任务无限循环：抓不到数据 → 失败 → 重试 → 再失败。2026-11-01 就是这样把
+    STOCK_Update 队列拖到熔断（连续失败 30 条且零成功）。
+
+    返回取消条数。退市表读不出来时不动任何任务。
+    """
+    queryset = Task.objects.filter(status__in=['待处理', '失败'])
+    if task_types:
+        queryset = queryset.filter(task_type__in=list(task_types))
+    else:
+        queryset = queryset.filter(task_type__in=_DELISTED_FILTER_TASK_TYPES)
+    with _WRITE_LOCK:
+        return _cancel_delisted_tasks(queryset)
 
 # 列表 / 单条查询统一返回的字段，与 Mongo 时代的文档结构保持一致，
 # 前端与调用方无需改动。
@@ -421,12 +457,25 @@ class QtasksOrm:
         认领 = 「挑一条」+「条件 UPDATE」。条件 UPDATE 保证并发下同一条任务不会
         被两个 worker 同时拿到：另一个进程抢先改了状态时，本次 UPDATE 影响 0 行，
         换下一条重试（最多 5 次），仍拿不到才返回 None。
+
+        已确认退市的股票会被跳过：它们的行情永远抓不到，认领后只会失败并重试，
+        把队列拖到熔断（2026-11-01）。跳过时该任务直接标记为「已取消」，并继续
+        往下找下一条可执行的任务。
         """
         with _WRITE_LOCK:
+            # 先把待处理队列里的退市股任务一次性清掉，再挑任务。
+            # 逐条跳过只能清掉「正好排在最前面」的那条；退市任务散落在队列
+            # 中间时，要等轮到它们才会被处理，那时队列早就被拖垮了。
+            self._cancel_delisted_pending_locked(task_type)
+
             # 条件 UPDATE 落空说明这条刚被别的进程抢走，换下一条再试；重试几次仍
             # 失败才返回 None（调用方据此结束本轮消费）。不重试的话，一次偶发
             # 竞争就会让 worker 提前退出、队列显示「执行完成」但还剩待处理。
-            for _ in range(5):
+            # 「条件 UPDATE 落空」是并发竞争，最多重试 5 次；
+            # 跳过退市任务不计入这个上限——否则队列里退市任务一多，
+            # 就会在上限处提前返回 None，剩下的退市任务继续躺在待处理里。
+            contention_retries = 0
+            while contention_retries < 5:
                 qs = Task.objects.filter(status='待处理')
                 if task_type:
                     qs = qs.filter(task_type=task_type)
@@ -434,11 +483,26 @@ class QtasksOrm:
                 if candidate is None:
                     return None
 
+                # 退市股任务不进执行路径：判为已取消后继续找下一条。
+                # 只对个股行情任务生效——ETF/指数/财务任务与退市无关，不该被牵连。
+                if (candidate.task_type in _DELISTED_FILTER_TASK_TYPES
+                        and self._is_delisted_task(candidate)):
+                    Task.objects.filter(pk=candidate.pk, status='待处理').update(
+                        status='已取消', ended_at=timezone.now()
+                    )
+                    self._invalidate_caches()
+                    logging.info(
+                        "退市股任务已跳过并取消 task_id=%s type=%s",
+                        candidate.task_id, candidate.task_type,
+                    )
+                    continue
+
                 now = timezone.now()
                 updated = Task.objects.filter(pk=candidate.pk, status='待处理').update(
                     status='处理中', started_at=now, ended_at=None
                 )
                 if not updated:
+                    contention_retries += 1
                     continue
 
                 # 就地更新内存里的字段，省一次 refresh_from_db
@@ -448,6 +512,53 @@ class QtasksOrm:
                 self._invalidate_caches()
                 return self._serialize(candidate)
             return None
+
+    def _cancel_delisted_pending_locked(self, task_type: Optional[str] = None) -> int:
+        """把「待处理」里属于已确认退市股票的任务标记为「已取消」。"""
+        import json as _json
+
+        codes = _delisted_code_set()
+        if not codes:
+            return 0
+
+        qs = Task.objects.filter(status='待处理', task_type__in=_DELISTED_FILTER_TASK_TYPES)
+        if task_type:
+            qs = qs.filter(task_type=task_type)
+
+        target_ids = []
+        for task in qs.only('task_id', 'task_params'):
+            try:
+                params = _json.loads(task.task_params or '{}')
+            except (TypeError, ValueError):
+                continue
+            code = str(params.get('code') or '').strip()
+            if code in codes:
+                target_ids.append(task.task_id)
+
+        if not target_ids:
+            return 0
+        now = timezone.now()
+        updated = Task.objects.filter(task_id__in=target_ids, status='待处理').update(
+            status='已取消', ended_at=now
+        )
+        if updated:
+            self._invalidate_caches()
+            logging.info("退市股任务已批量取消 count=%d", updated)
+        return int(updated or 0)
+
+    @staticmethod
+    def _is_delisted_task(task) -> bool:
+        """判断一条任务是否属于已确认退市的股票。"""
+        import json as _json
+
+        try:
+            params = _json.loads(task.task_params or '{}')
+        except (TypeError, ValueError):
+            return False
+        code = str(params.get('code') or '').strip()
+        if not code:
+            return False
+        return code in _delisted_code_set()
 
     def claim_task(self, task_id: str) -> bool:
         """按 task_id 认领：仅当任务仍为「待处理」时置为「处理中」。"""

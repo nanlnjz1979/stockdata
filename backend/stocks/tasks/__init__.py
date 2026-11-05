@@ -10,6 +10,7 @@ from .etf_update import EtfUpdateTask
 from .adjust_factor_update import AdjustFactorTask
 from .financial_update import FinancialDataTask
 from .index_components_update import IndexComponentsTask
+from .spot_snapshot_update import SpotSnapshotTask
 from .scheduler import run_config_job
 from .CsvInspectionTask import CsvInspectionTask
 
@@ -30,6 +31,7 @@ __all__ = [
     "IndexComponentsTask",
     'run_config_job',
     'CsvInspectionTask',
+    "SpotSnapshotTask",
 ]
 
 # 队列消费端按 task_type 构造任务对象。集中在这里而不是 QueueUpdateTask 里写
@@ -43,4 +45,5 @@ TASK_CLASSES = {
     AdjustFactorTask.taskID(): AdjustFactorTask,
     FinancialDataTask.taskID(): FinancialDataTask,
     IndexComponentsTask.taskID(): IndexComponentsTask,
+    SpotSnapshotTask.taskID(): SpotSnapshotTask,
 }

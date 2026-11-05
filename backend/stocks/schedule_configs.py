@@ -37,6 +37,18 @@ CONFIG_FUNC = "stocks.tasks.scheduler.run_config_job"
 # 两者在 INDEX_Update 上并不相同，合并成一列会丢信息。
 # 龙虎榜（LHB_InstituteTrack）已于 2026-10-20 随该功能整体下线，不再有默认项。
 DEFAULT_CONFIGS = {
+    # 全市场日终快照：一次分页请求替代约 5400 个逐股请求，15:45 生成一条任务。
+    # 16:30 的 STOCK_Update 保持开启做逐股兜底；两者是「主路径 + 兜底」的关系，
+    # 快照失败不会让当天缺日，只是任务数回到原来的量级。
+    # 15:45 是候选时间：实测 2026-11-03 东财收盘数据在 15:31–15:34 定型，
+    # 留出余量即可，不要早于 15:40（见 stocks/spot_snapshot.STABLE_TIME）。
+    "SPOT_SNAPSHOT_Update": {
+        "title": "全市场日终快照",
+        "task_desc": "全市场日终快照（分页快照替代逐股抓取）",
+        "params": "{}",
+        "schedule_time": "15:45",
+        "enabled": True,
+    },
     "STOCK_Update": {
         "title": "更新新每日股票数据",
         "task_desc": "更新新每日股票数据",

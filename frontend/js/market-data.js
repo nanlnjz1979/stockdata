@@ -1194,7 +1194,7 @@
 // 标签导航与标题更新
 (function initTabs(){
   const tabs = qsa('.sidebar .tab');
-  const titleMap = { analysis: '分析', status: '数据状态', update: '数据更新', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
+  const titleMap = { analysis: '分析', status: '数据状态', update: '数据更新', 'dataset-center': '数据集中心', 'index-daily': '指数日线', 'task-monitor': '任务状态', tasks: '计划任务', config: '参数配置', sw_data: '申万数据', backup: '数据库备份', restore: '数据库恢复', 'trading-calendar': '交易日历' };
   function showTab(target){
     qsa('.section').forEach(s => s.classList.toggle('active', s.id === target));
     tabs.forEach(t => t.classList.toggle('active', t.dataset.target === target));
@@ -1390,6 +1390,7 @@
 
   // 任务名的技术名 → 友好名映射。匹配不到时原样展示（title 里始终保留原名）。
   const TASK_NAME_MAP = {
+    CFG_SPOT_SNAPSHOT_Update: '全市场日终快照',
     CFG_STOCK_Update: '股票日线更新',
     CFG_INDEX_Update: '指数日线更新',
     CFG_ETF_Update: 'ETF 日线更新',
@@ -1397,6 +1398,7 @@
     CFG_FINANCIAL_DATA_Update: '财务数据更新',
     CFG_INDEX_COMPONENTS_Update: '指数成份更新',
     SW_INDEX_SYNC: '申万指数同步',
+    SPOT_SNAPSHOT_RECOVER: '快照装载恢复',
     SW_CLASSIFICATION_SYNC: '申万分类同步',
     ETF_FACTOR_SYNC: 'ETF 复权因子同步',
     INTEGRITY_SCAN: '数据完整性巡检',

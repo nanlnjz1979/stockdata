@@ -837,6 +837,18 @@ def _start_queue_update_thread():
         _queue_ctrl['completion_times'].clear()
     
     try:
+        # 启动前先清掉存量退市股任务：退市股永远抓不到数据，留在队列里只会
+        # 反复失败、反复重试，把队列拖到熔断（2026-11-01）。认领环节也会兜底
+        # 跳过，这里先把存量清掉，让界面上的「待处理数」一开始就是真实值。
+        try:
+            from stocks.tasks.tasksOrm import cancel_delisted_pending_tasks
+
+            cancelled = cancel_delisted_pending_tasks()
+            if cancelled:
+                logger.info("[队列启动] 已取消 %d 条退市股存量任务", cancelled)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[队列启动] 清理退市股任务失败（不影响队列启动）: %s", exc)
+
         # 获取待处理任务总数
         total_tasks = orm.count_tasks(status="待处理")
 

@@ -86,6 +86,23 @@ class IndexDailyRowTests(unittest.TestCase):
             [("000300", "20260927"), ("399006", None)],
         )
 
+    def test_incremental_range_includes_today_when_last_date_is_previous_day(self):
+        """库里最新是前一交易日时，今天的数据要照常抓。
+
+        旧写法按 ``start_date >= today`` 跳过，把「起点当天正是要抓的那天」
+        也当成无增量，于是指数日线永远停在上一交易日（2026-11-03 实测：
+        库里到 11-02 之后，再也没有为 11-03 生成过任务）。
+        """
+        catalog = [{"code": "000300", "symbol": "sh000300", "name": "沪深300"}]
+        last_dates = {"000300": datetime(2026, 9, 27)}
+
+        ranges = incremental_ranges(catalog, last_dates, "20260928")
+
+        self.assertEqual(
+            [(item["code"], item["start_date"]) for item in ranges],
+            [("000300", "20260928")],
+        )
+
 
 class InsertIndexDailyTests(unittest.TestCase):
     def test_empty_rows_do_not_touch_the_database(self):

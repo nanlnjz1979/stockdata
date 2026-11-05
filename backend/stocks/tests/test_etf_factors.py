@@ -301,19 +301,27 @@ class WriteFactorsCsvTests(SimpleTestCase):
 
 
 class FactorCoverageTests(SimpleTestCase):
-    def test_missing_factor_codes_finds_codes_missing_from_latest_market_date(self):
+    def test_missing_factor_codes_finds_codes_absent_from_factor_table(self):
+        """判定「完全没有因子」的 ETF，不能按日期做反连接。
+
+        etf_fq_factor 存的是**因子变化点**（实测 2016-11-04 起 2425 个日期），
+        不是每日一行。按 ``r.date = f.date`` 反连接会让绝大多数正常 ETF 也被判成
+        缺因子（实测 1717/1717 只全中），工作日就会触发全量因子重抓，
+        同时把真正缺因子的新 ETF 淹没在里面。
+        """
         conn = Mock()
-        conn.execute.return_value = [("158078",)]
+        conn.execute.return_value = [("158065",), ("158079",)]
 
         codes = etf_factors._missing_factor_codes(conn)
 
-        self.assertEqual(codes, ["158078"])
+        self.assertEqual(codes, ["158065", "158079"])
         sql = conn.execute.call_args.args[0]
+        # 只按代码反连接，不带日期条件
         self.assertIn("FROM default.etf_daily AS r FINAL", sql)
         self.assertIn("LEFT ANTI JOIN default.etf_fq_factor AS f FINAL", sql)
         self.assertIn("r.code = f.code", sql)
-        self.assertIn("r.date = f.date", sql)
-        self.assertIn("r.date = (SELECT max(date) FROM default.etf_daily)", sql)
+        self.assertNotIn("r.date = f.date", sql)
+        self.assertNotIn("max(date) FROM default.etf_daily", sql)
 
     def test_health_detects_new_code_even_when_global_factor_date_is_fresh(self):
         conn = Mock()

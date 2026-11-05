@@ -38,6 +38,8 @@ class FakeConn:
             return []
         if stripped.startswith("CREATE VIEW"):
             self.created_views.append(stripped)
+            view_name = stripped.split()[2].split(".")[-1]
+            self.objects[view_name] = "View"
             return []
         if stripped.startswith("INSERT INTO"):
             self.rows.append(tuple(params[0]))
@@ -83,6 +85,11 @@ class FakeConn:
             return [("101" if ".fq_factor" in stripped else "202",)]
         if stripped.startswith("SELECT as_select FROM system.tables"):
             return []
+        if "AS probe_bucket" in stripped:
+            return [
+                ("start", START, date(2024, 1, 31)),
+                ("end", date(2024, 12, 1), END),
+            ]
         if stripped.startswith("SELECT min(date)"):
             return [(START, END)]
         if stripped.startswith("SELECT date FROM"):
@@ -110,7 +117,6 @@ class CommandTestCase(SimpleTestCase):
         self.base = tempfile.mkdtemp(prefix="publish-cmd-")
         self.conn = FakeConn()
         self.out = StringIO()
-
         self.settings_patcher = patch("stocks.dataset_publish.settings")
         self.settings_mock = self.settings_patcher.start()
         self.settings_mock.BASE_DIR = self.base
@@ -163,7 +169,7 @@ class SuccessfulPublishTests(CommandTestCase):
                               "releases", "2026-08-11", "manifest.json")
         self.assertTrue(os.path.exists(target))
 
-    def test_default_publish_creates_versioned_execution_views(self):
+    def test_default_publish_uses_base_tables_without_execution_views(self):
         self.run_command()
         target = os.path.join(self.base, "datasets", "cn-stock-daily",
                               "releases", "2026-08-11", "manifest.json")
@@ -171,15 +177,57 @@ class SuccessfulPublishTests(CommandTestCase):
             import json
             manifest = json.load(manifest_file)
 
+        self.assertEqual(manifest["storageMode"], "current_view")
+        # 不做版本冻结：manifest 只记表名、日期与 hash
+        self.assertNotIn("sourceCutoffs", manifest)
+        self.assertEqual(manifest["executionMappings"]["daily"], {
+            "none": "stock_daily",
+            "qfq": "stock_daily",
+            "hfq": "stock_daily",
+        })
+        # adjustmentSources 是 versioned_base 专属（声明「哪个复权口径用哪张因子表」），
+        # current_view 不冻结版本、不需要它
+        self.assertNotIn("adjustmentSources", manifest)
+        self.assertEqual(self.conn.created_views, [])
+
+    def test_explicit_versioned_view_remains_supported(self):
+        self.run_command("--storage-mode", "versioned_view")
+        target = os.path.join(self.base, "datasets", "cn-stock-daily",
+                              "releases", "2026-08-11", "manifest.json")
+        with open(target, encoding="utf-8") as manifest_file:
+            import json
+            manifest = json.load(manifest_file)
+
         self.assertEqual(manifest["storageMode"], "versioned_view")
-        self.assertEqual(manifest["sourceCutoffs"], {
-            "fq_factor": "101",
-            "stock_daily": "202",
-        })
-        self.assertEqual(set(manifest["executionMappings"]["daily"]), {
-            "none", "qfq", "hfq",
-        })
         self.assertEqual(len(self.conn.created_views), 3)
+
+    def test_history_tables_are_not_used_anymore(self):
+        """发布不再引用 *_history 表，也不声明 cutoff。
+
+        历史表方案要求每个 ReplacingMergeTree 源表配套 append-only 历史表与
+        双写物化视图，而这套表从未建过，结果所有数据集发布被阻断。现在只记录
+        表名、日期与 hash。
+        """
+        self.conn.objects.update({
+            "stock_daily_history": "MergeTree",
+            "fq_factor_history": "MergeTree",
+        })
+
+        self.run_command()
+        target = os.path.join(self.base, "datasets", "cn-stock-daily",
+                              "releases", "2026-08-11", "manifest.json")
+        with open(target, encoding="utf-8") as manifest_file:
+            import json
+            manifest = json.load(manifest_file)
+
+        self.assertNotIn("sourceCutoffs", manifest)
+        self.assertEqual(manifest["executionMappings"]["daily"], {
+            "none": "stock_daily",
+            "qfq": "stock_daily",
+            "hfq": "stock_daily",
+        })
+        self.assertNotIn("adjustmentSources", manifest)
+        self.assertEqual(self.conn.created_views, [])
 
     def test_quality_status_reported(self):
         self.run_command()
@@ -203,6 +251,16 @@ class DryRunTests(CommandTestCase):
         self.run_command("--dry-run")
         self.assertIn("manifestHash", self.output)
 
+    def test_dry_run_has_no_execution_source_gate(self):
+        """不再有「执行源不可重放」门禁。
+
+        这道门禁要求每个 ReplacingMergeTree 源表配套 *_history 历史表与双写
+        物化视图，而这套表从未建过，结果所有数据集都被挡、发布链路整条卡死。
+        """
+        self.run_command("--dry-run")
+        self.assertIn("storageMode", self.output)
+        self.assertIn("current_view", self.output)
+
 
 class QualityGateTests(CommandTestCase):
     def test_failed_quality_blocks_publish(self):
@@ -225,6 +283,12 @@ class QualityGateTests(CommandTestCase):
         except CommandError:
             pass
         self.assertIn("empty_table", self.output)
+
+    def test_allow_failed_still_blocks_on_quality_only(self):
+        """--allow-failed 只绕过质量门禁，不该再有执行源门禁这一层。"""
+        self.conn.count = 0
+        self.run_command("--allow-failed")
+        self.assertIn("已发布", self.output)
 
 
 class ValidationTests(CommandTestCase):

@@ -36,6 +36,12 @@ def _is_autoreload_parent(argv=None, environ=None):
     return environ.get("RUN_MAIN") != "true"
 
 
+# WSGI 服务器命令名：这些进程直接跑应用，同样承载进程内后台线程。
+_WSGI_SERVER_COMMANDS = frozenset({
+    'gunicorn', 'uwsgi', 'granian', 'daphne', 'hypercorn',
+})
+
+
 def _is_service_process(argv=None, environ=None):
     """当前进程是否会实际承载 Web 请求和进程内后台线程。
 
@@ -47,9 +53,21 @@ def _is_service_process(argv=None, environ=None):
     environ = os.environ if environ is None else environ
     if "runserver" in argv:
         return not _is_autoreload_parent(argv, environ)
-    if any(arg.endswith("manage.py") for arg in argv):
-        return False
-    return True
+    # WSGI 服务器（gunicorn/uwsgi 等）直接跑应用，不经过 manage.py，但它同样
+    # 承载 Web 请求与进程内后台线程，必须算服务进程。
+    if any(arg.endswith(".wsgi") or arg.endswith(".wsgi:application") for arg in argv):
+        return True
+    if any(os.path.basename(arg) in _WSGI_SERVER_COMMANDS for arg in argv):
+        return True
+    # 其余入口（manage.py 的 shell/migrate/test，或以 ``python -c`` / stdin
+    # 方式跑的脚本）都不承载 Web 请求与进程内后台线程，不能在这里回收进程内
+    # 任务。
+    #
+    # 早先只按「argv 里有没有 manage.py」判断，于是 ``python - <<EOF`` 这类
+    # stdin 脚本（argv 为 ['-']）会被当成服务进程：它的 AppConfig.ready() 会把
+    # 另一个真实服务进程里正在执行的装载 job 标成「服务重启导致装载中断」
+    # （2026-11-03 实测：一个刚启动的 ETF 装载在 7 秒后被另一个脚本进程杀掉）。
+    return False
 
 
 def _configure_sqlite(sender, connection, **kwargs):
@@ -131,6 +149,18 @@ class StocksConfig(AppConfig):
                 logger.info("装载任务恢复跳过，数据库尚未完成迁移: %s", exc)
             except Exception as exc:
                 logger.error("恢复装载任务失败: %s", exc)
+
+            # 快照批次：进程在「发布批次」与「提交装载」之间退出时，批次会停在
+            # ready/loading。必须排在 recover_load_jobs 之后——那一步已经把僵尸
+            # LoadJob 标成 failed，这里才能据此重提。
+            try:
+                from stocks.tasks.spot_snapshot_update import recover_job
+
+                logger.info("快照批次启动恢复: %s", recover_job())
+            except OperationalError as exc:
+                logger.info("快照批次恢复跳过，数据库尚未完成迁移: %s", exc)
+            except Exception as exc:
+                logger.error("恢复快照批次失败: %s", exc)
 
         try:
             # 先注册计划再启动调度线程，否则首次启动时调度器可能查不到任何计划。

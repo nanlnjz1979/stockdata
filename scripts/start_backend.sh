@@ -4,6 +4,10 @@
 cd /Users/nan/git/stockdata/backend
 source venv/bin/activate
 
+# 本地凭证（Helix 远端数据集同步用）。文件不存在时静默跳过。
+source /Users/nan/git/stockdata/scripts/load_env.sh
+load_stockdata_env
+
 export no_proxy=127.0.0.1,localhost,0.0.0.0
 export NO_PROXY=127.0.0.1,localhost,0.0.0.0
 export http_proxy=

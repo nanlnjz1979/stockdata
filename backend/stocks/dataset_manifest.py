@@ -77,6 +77,8 @@ class DatasetSpec:
     backtest_daily_execution: bool = True
     source_cutoffs: Optional[Mapping[str, str]] = None
     execution_mappings: Optional[Mapping[str, Mapping[str, str]]] = None
+    adjustment_sources: Optional[Mapping[str, Mapping[str, str]]] = None
+    component_source_cutoffs: Optional[Mapping[str, Mapping[str, str]]] = None
 
 
 def _iso_date(value: date, field_name: str) -> str:
@@ -112,12 +114,16 @@ def _validate_spec(spec: DatasetSpec) -> None:
             if not table_names:
                 raise ManifestBuildError(f"辅助组件 {component} 不能为空")
 
-    if spec.storage_mode not in ("immutable_table", "current_view", "versioned_view"):
+    if spec.storage_mode not in (
+        "immutable_table", "current_view", "versioned_view", "versioned_base",
+    ):
         raise ManifestBuildError(f"不支持的 storageMode: {spec.storage_mode!r}")
 
-    if spec.storage_mode == "versioned_view":
-        if not spec.source_cutoffs:
-            raise ManifestBuildError("versioned_view 数据集必须声明 sourceCutoffs")
+    if spec.storage_mode in ("versioned_view", "versioned_base"):
+        if not isinstance(spec.source_cutoffs, Mapping):
+            raise ManifestBuildError(f"{spec.storage_mode} 数据集必须声明 sourceCutoffs")
+        if spec.storage_mode == "versioned_view" and not spec.source_cutoffs:
+            raise ManifestBuildError("versioned_view 数据集必须声明非空 sourceCutoffs")
         for table, cutoff in spec.source_cutoffs.items():
             if not SAFE_IDENTIFIER.fullmatch(str(table)):
                 raise ManifestBuildError(f"sourceCutoffs 表名不合法: {table!r}")
@@ -125,7 +131,7 @@ def _validate_spec(spec: DatasetSpec) -> None:
                 raise ManifestBuildError(f"sourceCutoffs.{table} 必须是无符号整数")
         mappings = spec.execution_mappings
         if not isinstance(mappings, Mapping) or set(mappings) != {"daily", "auxiliary"}:
-            raise ManifestBuildError("versioned_view 数据集 executionMappings 必须包含 daily/auxiliary")
+            raise ManifestBuildError(f"{spec.storage_mode} 数据集 executionMappings 必须包含 daily/auxiliary")
         daily = mappings.get("daily")
         auxiliary = mappings.get("auxiliary")
         expected_daily = set(ADJUSTMENT_MODES) if spec.backtest_daily_execution else set()
@@ -148,6 +154,85 @@ def _validate_spec(spec: DatasetSpec) -> None:
                         f"executionMappings.{mapping_name}.{key} 表名不合法"
                     )
 
+        if spec.storage_mode == "versioned_base":
+            if spec.backtest_daily_execution:
+                adjustment_sources = spec.adjustment_sources
+                if not isinstance(adjustment_sources, Mapping) or set(adjustment_sources) != set(ADJUSTMENT_MODES):
+                    raise ManifestBuildError("versioned_base 日线数据集必须声明完整 adjustmentSources")
+                if set(adjustment_sources["none"]) != {"price"}:
+                    raise ManifestBuildError("adjustmentSources.none 必须只声明 price")
+                for mode in ("qfq", "hfq"):
+                    source = adjustment_sources[mode]
+                    if not isinstance(source, Mapping) or set(source) != {"price", "factor"}:
+                        raise ManifestBuildError(
+                            f"adjustmentSources.{mode} 必须同时声明 price 和 factor"
+                        )
+                for mode, source in adjustment_sources.items():
+                    for role, table in source.items():
+                        if not SAFE_IDENTIFIER.fullmatch(str(table)):
+                            raise ManifestBuildError(
+                                f"adjustmentSources.{mode}.{role} 表名不合法"
+                            )
+                        if str(table) not in spec.source_cutoffs:
+                            raise ManifestBuildError(
+                                f"adjustmentSources.{mode}.{role} 缺少 sourceCutoffs"
+                            )
+                    if daily.get(mode) != source.get("price"):
+                        raise ManifestBuildError(
+                            f"executionMappings.daily.{mode} 必须等于 adjustmentSources.{mode}.price"
+                        )
+            else:
+                cutoffs_by_component = spec.component_source_cutoffs
+                if not isinstance(cutoffs_by_component, Mapping):
+                    raise ManifestBuildError(
+                        "versioned_base 辅助数据集必须声明 component_source_cutoffs"
+                    )
+                if set(cutoffs_by_component) != set(spec.component_tables or {}):
+                    raise ManifestBuildError(
+                        "component_source_cutoffs 必须与辅助组件完全一致"
+                    )
+                for component, cutoffs in cutoffs_by_component.items():
+                    if not isinstance(cutoffs, Mapping):
+                        raise ManifestBuildError(
+                            f"辅助组件 {component} sourceCutoffs 必须是对象"
+                        )
+                    for table, cutoff in cutoffs.items():
+                        if not SAFE_IDENTIFIER.fullmatch(str(table)) or not str(cutoff).isdigit():
+                            raise ManifestBuildError(
+                                f"辅助组件 {component} sourceCutoffs 不合法"
+                            )
+                        if str(table) not in spec.source_cutoffs:
+                            raise ManifestBuildError(
+                                f"辅助组件 {component} sourceCutoffs.{table} 未出现在顶层 sourceCutoffs"
+                            )
+
+            for mapping_name, values in (("daily", daily), ("auxiliary", auxiliary)):
+                for role, table in values.items():
+                    if str(table) not in spec.source_cutoffs:
+                        raise ManifestBuildError(
+                            f"executionMappings.{mapping_name}.{role} 缺少 sourceCutoffs"
+                        )
+
+            if spec.storage_mode == "versioned_base":
+                execution_tables = {
+                    str(table)
+                    for values in (daily, auxiliary)
+                    for table in values.values()
+                }
+                for source in (spec.adjustment_sources or {}).values():
+                    execution_tables.update(str(table) for table in source.values())
+                declared = {str(table) for table in spec.source_cutoffs}
+                extra = declared - execution_tables
+                if extra:
+                    raise ManifestBuildError(
+                        f"sourceCutoffs 包含非执行源: {sorted(extra)}"
+                    )
+                missing = execution_tables - declared
+                if missing:
+                    raise ManifestBuildError(
+                        f"sourceCutoffs 缺少执行基表: {sorted(missing)}"
+                    )
+
     for field_name, value in (
         ("latestCompleteTradingDate", spec.latest_complete_trading_date),
         ("commonBacktestEnd", spec.common_backtest_end),
@@ -166,6 +251,20 @@ def _spec_table_names(spec: DatasetSpec) -> list[str]:
     })
 
 
+def _execution_base_table_names(spec: DatasetSpec) -> set[str]:
+    """Return physical tables that QWeSDK must be able to read for this spec."""
+    if spec.storage_mode != "versioned_base":
+        return set()
+    names = {
+        str(table)
+        for values in (spec.execution_mappings or {}).values()
+        for table in values.values()
+    }
+    for source in (spec.adjustment_sources or {}).values():
+        names.update(str(table) for table in source.values())
+    return names
+
+
 def build_manifest(
     conn,
     spec: DatasetSpec,
@@ -173,6 +272,7 @@ def build_manifest(
     quality_report: Optional[QualityReport] = None,
     generated_at: Optional[datetime] = None,
     include_ddl_hash: bool = True,
+    structure_catalog: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """构建完整 Manifest（含 manifestHash）。
 
@@ -182,6 +282,7 @@ def build_manifest(
         quality_report: 复用已有的质量报告；不传则现场检查
         generated_at: 生成时间；不传则取当前 CST 时间。测试可注入固定值
         include_ddl_hash: 是否把 DDL 摘要写入 Manifest
+        structure_catalog: 同一次批量发布已收集的结构目录快照；传入时直接复用
 
     Returns:
         完整 Manifest 字典，含 manifestHash
@@ -212,6 +313,11 @@ def build_manifest(
                 "database": spec.database,
                 "tables": list(table_names),
             }
+            if spec.storage_mode == "versioned_base":
+                components[component]["storageMode"] = spec.storage_mode
+                components[component]["sourceCutoffs"] = dict(sorted(
+                    spec.component_source_cutoffs[component].items()
+                ))
 
     manifest: Dict[str, Any] = {
         "sourceType": SOURCE_TYPE,
@@ -239,11 +345,20 @@ def build_manifest(
         "pointInTime": dict(spec.point_in_time or {
             "financials": False, "indexConstituents": False}),
     }
-    if spec.storage_mode == "versioned_view":
+    if spec.storage_mode in ("versioned_view", "versioned_base"):
         manifest["sourceCutoffs"] = dict(sorted(spec.source_cutoffs.items()))
+    if spec.execution_mappings:
+        # current_view 也要写 executionMappings：Helix 的 auxiliaryExecutionTable
+        # 靠它找「角色 → 执行表」的映射，缺了整个辅助数据集会被回测准入门禁拒绝。
+        # 只有 sourceCutoffs（版本冻结口径）才是 versioned_* 专属。
         manifest["executionMappings"] = {
             "daily": dict(sorted(spec.execution_mappings["daily"].items())),
             "auxiliary": dict(sorted(spec.execution_mappings["auxiliary"].items())),
+        }
+    if spec.storage_mode == "versioned_base" and spec.backtest_daily_execution:
+        manifest["adjustmentSources"] = {
+            mode: dict(sorted(spec.adjustment_sources[mode].items()))
+            for mode in ADJUSTMENT_MODES
         }
 
     # 最新完整交易日：不可变快照缺省等于 coverage.end（与 Helix 的归一化一致）
@@ -261,13 +376,22 @@ def build_manifest(
         except DdlIntrospectionError as exc:
             raise ManifestBuildError(f"无法计算 DDL 摘要: {exc}") from exc
 
-    try:
-        # 结构目录记录构建时的整个 ClickHouse 数据库；数据集所有权与执行能力
-        # 仍只由 components / executionMappings 声明。不能把“结构可见”误当成
-        # “可授权或可执行”。
-        manifest["structureCatalog"] = collect_structure_catalog(conn, spec.database)
-    except DdlIntrospectionError as exc:
-        raise ManifestBuildError(f"无法构建完整结构目录: {exc}") from exc
+    # 结构目录记录构建时的整个 ClickHouse 数据库；数据集所有权与执行能力
+    # 仍只由 components / executionMappings 声明。不能把“结构可见”误当成
+    # “可授权或可执行”。批量发布传入同一次快照，避免重复内省整库。
+    if structure_catalog is None:
+        try:
+            structure_catalog = collect_structure_catalog(conn, spec.database)
+        except DdlIntrospectionError as exc:
+            raise ManifestBuildError(f"无法构建完整结构目录: {exc}") from exc
+    elif not isinstance(structure_catalog, Mapping):
+        raise ManifestBuildError("structure_catalog 必须是结构目录对象")
+    elif structure_catalog.get("database") != spec.database:
+        raise ManifestBuildError(
+            f"structure_catalog 数据库 {structure_catalog.get('database')!r} "
+            f"与数据集数据库 {spec.database!r} 不一致"
+        )
+    manifest["structureCatalog"] = dict(structure_catalog)
 
     manifest["generatedAt"] = _format_generated_at(generated_at)
 
@@ -326,13 +450,17 @@ def verify_manifest(manifest: Mapping[str, Any]) -> None:
             raise ManifestError("catalogOnly 数据集不能声明 components.daily")
 
         expected_tables = _component_table_names(components)
+        storage_mode = manifest.get("storageMode")
+        if storage_mode in ("versioned_view", "versioned_base"):
+            expected_tables |= _manifest_execution_tables(manifest)
         row_counts = manifest.get("rowCounts")
         if not isinstance(row_counts, Mapping):
             raise ManifestError("rowCounts 必须是对象")
-        if set(row_counts) != expected_tables:
+        component_tables = _component_table_names(components)
+        if set(row_counts) != component_tables:
             raise ManifestError(
                 "rowCounts 必须与 components 声明的表集合完全一致: "
-                f"期望 {sorted(expected_tables)}，实际 {sorted(row_counts)}"
+                f"期望 {sorted(component_tables)}，实际 {sorted(row_counts)}"
             )
 
         catalog = manifest.get("structureCatalog")
@@ -412,3 +540,82 @@ def _component_table_names(components: Mapping[str, Any]) -> set[str]:
     if not expected:
         raise ManifestError("components 未声明任何表")
     return expected
+
+
+def _manifest_execution_tables(manifest: Mapping[str, Any]) -> set[str]:
+    """Validate and return physical base tables required by a v2 Manifest."""
+    storage_mode = manifest.get("storageMode")
+    mappings = manifest.get("executionMappings")
+    if not isinstance(mappings, Mapping) or set(mappings) != {"daily", "auxiliary"}:
+        raise ManifestError(f"{storage_mode} Manifest 缺少 executionMappings.daily/auxiliary")
+
+    tables: set[str] = set()
+    for mapping_name in ("daily", "auxiliary"):
+        mapping = mappings.get(mapping_name)
+        if not isinstance(mapping, Mapping):
+            raise ManifestError(f"executionMappings.{mapping_name} 必须是对象")
+        for role, table in mapping.items():
+            if not isinstance(table, str) or not SAFE_IDENTIFIER.match(table):
+                raise ManifestError(
+                    f"executionMappings.{mapping_name}.{role} 表名不合法: {table!r}"
+                )
+            if storage_mode == "versioned_base" and table.startswith("qv_"):
+                raise ManifestError("versioned_base 不能引用 qv_* 发布视图")
+            tables.add(table)
+
+    if storage_mode != "versioned_base":
+        return tables
+
+    cutoffs = manifest.get("sourceCutoffs")
+    if not isinstance(cutoffs, Mapping):
+        raise ManifestError("versioned_base Manifest 缺少 sourceCutoffs")
+
+    adjustment_sources = manifest.get("adjustmentSources")
+    if manifest.get("capabilities", {}).get("backtestDailyExecution") is True:
+        if not isinstance(adjustment_sources, Mapping) or set(adjustment_sources) != set(ADJUSTMENT_MODES):
+            raise ManifestError("versioned_base 日线 Manifest 缺少完整 adjustmentSources")
+        daily = mappings["daily"]
+        for mode in ADJUSTMENT_MODES:
+            sources = adjustment_sources.get(mode)
+            if not isinstance(sources, Mapping):
+                raise ManifestError(f"adjustmentSources.{mode} 必须是对象")
+            expected_roles = {"price"} if mode == "none" else {"price", "factor"}
+            if set(sources) != expected_roles:
+                raise ManifestError(
+                    f"adjustmentSources.{mode} 必须恰好声明 {sorted(expected_roles)}"
+                )
+            if daily.get(mode) != sources.get("price"):
+                raise ManifestError(
+                    f"executionMappings.daily.{mode} 必须等于 adjustmentSources.{mode}.price"
+                )
+            for role, table in sources.items():
+                if not isinstance(table, str) or not SAFE_IDENTIFIER.match(table):
+                    raise ManifestError(f"adjustmentSources.{mode}.{role} 表名不合法")
+                tables.add(table)
+
+    for table in tables:
+        if table not in cutoffs:
+            raise ManifestError(f"sourceCutoffs 缺少执行基表: {table}")
+        if not str(cutoffs[table]).isdigit():
+            raise ManifestError(f"sourceCutoffs.{table} 必须是无符号整数")
+    extra_cutoffs = set(cutoffs) - tables
+    if extra_cutoffs:
+        raise ManifestError(f"sourceCutoffs 包含非执行源: {sorted(extra_cutoffs)}")
+
+    if manifest.get("capabilities", {}).get("catalogOnly") is True:
+        for name, component in manifest["components"].items():
+            if component.get("storageMode") != "versioned_base":
+                raise ManifestError(f"components.{name}.storageMode 必须为 versioned_base")
+            component_cutoffs = component.get("sourceCutoffs")
+            if not isinstance(component_cutoffs, Mapping):
+                raise ManifestError(f"components.{name}.sourceCutoffs 必须是对象")
+            for table, cutoff in component_cutoffs.items():
+                if not isinstance(table, str) or not SAFE_IDENTIFIER.match(table):
+                    raise ManifestError(f"components.{name}.sourceCutoffs 表名不合法")
+                if not str(cutoff).isdigit():
+                    raise ManifestError(f"components.{name}.sourceCutoffs.{table} 必须是无符号整数")
+                if cutoffs.get(table) != cutoff:
+                    raise ManifestError(
+                        f"components.{name}.sourceCutoffs.{table} 与顶层 cutoff 不一致"
+                    )
+    return tables

@@ -95,6 +95,30 @@ def _load_known_stock_codes() -> set[str]:
     return codes
 
 
+def _load_delisted_codes() -> set[str]:
+    """已确认退市的股票代码集合（读不出来时返回空集，不做任何排除）。
+
+    退市股不再交易，行情接口永远抓不到数据：巡检若为它生成补数任务，
+    那个任务只会失败并被重试机制捡回来重入队，把队列拖到熔断。
+    2026-10-29 就为 002680（长生退）生成过一条 20200101~20261029 的补数
+    任务，此后一直失败重试。
+
+    只认 ``confirmed``：``pending``（待核验）可能误登记，排除会漏掉真实缺口。
+    """
+    try:
+        from stocks.models import DelistedStock
+
+        return {
+            item.code
+            for item in DelistedStock.objects.filter(
+                status=DelistedStock.STATUS_CONFIRMED
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[修复] 读取退市登记表失败，退市股过滤未生效: %s", exc)
+        return set()
+
+
 def build_repair_tasks(run, *, dry_run: bool = True,
                        codes: Optional[List[str]] = None) -> Dict[str, int]:
     """为某次巡检的问题股票生成补数任务。
@@ -145,6 +169,7 @@ def build_repair_tasks(run, *, dry_run: bool = True,
             targets.append((f.code, _start_for_finding(f)))
 
     known_stock_codes = _load_known_stock_codes() if targets else set()
+    delisted_codes = _load_delisted_codes() if targets else set()
 
     orm = QtasksOrm.get_instance()
 
@@ -163,6 +188,7 @@ def build_repair_tasks(run, *, dry_run: bool = True,
     skipped_duplicate = 0
     skipped_no_range = 0
     skipped_non_stock = 0
+    skipped_delisted = 0
     seen_codes = set()
 
     for code, start_date in targets:
@@ -173,6 +199,12 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         if not is_a_share_code(code) or code not in known_stock_codes:
             skipped_non_stock += 1
             logger.info("[修复] 跳过非 A 股主目录代码 code=%s", code)
+            continue
+
+        # 已确认退市：行情接口永远抓不到，补数任务只会失败重试并拖垮队列
+        if code in delisted_codes:
+            skipped_delisted += 1
+            logger.info("[修复] 跳过已确认退市代码 code=%s", code)
             continue
 
         if start_date >= end_date:
@@ -211,6 +243,7 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         'skipped_no_range': skipped_no_range,
         'skipped_dataset': dataset_count,
         'skipped_non_stock': skipped_non_stock,
+        'skipped_delisted': skipped_delisted,
         'total': len(targets),
         'dry_run': dry_run,
         'end_date': end_date,

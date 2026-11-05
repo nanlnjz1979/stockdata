@@ -5,6 +5,10 @@ must not point at the rolling ``*_v`` views because those views change when new
 rows arrive. This module records a ``_version`` cutoff for every source object
 and creates deterministic ClickHouse views that filter to that cutoff.
 
+This module is the compatibility path for ``versioned_view`` releases.
+``versioned_base`` publishing freezes physical base tables through
+``sourceCutoffs`` and does not call it to create ``qv_*`` views.
+
 Views are intentionally created before the Manifest is published. ClickHouse
 does not offer a transaction spanning multiple DDL statements, so a failed
 publication may leave harmless orphan views. No Manifest can reference a view
@@ -239,6 +243,91 @@ def _daily_select(logical_table: str, cutoffs: Mapping[str, str]) -> str:
             has_turnover=False,
         )
     raise FixedViewError(f"没有日线固定视图定义: {logical_table}")
+
+
+def base_adjustment_sources(
+    tables: Optional[Mapping[str, str]],
+) -> Dict[str, Dict[str, str]]:
+    """Describe the price/factor sources for a base-table daily execution.
+
+    The component table names are logical names (the rolling views), while the
+    execution projection points at the physical base tables.  Inferring the
+    sources from ``LOGICAL_SOURCE_TABLES`` keeps stock and ETF datasets on the
+    same code path without hard-coding dataset ids.
+    """
+    if not isinstance(tables, Mapping) or set(tables) != set(("none", "qfq", "hfq")):
+        raise FixedViewError("日线数据集必须声明 none/qfq/hfq 逻辑表")
+
+    raw_sources = LOGICAL_SOURCE_TABLES.get(str(tables["none"]), (str(tables["none"]),))
+    if len(raw_sources) != 1:
+        raise FixedViewError("none 日线逻辑表必须对应唯一价格源")
+    price_source = raw_sources[0]
+
+    result: Dict[str, Dict[str, str]] = {"none": {"price": price_source}}
+    for mode in ("qfq", "hfq"):
+        logical = str(tables[mode])
+        sources = LOGICAL_SOURCE_TABLES.get(logical, (logical,))
+        if len(sources) != 2 or sources[0] != price_source:
+            raise FixedViewError(f"{mode} 日线逻辑表必须对应价格源和唯一复权因子源")
+        result[mode] = {"price": price_source, "factor": sources[1]}
+    return result
+
+
+def base_execution_mappings(
+    *,
+    tables: Optional[Mapping[str, str]],
+    component_tables: Optional[Mapping[str, Iterable[str]]],
+    backtest_daily_execution: bool,
+) -> Dict[str, Dict[str, str]]:
+    """Map execution roles to physical base tables, not release views."""
+    logical_tables = _logical_tables(tables, component_tables, backtest_daily_execution)
+    daily_mapping: Dict[str, str] = {}
+    auxiliary_mapping: Dict[str, str] = {}
+
+    if backtest_daily_execution:
+        adjustment_sources = base_adjustment_sources(tables)
+        for mode in ("none", "qfq", "hfq"):
+            daily_mapping[mode] = adjustment_sources[mode]["price"]
+
+    for role, logical in ROLE_LOGICAL_TABLES.items():
+        if logical not in logical_tables:
+            continue
+        sources = LOGICAL_SOURCE_TABLES.get(logical, (logical,))
+        if len(sources) != 1:
+            raise FixedViewError(f"辅助角色 {role} 必须对应唯一基表")
+        auxiliary_mapping[role] = sources[0]
+
+    return {
+        "daily": dict(sorted(daily_mapping.items())),
+        "auxiliary": dict(sorted(auxiliary_mapping.items())),
+    }
+
+
+def component_source_cutoffs(
+    component_tables: Optional[Mapping[str, Iterable[str]]],
+    source_cutoffs: Mapping[str, str],
+) -> Dict[str, Dict[str, str]]:
+    """Return each component's cutoffs for its versioned physical sources.
+
+    Catalog components intentionally include snapshot tables that have no
+    ``_version`` column.  Those tables remain visible in ``components.tables``
+    and ``structureCatalog`` but cannot contribute an execution cutoff.
+    """
+    result: Dict[str, Dict[str, str]] = {}
+    for component, table_names in (component_tables or {}).items():
+        logical = {str(table) for table in table_names}
+        sources = {
+            LOGICAL_SOURCE_TABLES.get(role_logical, (role_logical,))[0]
+            for role, role_logical in ROLE_LOGICAL_TABLES.items()
+            if role_logical in logical
+        }
+        component_cutoffs = {
+            source: str(source_cutoffs[source])
+            for source in sorted(sources)
+            if source in source_cutoffs
+        }
+        result[str(component)] = component_cutoffs
+    return dict(sorted(result.items()))
 
 
 def execution_view_mappings(

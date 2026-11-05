@@ -29,11 +29,19 @@ class LoadQueueTests(TestCase):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
+        with restore_backup._auto_publish_lock:
+            restore_backup._auto_publish_running = False
+            restore_backup._auto_publish_rerun_requested = False
 
     def tearDown(self):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
+        with restore_backup._auto_publish_lock:
+            restore_backup._auto_publish_running = False
+            restore_backup._auto_publish_rerun_requested = False
 
     def test_second_job_is_queued_not_rejected(self):
         with patch.object(restore_backup, '_launch_load_job') as launch:
@@ -124,6 +132,84 @@ class LoadQueueTests(TestCase):
         restore_backup._start_next_load_job()
         self.assertIsNone(restore_backup._active_merge_job_id)
 
+    def test_empty_queue_without_success_does_not_publish(self):
+        with patch.object(restore_backup, '_launch_auto_publish_job') as publish:
+            restore_backup._start_next_load_job()
+
+        publish.assert_not_called()
+
+    def test_successful_batch_publishes_only_once(self):
+        restore_backup._load_batch_succeeded = True
+        with patch.object(restore_backup, '_launch_auto_publish_job') as publish:
+            restore_backup._start_next_load_job()
+            restore_backup._start_next_load_job()
+
+        publish.assert_called_once_with()
+        self.assertFalse(restore_backup._load_batch_succeeded)
+
+    def test_queued_jobs_defer_publish_until_queue_is_empty(self):
+        with patch.object(restore_backup, '_launch_load_job'):
+            first = restore_backup.start_load_pipeline(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            second = restore_backup.start_load_pipeline(
+                'data/adjust_factors', 'data/adjust_factors', 'fq_factor'
+            )
+            self.assertNotEqual(first['job_id'], second['job_id'])
+
+            restore_backup._load_batch_succeeded = True
+            with patch.object(restore_backup, '_launch_auto_publish_job') as publish:
+                restore_backup._start_next_load_job()
+                publish.assert_not_called()
+
+                # 第二个任务也成功后才允许发布；批次成功标记仍是布尔 OR。
+                restore_backup._load_batch_succeeded = True
+                restore_backup._start_next_load_job()
+
+        publish.assert_called_once_with()
+
+    def test_mixed_batch_with_one_success_publishes_once(self):
+        restore_backup._load_batch_succeeded = True
+        with patch.object(restore_backup, '_launch_auto_publish_job') as publish:
+            restore_backup._start_next_load_job()
+
+        publish.assert_called_once_with()
+
+    def test_publish_trigger_during_active_publish_is_coalesced_into_one_rerun(self):
+        publish_calls = []
+
+        def fake_publish_job():
+            publish_calls.append(len(publish_calls) + 1)
+            if len(publish_calls) == 1:
+                # 模拟第一批发布尚未结束时，第二批装载完成并再次触发发布。
+                restore_backup._launch_auto_publish_job()
+            return 'ok'
+
+        with patch(
+            'stocks.dataset_auto_publish.auto_publish_job',
+            side_effect=fake_publish_job,
+        ), patch.object(restore_backup.threading, 'Thread') as thread_cls:
+            restore_backup._launch_auto_publish_job()
+            worker = thread_cls.call_args.kwargs['target']
+            worker()
+
+        self.assertEqual(publish_calls, [1, 2])
+        self.assertEqual(thread_cls.call_count, 1)
+        self.assertFalse(restore_backup._auto_publish_running)
+        self.assertFalse(restore_backup._auto_publish_rerun_requested)
+
+    def test_auto_publish_exception_does_not_strand_running_state(self):
+        with patch(
+            'stocks.dataset_auto_publish.auto_publish_job',
+            side_effect=RuntimeError('publish failed'),
+        ), patch.object(restore_backup.threading, 'Thread') as thread_cls:
+            restore_backup._launch_auto_publish_job()
+            worker = thread_cls.call_args.kwargs['target']
+            worker()
+
+        self.assertFalse(restore_backup._auto_publish_running)
+        self.assertFalse(restore_backup._auto_publish_rerun_requested)
+
 
 class ClearAppendDirTests(SimpleTestCase):
     """导入成功后待装载目录必须为空；快照型（同一目录）不能动。"""
@@ -171,11 +257,16 @@ class LoadPipelineEndToEndTests(TestCase):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
+        self.publish_patcher = patch.object(restore_backup, '_launch_auto_publish_job')
+        self.launch_auto_publish = self.publish_patcher.start()
+        self.addCleanup(self.publish_patcher.stop)
 
     def tearDown(self):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
 
     def test_pipeline_writes_all_csv_imports_and_clears_append(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -205,6 +296,7 @@ class LoadPipelineEndToEndTests(TestCase):
             with open(os.path.join(root, 'data/daily/000001.csv'), encoding='utf-8') as f:
                 self.assertEqual(len(f.read().splitlines()), 3)
             self.assertTrue(importer.called)
+            self.launch_auto_publish.assert_called_once_with()
             # 打包产物是临时文件，导入后应删掉
             self.assertFalse(os.path.exists(os.path.join(root, 'data/daily/all.csv')))
 
@@ -303,6 +395,8 @@ class LoadPipelineEndToEndTests(TestCase):
             self.assertIn('导入失败', finished['error'])
             # 失败绝不能清空待装载目录，否则这批数据既没进库也没了源文件
             self.assertEqual(os.listdir(os.path.join(root, 'data/daily_append')), ['000001.csv'])
+            self.assertFalse(restore_backup._load_batch_succeeded)
+            self.launch_auto_publish.assert_not_called()
 
     def test_explicit_delta_mode_uses_delta_loader(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -326,6 +420,66 @@ class LoadPipelineEndToEndTests(TestCase):
             loader.assert_called_once()
             self.assertEqual(loader.call_args.kwargs['mode'], 'merge_load_delta')
             self.assertEqual(restore_backup._merge_jobs[job['job_id']]['status'], 'completed')
+
+    def test_delta_pipeline_merges_only_pending_codes(self):
+        header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_load_merged_archive',
+                          return_value={'rows': 1, 'message': '增量导入成功'}) as loader:
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily/600000.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '600000,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily',
+                mode='merge_load_delta',
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed')
+            self.assertEqual(finished['total'], 1)
+            loader.assert_called_once()
+            manifest = loader.call_args.args[1]
+            self.assertEqual(
+                list(manifest['datasets']['stock_daily']['files']),
+                ['000001.csv'],
+            )
+
+    def test_delta_pipeline_without_pending_is_noop(self):
+        header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_load_merged_archive',
+                          return_value={'rows': 1, 'message': '增量导入成功'}) as loader:
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            for code in ('000001', '600000'):
+                with open(os.path.join(root, f'data/daily/{code}.csv'), 'w', encoding='utf-8') as f:
+                    f.write(header + f'{code},2026-10-20,1,1,1,1,100,100,0.1\n')
+
+            job = restore_backup._register_load_job(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily',
+                mode='merge_load_delta',
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed')
+            self.assertEqual(finished['total'], 0)
+            self.assertEqual(finished['loaded_rows'], 0)
+            self.assertEqual(finished['import_message'], '没有待装载文件')
+            loader.assert_not_called()
 
     def test_explicit_full_mode_uses_shadow_loader(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -358,11 +512,13 @@ class PendingLoadTests(TestCase):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
 
     def tearDown(self):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
 
     def _make_dirs(self, root):
         for sub in ('data/daily', 'data/daily_append', 'data/sw_index_download',
@@ -781,11 +937,13 @@ class LoadJobRecoveryTests(TestCase):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
 
     def tearDown(self):
         restore_backup._merge_jobs.clear()
         restore_backup._load_queue.clear()
         restore_backup._active_merge_job_id = None
+        restore_backup._load_batch_succeeded = False
 
     def test_recover_marks_stale_jobs_failed(self):
         LoadJob.objects.create(
@@ -822,6 +980,9 @@ class LoadJobRecoveryTests(TestCase):
             'job-running': {
                 'job_id': 'job-running', 'status': 'running', 'stage': 'merging',
                 'table_name': 'stock_daily', 'queue_position': 0,
+                'completed': 80, 'total': 100,
+                'success_count': 78, 'failed_count': 2,
+                'current_code': '000001', 'total_new_lines': 12345,
             },
             'job-queued': {
                 'job_id': 'job-queued', 'status': 'queued', 'stage': 'queued',
@@ -833,6 +994,18 @@ class LoadJobRecoveryTests(TestCase):
 
         self.assertEqual(payload['job_id'], 'job-running')
         self.assertEqual(payload['queued_count'], 1)
+        self.assertEqual(payload['completed_files'], 80)
+        self.assertEqual(payload['total_files'], 100)
+        self.assertEqual(payload['success_count'], 78)
+        self.assertEqual(payload['failed_count'], 2)
+        self.assertEqual(payload['current_code'], '000001')
+        self.assertEqual(payload['merged_rows'], 12345)
+        self.assertEqual(payload['queued_jobs'], [{
+            'job_id': 'job-queued',
+            'label': '指数日线',
+            'table_name': 'index_daily',
+            'queue_position': 1,
+        }])
 
     def test_latest_load_job_falls_back_to_queue_head(self):
         restore_backup._merge_jobs.update({

@@ -321,6 +321,117 @@ def _is_stock_daily_csv(filename: str) -> bool:
     return code.isdigit() and len(code) == 6
 
 
+# 增量任务生成要扫的 CSV 目录：完整目录 + 待装载目录。
+_CSV_DAILY_DIRS = [
+    join_path(os.path.dirname(__file__), '../../data/daily'),
+    join_path(os.path.dirname(__file__), '../../data/daily_append'),
+]
+
+
+def _csv_tail_field(fh, size: int, date_index: int, header: str) -> Optional[str]:
+    """从文件尾向前逐块查找最后一条非空行的第 ``date_index`` 列。"""
+    position = size
+    block_size = 8192
+    tail = b''
+    while position > 0:
+        step = min(block_size, position)
+        position -= step
+        fh.seek(position)
+        tail = fh.read(step) + tail
+        lines = tail.split(b'\n')
+        if position > 0:
+            # 第一行可能是被块边界切断的残余行
+            lines = lines[1:]
+        for raw in reversed(lines):
+            raw = raw.strip()
+            if not raw:
+                continue
+            # 只有表头没有数据时，尾部读到的就是表头本身
+            if raw.decode('utf-8', errors='replace').lstrip('\ufeff') == header:
+                continue
+            parts = raw.decode('utf-8', errors='replace').split(',')
+            if len(parts) <= date_index:
+                continue
+            value = parts[date_index].strip()
+            return value or None
+    return None
+
+
+def _csv_first_field(fh, header_line: bytes, date_index: int) -> Optional[str]:
+    """读取第一条数据行的 date 值（用作升序判据）。
+
+    ``fh`` 刚读完表头，位置就在首行数据之前。
+    """
+    line = fh.readline()
+    if not line:
+        return None
+    raw = line.strip()
+    if not raw:
+        return None
+    parts = raw.decode('utf-8', errors='replace').split(',')
+    if len(parts) <= date_index:
+        return None
+    return parts[date_index].strip() or None
+
+
+def _csv_scan_max_date(path, date_index: int) -> Optional[str]:
+    """全量扫描一个 CSV，返回最大的 date 值（尾部快路径不可靠时的回退）。"""
+    best = None
+    with open(path, 'r', encoding='utf-8-sig', errors='replace', newline='') as fh:
+        fh.readline()
+        for line in fh:
+            raw = line.strip()
+            if not raw:
+                continue
+            parts = raw.split(',')
+            if len(parts) <= date_index:
+                continue
+            value = parts[date_index].strip()
+            if not value:
+                continue
+            if best is None or value > best:
+                best = value
+    return best
+
+
+def _csv_last_date(path) -> Optional[str]:
+    """取单个 CSV 的最大 date 字符串。
+
+    ``data/daily`` 的文件按日期升序写入（装载合并与归档合并都会先排序再落盘），
+    所以最后一行就是最新日期。这里先读尾部拿到候选值，再用「尾部日期 >= 首行日期」
+    作为升序的判据；不成立就回退全量扫描，保证结果与全量一致。
+
+    只取 date 列做字典序比较：日线日期是 ``YYYY-MM-DD`` 固定宽度格式，
+    字典序与时间序一致。
+    """
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size == 0:
+                return None
+            fh.seek(0)
+            header_line = fh.readline()
+            header = header_line.decode('utf-8-sig', errors='replace').strip().split(',')
+            if 'date' not in header:
+                return None
+            date_index = header.index('date')
+
+            # 先取首行日期作升序判据：此时文件位置紧接表头，直接读即是首行数据
+            first_value = _csv_first_field(fh, header_line, date_index)
+
+            tail_value = _csv_tail_field(fh, size, date_index, ','.join(header))
+            if tail_value is None:
+                return None
+
+            if first_value is not None and tail_value < first_value:
+                # 尾部不是最新：文件未按日期升序，必须全量扫描
+                return _csv_scan_max_date(path, date_index)
+            return tail_value
+    except OSError:
+        return None
+
+
 def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
     """
     从CSV文件中获取所有股票的最后交易日日期。
@@ -337,10 +448,7 @@ def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
     import pandas as pd
     import glob
 
-    csv_dirs = [
-        join_path(os.path.dirname(__file__), '../../data/daily'),
-        join_path(os.path.dirname(__file__), '../../data/daily_append'),
-    ]
+    csv_dirs = list(_CSV_DAILY_DIRS)
 
     def parse_csv_date(value) -> Optional[datetime]:
         if pd.isna(value):
@@ -378,15 +486,16 @@ def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
                     filename = os.path.basename(csv_file)
                     code = filename[:-4]
 
-                    df = pd.read_csv(csv_file, usecols=['date'])
-
-                    if df.empty:
+                    # 尾部快路径：只读文件末尾拿最新日期，避免整文件解析。
+                    # 文件未按日期升序时 _csv_last_date 内部会回退全量扫描。
+                    raw_date = _csv_last_date(csv_file)
+                    if not raw_date:
                         continue
-                    logger.debug("处理CSV文件: %s, 股票代码: %s, 记录数: %d", filename, code, len(df))
+                    logger.debug("处理CSV文件: %s, 股票代码: %s", filename, code)
 
-                    max_date = parse_csv_date(df['date'].max())
+                    max_date = parse_csv_date(raw_date)
                     if not max_date:
-                        logger.warning("解析日期失败: %s, 文件: %s", df['date'].max(), filename)
+                        logger.warning("解析日期失败: %s, 文件: %s", raw_date, filename)
                         continue
 
                     if code not in result or max_date > result[code]:
@@ -725,7 +834,16 @@ class IncrementalUpdateTask(BaseTask):
                         # 空结果不等于「没数据」：数据源限流时同样会返回空表，
                         # 记成成功会把当天行情静默漏掉。交易日 + 有历史 + 不在
                         # 无成交名单时按失败处理，交给队列重试一次。
-                        if _empty_result_is_suspicious(code, start_date, end_date, conn):
+                        #
+                        # 例外：抓取器已用可信源确认「区间内确实零成交」
+                        # （no_trade_confirmed）。这与「数据源限流返空」不同，
+                        # 是停牌/退市这类真实无成交，必须按正常跳过处理。
+                        # 2026-11-02 实测 38 只停牌股（002827/601326/002717 等）
+                        # 在东财 push2his 整体不可达时呈现「新浪空 + 腾讯空 +
+                        # 东财报错」，此前被判成失败；无成交名单表当时几乎是空的，
+                        # 靠名单无法识别停牌，只能由可信源给出结论。
+                        if not getattr(fetcher, "no_trade_confirmed", False) and \
+                                _empty_result_is_suspicious(code, start_date, end_date, conn):
                             raise RuntimeError(
                                 f"所有数据源都返回空 code={code} range={start_date}~{end_date}，"
                                 "按抓取失败处理（可能是数据源限流）"
