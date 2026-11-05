@@ -126,6 +126,55 @@ class VersionListViewTests(ViewTestCase):
         self.assertEqual(self.body(response)["count"], 0)
 
 
+class BundleArtifactViewTests(ViewTestCase):
+    """组合包与 Manifest 共用版本表，接口必须按产物类型返回对应正文。"""
+
+    def setUp(self):
+        super().setUp()
+        from stocks.dataset_publish import publish_dataset_bundle
+        from stocks.tests.bundle_fixture import make_test_bundle
+        self.bundle = make_test_bundle()
+        self.bundle_record = publish_dataset_bundle(
+            self.conn, self.bundle, base_dir=self.base)
+
+    def test_bundle_version_detail_returns_bundle_payload(self):
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"),
+            dataset_id=self.bundle_record.dataset_id,
+            version=self.bundle_record.version,
+        )
+        self.assertEqual(response.status_code, 200)
+        body = self.body(response)
+        self.assertEqual(body["artifactType"], "dataset_bundle")
+        self.assertEqual(body["bundle"]["bundleHash"], self.bundle["bundleHash"])
+        self.assertEqual(body["bundle"]["members"],
+                         self.bundle["members"])
+        self.assertIsNone(body["manifest"])
+
+    def test_manifest_version_detail_still_returns_manifest(self):
+        response = DatasetVersionDetailView.as_view()(
+            self.factory.get("/x"),
+            dataset_id="cn-stock-daily", version="2026-08-11")
+        body = self.body(response)
+        self.assertEqual(body["artifactType"], "manifest")
+        self.assertEqual(body["manifest"]["manifestHash"],
+                         self.manifest["manifestHash"])
+        self.assertIsNone(body["bundle"])
+
+    def test_bundle_registration_endpoint_returns_bundle_hash(self):
+        response = DatasetRegistrationView.as_view()(
+            self.factory.get("/x"),
+            dataset_id=self.bundle_record.dataset_id,
+            version=self.bundle_record.version,
+        )
+        self.assertEqual(response.status_code, 200)
+        body = self.body(response)
+        self.assertEqual(body["request"]["manifestHash"],
+                         self.bundle["bundleHash"])
+        self.assertEqual(body["request"]["storageMode"], "bundle")
+        self.assertEqual(body["request"]["schemaVersion"], "dataset-bundle-v1")
+
+
 class VersionDetailViewTests(ViewTestCase):
     def test_returns_manifest(self):
         response = DatasetVersionDetailView.as_view()(
@@ -225,10 +274,12 @@ class DatasetPublishTests(TestCase):
         self.client = APIClient()
         self.func = PUBLISH_FUNCTION
 
-    def _run(self, started=None, stopped=None, success=None, name="手动发布数据集"):
+    def _run(self, started=None, stopped=None, success=None,
+             name="手动发布数据集", progress=""):
         from stocks.models import TaskRun
         return TaskRun.objects.create(
-            name=name, func=self.func, started=started, stopped=stopped, success=success,
+            name=name, func=self.func, started=started, stopped=stopped,
+            success=success, progress=progress,
         )
 
     def test_post_triggers_publish(self):
@@ -246,6 +297,50 @@ class DatasetPublishTests(TestCase):
         self.assertEqual(response.data["task_id"], str(created["run"].id))
         trigger.assert_called_once_with("手动发布数据集", self.func, [], {})
 
+    def test_post_targets_selected_dataset(self):
+        created = {}
+
+        def fake_trigger(name, func, args=None, kwargs=None):
+            created["run"] = self._run()
+            return created["run"]
+
+        with patch("stocks.scheduler_light.is_running", return_value=True), \
+                patch("stocks.scheduler_light.trigger_now",
+                      side_effect=fake_trigger) as trigger:
+            response = self.client.post(
+                "/api/datasets/publish",
+                {"dataset_ids": ["cn-etf-daily"]},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 202)
+        trigger.assert_called_once_with(
+            "手动发布数据集", self.func, [],
+            {"dataset_ids": ["cn-etf-daily"]},
+        )
+
+    def test_post_rejects_unknown_dataset_id(self):
+        with patch("stocks.scheduler_light.trigger_now") as trigger:
+            response = self.client.post(
+                "/api/datasets/publish",
+                {"dataset_ids": ["not-a-dataset"]},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        trigger.assert_not_called()
+
+    def test_post_rejects_empty_dataset_list(self):
+        with patch("stocks.scheduler_light.trigger_now") as trigger:
+            response = self.client.post(
+                "/api/datasets/publish",
+                {"dataset_ids": []},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        trigger.assert_not_called()
+
     def test_post_returns_active_run_without_triggering_again(self):
         from django.utils import timezone
         run = self._run(started=timezone.now())
@@ -262,3 +357,102 @@ class DatasetPublishTests(TestCase):
         response = self.client.get("/api/datasets/publish")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["task"]["id"], latest.id)
+
+    def test_get_includes_parsed_progress(self):
+        run = self._run(progress='{"schemaVersion": 1, "overall": {"percent": 25}}')
+
+        response = self.client.get("/api/datasets/publish")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["task"]["id"], run.id)
+        self.assertEqual(response.data["task"]["progress"]["overall"]["percent"], 25)
+        self.assertIn("progressUpdatedAt", response.data["task"])
+
+    def test_get_tolerates_malformed_progress(self):
+        run = self._run(progress="{not-json")
+
+        response = self.client.get("/api/datasets/publish")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["task"]["id"], run.id)
+        self.assertIsNone(response.data["task"]["progress"])
+
+
+class DatasetOverviewTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_overview_reports_seven_publish_and_eight_source_datasets(self):
+        with patch("views.dataset_manifest_views.get_conn",
+                   return_value=object()), \
+             patch("views.dataset_manifest_views.put_conn"), \
+             patch("views.dataset_manifest_views.list_published",
+                   return_value=[]):
+            response = self.client.get("/api/datasets/overview")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["summary"]["publishDatasetCount"], 7)
+        self.assertEqual(response.data["summary"]["sourceDatasetCount"], 8)
+        self.assertEqual(len(response.data["datasets"]), 7)
+
+    def test_overview_composite_row_exposes_kind_and_details(self):
+        with patch("views.dataset_manifest_views.get_conn",
+                   return_value=object()), \
+             patch("views.dataset_manifest_views.put_conn"), \
+             patch("views.dataset_manifest_views.list_published",
+                   return_value=[]):
+            response = self.client.get("/api/datasets/overview")
+
+        composite = response.data["datasets"][0]
+        self.assertEqual(composite["dataset_id"], "cn-all-in-one")
+        self.assertEqual(composite["kind"], "composite")
+        self.assertEqual(composite["capability"], "backtest_composite")
+        self.assertIn("purpose", composite["details"])
+        self.assertEqual(len(composite["componentDatasetIds"]), 6)
+        self.assertTrue(all("details" in item for item in response.data["datasets"]))
+
+    def test_version_read_failure_keeps_catalog_visible(self):
+        with patch("views.dataset_manifest_views.get_conn",
+                   return_value=object()), \
+             patch("views.dataset_manifest_views.put_conn"), \
+             patch("views.dataset_manifest_views.list_published",
+                   side_effect=ConnectionError("down")):
+            response = self.client.get("/api/datasets/overview")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["datasets"]), 7)
+        self.assertTrue(response.data["warnings"])
+
+
+class DatasetPublishHistoryTests(TestCase):
+    def setUp(self):
+        from views.dataset_manifest_views import PUBLISH_FUNCTION
+
+        from stocks.models import TaskRun
+
+        self.client = APIClient()
+        self.publish_func = PUBLISH_FUNCTION
+        self.TaskRun = TaskRun
+
+    def test_history_returns_publish_runs_only(self):
+        self.TaskRun.objects.create(
+            name="其他任务", func="builtins:print",
+        )
+        published = self.TaskRun.objects.create(
+            name="手动发布数据集",
+            func=self.publish_func,
+            progress=json.dumps({
+                "schemaVersion": 1,
+                "summary": {"unchanged": 6},
+            }),
+        )
+
+        response = self.client.get("/api/datasets/publish/history?limit=10")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["items"][0]["id"], published.id)
+        self.assertEqual(response.data["items"][0]["trigger"], "manual")
+        self.assertEqual(
+            response.data["items"][0]["summary"]["unchanged"], 6,
+        )
