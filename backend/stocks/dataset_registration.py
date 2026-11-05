@@ -15,6 +15,7 @@ import logging
 from datetime import date
 from typing import Any, Dict, Mapping, Optional
 
+from stocks.dataset_bundle import BUNDLE_SOURCE_TYPE, BUNDLE_STORAGE_MODE
 from stocks.dataset_publish import PublishedVersion
 from stocks.manifest_hash import ManifestError
 
@@ -57,6 +58,19 @@ def _date_text(value: Any, field_name: str) -> str:
     return text
 
 
+def artifact_hash(artifact: Mapping[str, Any]) -> str:
+    """取产物身份 hash：组合清单用 bundleHash，普通 Manifest 用 manifestHash。
+
+    Helix 的 HTTP 契约字段仍叫 manifestHash；映射只发生在 stockdata 内部，
+    不改动远端接口，也不修改 QWeSDK RunSpec。
+    """
+    return str(
+        artifact.get("bundleHash")
+        or artifact.get("manifestHash")
+        or ""
+    ).strip()
+
+
 def build_registration_request(
     manifest: Mapping[str, Any],
     *,
@@ -81,7 +95,12 @@ def build_registration_request(
     Returns:
         可直接作为 ``POST /api/v1/admin/datasets`` 请求体的字典
     """
-    if adjustment_mode is None:
+    is_bundle = manifest.get("sourceType") == BUNDLE_SOURCE_TYPE
+    if adjustment_mode is None and is_bundle:
+        # 组合清单覆盖 A 股/ETF 的多种复权口径，登记默认取 hfq；
+        # 实际口径由 Helix 展开后的主数据集决定，不由组合包本身执行行情。
+        adjustment_mode = "hfq"
+    elif adjustment_mode is None:
         capabilities = manifest.get("capabilities")
         executable_daily = (
             isinstance(capabilities, Mapping)
@@ -106,19 +125,44 @@ def build_registration_request(
         raise RegistrationExportError("Manifest 缺少 coverage")
     coverage_start = _date_text(coverage.get("start"), "coverage.start")
     coverage_end = _date_text(coverage.get("end"), "coverage.end")
-    components = manifest.get("components")
-    if not isinstance(components, Mapping) or not components:
-        raise RegistrationExportError("Manifest 缺少 components，无法生成 componentCoverage")
-    component_coverage = {}
-    for component in sorted(components):
-        if not isinstance(component, str) or not component.strip():
-            raise RegistrationExportError("Manifest components 含非法组件名")
-        component_coverage[component] = {
-            "start": coverage_start,
-            "end": coverage_end,
-        }
+    if is_bundle:
+        # 组合清单没有 components；用六个成员各自的覆盖区间构成 componentCoverage。
+        # 键为 datasetId，Helix 据此校验成员生命周期、质量与授权。
+        members = manifest.get("members")
+        if not isinstance(members, list) or not members:
+            raise RegistrationExportError("组合清单缺少 members，无法生成 componentCoverage")
+        component_coverage = {}
+        for member in members:
+            if not isinstance(member, Mapping):
+                raise RegistrationExportError("组合清单 members 含非法条目")
+            member_id = _text(member.get("datasetId"), "members.datasetId")
+            member_coverage = member.get("coverage")
+            if not isinstance(member_coverage, Mapping):
+                raise RegistrationExportError(f"成员 {member_id} 缺少 coverage")
+            component_coverage[member_id] = {
+                "start": _date_text(member_coverage.get("start"),
+                                    f"{member_id}.coverage.start"),
+                "end": _date_text(member_coverage.get("end"),
+                                  f"{member_id}.coverage.end"),
+            }
+    else:
+        components = manifest.get("components")
+        if not isinstance(components, Mapping) or not components:
+            raise RegistrationExportError("Manifest 缺少 components，无法生成 componentCoverage")
+        component_coverage = {}
+        for component in sorted(components):
+            if not isinstance(component, str) or not component.strip():
+                raise RegistrationExportError("Manifest components 含非法组件名")
+            component_coverage[component] = {
+                "start": coverage_start,
+                "end": coverage_end,
+            }
 
-    point_in_time = manifest.get("pointInTime")
+    # 组合包包含财务数据，声明支持可见日；指数成分仍不声明时点能力
+    point_in_time = (
+        {"financials": True, "indexConstituents": False}
+        if is_bundle else manifest.get("pointInTime")
+    )
     if point_in_time is not None and not isinstance(point_in_time, Mapping):
         raise RegistrationExportError("Manifest 的 pointInTime 必须是对象")
 
@@ -134,7 +178,7 @@ def build_registration_request(
     payload: Dict[str, Any] = {
         "id": dataset_id,
         "version": _text(manifest.get("releaseVersion"), "releaseVersion"),
-        "manifestHash": _text(manifest.get("manifestHash"), "manifestHash"),
+        "manifestHash": _text(artifact_hash(manifest), "manifestHash/bundleHash"),
         "adjustmentMode": adjustment_mode,
         "coverageStart": coverage_start,
         "coverageEnd": coverage_end,
@@ -147,12 +191,12 @@ def build_registration_request(
     }
 
     optional = {
-        "market": manifest.get("market"),
+        "market": "CN_A_SHARE+CN_A_ETF" if is_bundle else manifest.get("market"),
         "frequency": manifest.get("frequency"),
         "timeZone": manifest.get("timeZone"),
         "schemaVersion": manifest.get("schemaVersion"),
         "generatedAt": manifest.get("generatedAt"),
-        "storageMode": manifest.get("storageMode"),
+        "storageMode": BUNDLE_STORAGE_MODE if is_bundle else manifest.get("storageMode"),
         "latestCompleteTradingDate": manifest.get("latestCompleteTradingDate"),
         "commonBacktestEnd": manifest.get("commonBacktestEnd"),
         "serviceStatus": service_status,
@@ -177,10 +221,11 @@ def export_registration_from_published(
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """从发布记录 + Manifest 原文导出登记请求体，并校验两者一致。"""
-    if record.manifest_hash != manifest.get("manifestHash"):
+    expected_hash = artifact_hash(manifest)
+    if record.manifest_hash != expected_hash:
         raise ManifestError(
-            f"发布记录与 Manifest 不一致: 记录={record.manifest_hash} "
-            f"Manifest={manifest.get('manifestHash')}"
+            f"发布记录与产物不一致: 记录={record.manifest_hash} "
+            f"产物={expected_hash}"
         )
     payload = build_registration_request(manifest, **kwargs)
 

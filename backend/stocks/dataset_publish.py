@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from django.conf import settings
 
+from stocks.dataset_bundle import BUNDLE_STORAGE_MODE, verify_dataset_bundle
 from stocks.dataset_manifest import verify_manifest
 from stocks.manifest_hash import ManifestError
 
@@ -37,6 +38,8 @@ DATASET_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 MANIFEST_FILENAME = "manifest.json"
+# 组合清单与 Manifest 共用版本表，但落不同文件名、使用不同 hash 字段
+BUNDLE_FILENAME = "bundle.json"
 
 VERSION_TABLE_DDL = f"""CREATE TABLE IF NOT EXISTS {VERSION_TABLE} (
     dataset_id LowCardinality(String),
@@ -50,7 +53,8 @@ VERSION_TABLE_DDL = f"""CREATE TABLE IF NOT EXISTS {VERSION_TABLE} (
     manifest_path String,
     published_at DateTime64(3)
 ) ENGINE = ReplacingMergeTree(published_at)
-ORDER BY (dataset_id, version)"""
+ORDER BY (dataset_id, version)
+SETTINGS min_age_to_force_merge_seconds = 60"""
 
 
 class PublishError(RuntimeError):
@@ -155,17 +159,25 @@ def list_published(conn, dataset_id: Optional[str] = None) -> List[PublishedVers
     ]
 
 
-def publish_manifest(conn, manifest: Mapping[str, Any],
-                     base_dir: Optional[str] = None) -> PublishedVersion:
-    """把 Manifest 落盘并登记，返回发布记录。
+def _publish_artifact(
+    conn,
+    artifact: Mapping[str, Any],
+    *,
+    base_dir: Optional[str],
+    hash_field: str,
+    filename: str,
+    storage_mode: str,
+    verifier,
+    label: str,
+) -> PublishedVersion:
+    """Manifest 与组合清单共用的不可变发布实现。
 
-    版本不可变：目标文件已存在、或版本表已有同 (dataset_id, version) 记录时，
-    抛 VersionAlreadyPublished。
+    两类产物只有四处差异：校验器、hash 字段名、文件名、storageMode。
+    版本不可变守卫、落盘后回读校验、登记失败回滚必须完全一致——若各自实现，
+    组合版本容易绕过 Manifest 已验证过的防护，留下「有文件、无登记」的孤儿。
     """
-    verify_manifest(manifest)
-
-    dataset_id = manifest["datasetId"]
-    version = manifest["releaseVersion"]
+    dataset_id = artifact["datasetId"]
+    version = artifact["releaseVersion"]
     _validate_identifier(dataset_id, DATASET_ID_PATTERN, "datasetId")
     _validate_identifier(version, VERSION_PATTERN, "version")
 
@@ -177,7 +189,7 @@ def publish_manifest(conn, manifest: Mapping[str, Any],
         )
 
     target_dir = manifest_dir(base_dir, dataset_id, version)
-    target_path = os.path.join(target_dir, MANIFEST_FILENAME)
+    target_path = os.path.join(target_dir, filename)
 
     if os.path.exists(target_path):
         # 磁盘已有产物但版本表没有：属于不一致状态，不擅自覆盖
@@ -185,17 +197,23 @@ def publish_manifest(conn, manifest: Mapping[str, Any],
             f"目标文件已存在但未登记: {target_path}；请人工确认后再处理"
         )
 
+    artifact_hash = str(artifact.get(hash_field, "")).strip()
+    if not artifact_hash:
+        raise PublishError(f"{label} 缺少 {hash_field}")
+    coverage_start = date.fromisoformat(artifact["coverage"]["start"])
+    coverage_end = date.fromisoformat(artifact["coverage"]["end"])
+
     os.makedirs(target_dir, exist_ok=True)
-    payload = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
+    payload = json.dumps(artifact, ensure_ascii=False, indent=2, sort_keys=True)
     with open(target_path, "w", encoding="utf-8") as handle:
         handle.write(payload)
 
     # 落盘后重新读取校验，确认内容与内存一致
     with open(target_path, "r", encoding="utf-8") as handle:
         reloaded = json.load(handle)
-    verify_manifest(reloaded)
-    if reloaded.get("manifestHash") != manifest.get("manifestHash"):
-        raise PublishError("落盘后 manifestHash 与内存不一致，发布中止")
+    verifier(reloaded)
+    if reloaded.get(hash_field) != artifact.get(hash_field):
+        raise PublishError(f"落盘后 {hash_field} 与内存不一致，发布中止")
 
     published_at = datetime.now()
     try:
@@ -207,12 +225,12 @@ def publish_manifest(conn, manifest: Mapping[str, Any],
             [(
                 dataset_id,
                 version,
-                manifest["manifestHash"],
-                date.fromisoformat(manifest["coverage"]["start"]),
-                date.fromisoformat(manifest["coverage"]["end"]),
-                manifest.get("qualityStatus", ""),
-                manifest.get("storageMode", ""),
-                json.dumps(manifest, ensure_ascii=False, sort_keys=True),
+                artifact_hash,
+                coverage_start,
+                coverage_end,
+                str(artifact.get("qualityStatus", "")),
+                storage_mode,
+                json.dumps(artifact, ensure_ascii=False, sort_keys=True),
                 target_path,
                 published_at,
             )],
@@ -222,22 +240,39 @@ def publish_manifest(conn, manifest: Mapping[str, Any],
         # 否则文件残留而版本表无记录，后续对该版本的发布会被误判为孤儿文件永久拒绝。
         try:
             os.remove(target_path)
-            logger.warning("登记版本失败，已回滚 Manifest 文件: %s", target_path)
+            logger.warning("登记版本失败，已回滚 %s 文件: %s", label, target_path)
         except OSError:
-            logger.error("登记版本失败且回滚 Manifest 文件失败: %s", target_path, exc_info=True)
+            logger.error("登记版本失败且回滚 %s 文件失败: %s", label, target_path,
+                         exc_info=True)
         raise
 
-    logger.info("数据集 Manifest 已发布 dataset=%s version=%s hash=%s path=%s",
-                dataset_id, version, manifest["manifestHash"], target_path)
+    logger.info("数据集 %s 已发布 dataset=%s version=%s hash=%s path=%s",
+                label, dataset_id, version, artifact_hash, target_path)
 
     return PublishedVersion(
         dataset_id=dataset_id, version=version,
-        manifest_hash=manifest["manifestHash"],
-        coverage_start=date.fromisoformat(manifest["coverage"]["start"]),
-        coverage_end=date.fromisoformat(manifest["coverage"]["end"]),
-        quality_status=manifest.get("qualityStatus", ""),
-        storage_mode=manifest.get("storageMode", ""),
+        manifest_hash=artifact_hash,
+        coverage_start=coverage_start,
+        coverage_end=coverage_end,
+        quality_status=str(artifact.get("qualityStatus", "")),
+        storage_mode=storage_mode,
         manifest_path=target_path, published_at=published_at,
+    )
+
+
+def publish_manifest(conn, manifest: Mapping[str, Any],
+                     base_dir: Optional[str] = None) -> PublishedVersion:
+    """把 Manifest 落盘并登记，返回发布记录。
+
+    版本不可变：目标文件已存在、或版本表已有同 (dataset_id, version) 记录时，
+    抛 VersionAlreadyPublished。
+    """
+    verify_manifest(manifest)
+    return _publish_artifact(
+        conn, manifest, base_dir=base_dir,
+        hash_field="manifestHash", filename=MANIFEST_FILENAME,
+        storage_mode=str(manifest.get("storageMode", "")),
+        verifier=verify_manifest, label="Manifest",
     )
 
 
@@ -257,3 +292,47 @@ def read_published_manifest(record: PublishedVersion) -> Dict[str, Any]:
             f"表={record.manifest_hash} 文件={manifest.get('manifestHash')}"
         )
     return manifest
+
+
+def publish_dataset_bundle(conn, bundle: Mapping[str, Any],
+                           base_dir: Optional[str] = None) -> PublishedVersion:
+    """把组合清单落盘为 bundle.json 并登记，版本 hash 用 bundleHash。
+
+    版本表列名仍是 manifest_hash（兼容既有 Manifest 路径），对组合清单实际
+    承载 bundleHash；storage_mode 固定 bundle，供读取时区分产物类型。
+    不复制任何行情表，清单只冻结六个成员的 ID/版本/hash。
+    """
+    verify_dataset_bundle(bundle)
+    return _publish_artifact(
+        conn, bundle, base_dir=base_dir,
+        hash_field="bundleHash", filename=BUNDLE_FILENAME,
+        storage_mode=BUNDLE_STORAGE_MODE,
+        verifier=verify_dataset_bundle, label="Bundle",
+    )
+
+
+def read_published_bundle(record: PublishedVersion) -> Dict[str, Any]:
+    """从磁盘读回组合清单，校验结构与 bundleHash 与版本表一致。"""
+    if not record.manifest_path or not os.path.exists(record.manifest_path):
+        raise PublishError(f"组合清单文件不存在: {record.manifest_path}")
+    with open(record.manifest_path, "r", encoding="utf-8") as handle:
+        bundle = json.load(handle)
+    verify_dataset_bundle(bundle)
+    if bundle.get("bundleHash") != record.manifest_hash:
+        raise ManifestError(
+            f"磁盘上的组合清单与版本表登记不一致: "
+            f"表={record.manifest_hash} 文件={bundle.get('bundleHash')}"
+        )
+    return bundle
+
+
+def published_artifact_hash(record: PublishedVersion) -> str:
+    """版本表登记的产物 hash：Manifest 为 manifestHash，组合为 bundleHash。"""
+    return record.manifest_hash
+
+
+def read_published_artifact(record: PublishedVersion) -> Dict[str, Any]:
+    """按 storageMode 分派读取产物；API 层统一走这里，避免把 bundle.json 当 Manifest 解析。"""
+    if record.storage_mode == BUNDLE_STORAGE_MODE:
+        return read_published_bundle(record)
+    return read_published_manifest(record)

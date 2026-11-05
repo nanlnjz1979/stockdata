@@ -24,6 +24,7 @@ from stocks.dataset_publish import (
     read_published_manifest,
 )
 from stocks.dataset_quality import PASSED, QualityReport
+from stocks.tests.bundle_fixture import make_test_bundle
 from stocks.tests.manifest_fixture_conn import ManifestFixtureConn
 
 TABLES = {"none": "stock_daily", "qfq": "stock_daily_qfq_v", "hfq": "stock_daily_hfq_v"}
@@ -256,3 +257,75 @@ class RejectsInvalidManifestTests(PublishTestCase):
         except Exception:
             pass
         self.assertFalse(os.path.exists(os.path.join(self.base, "datasets")))
+
+
+class BundlePublishTests(PublishTestCase):
+    """组合清单复用不可变发布路径，但落 bundle.json、以 bundleHash 为版本 hash。"""
+
+    @staticmethod
+    def _artifact_api():
+        # 延迟导入：实现前这些名字不存在，避免模块级 ImportError 把既有回归测试一起拖红。
+        from stocks.dataset_publish import (
+            publish_dataset_bundle,
+            published_artifact_hash,
+            read_published_artifact,
+            read_published_bundle,
+        )
+        return (publish_dataset_bundle, published_artifact_hash,
+                read_published_artifact, read_published_bundle)
+
+    def test_bundle_is_written_under_bundle_json_and_read_back(self):
+        publish_dataset_bundle, _, _, read_published_bundle = self._artifact_api()
+        bundle = make_test_bundle()
+        record = publish_dataset_bundle(self.conn, bundle, base_dir=self.base)
+
+        self.assertTrue(record.manifest_path.endswith("/bundle.json"))
+        self.assertEqual(read_published_bundle(record), bundle)
+        found = find_published(self.conn, "cn-all-in-one", bundle["releaseVersion"])
+        self.assertIsNotNone(found)
+        self.assertEqual(found.manifest_hash, bundle["bundleHash"])
+        self.assertEqual(found.storage_mode, "bundle")
+
+    def test_generic_artifact_reader_dispatches_by_storage_mode(self):
+        publish_dataset_bundle, _, read_published_artifact, _ = self._artifact_api()
+        manifest_record = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        self.assertEqual(
+            read_published_artifact(manifest_record)["manifestHash"],
+            manifest_record.manifest_hash,
+        )
+        bundle_record = publish_dataset_bundle(
+            self.conn, make_test_bundle(), base_dir=self.base)
+        self.assertEqual(
+            read_published_artifact(bundle_record)["bundleHash"],
+            bundle_record.manifest_hash,
+        )
+
+    def test_published_artifact_hash_is_uniform_for_both_types(self):
+        publish_dataset_bundle, published_artifact_hash, _, _ = self._artifact_api()
+        manifest_record = publish_manifest(self.conn, make_manifest(), base_dir=self.base)
+        self.assertEqual(published_artifact_hash(manifest_record),
+                         manifest_record.manifest_hash)
+        bundle = make_test_bundle()
+        bundle_record = publish_dataset_bundle(self.conn, bundle, base_dir=self.base)
+        self.assertEqual(published_artifact_hash(bundle_record), bundle["bundleHash"])
+
+    def test_bundle_republish_same_version_is_rejected(self):
+        publish_dataset_bundle, _, _, _ = self._artifact_api()
+        bundle = make_test_bundle()
+        publish_dataset_bundle(self.conn, bundle, base_dir=self.base)
+        with self.assertRaises(VersionAlreadyPublished):
+            publish_dataset_bundle(self.conn, bundle, base_dir=self.base)
+
+    def test_failed_bundle_registration_rolls_back_file(self):
+        publish_dataset_bundle, _, _, _ = self._artifact_api()
+        bundle = make_test_bundle()
+        target_dir = manifest_dir(self.base, bundle["datasetId"], bundle["releaseVersion"])
+        target_path = os.path.join(target_dir, "bundle.json")
+
+        with self.assertRaises(RuntimeError):
+            publish_dataset_bundle(
+                RegistrationRollbackTests.FailingInsertConn(),
+                bundle, base_dir=self.base)
+
+        # 文件存在必须等价于已登记，否则后续同版本发布会被孤儿文件永久拒绝
+        self.assertFalse(os.path.exists(target_path))

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from django.test import SimpleTestCase
 
 from stocks.helix_dataset_client import sync_manifest
+from stocks.tests.bundle_fixture import make_test_bundle
 
 
 MANIFEST = {
@@ -186,3 +187,45 @@ class HelixDatasetClientTests(SimpleTestCase):
         self.assertEqual(result["status"], "failed")
         self.assertNotIn("super-secret", repr(result))
         self.assertNotIn("token-value", repr(result))
+
+
+class BundleSyncTests(SimpleTestCase):
+    """Helix 同步对组合清单不改 HTTP 契约，仅把身份 hash 改读 bundleHash。"""
+
+    def test_bundle_hash_is_used_for_idempotency(self):
+        bundle = make_test_bundle()
+        session = Mock()
+        session.post.return_value = response(200, {"accessToken": "token-value"})
+        session.get.return_value = response(200, {
+            "items": [{
+                "id": bundle["datasetId"],
+                "version": bundle["releaseVersion"],
+                "manifestHash": bundle["bundleHash"],
+                "lifecycleStatus": "ready",
+            }],
+            "total": 1,
+            "pageSize": 100,
+        })
+
+        result = sync_manifest(bundle, environ=ENV, session=session)
+
+        self.assertEqual(result["status"], "already_published")
+        self.assertEqual(session.post.call_count, 1)
+
+    def test_bundle_registration_request_carries_bundle_hash(self):
+        bundle = make_test_bundle()
+        session = Mock()
+        session.post.side_effect = [
+            response(200, {"accessToken": "token-value"}),
+            response(201, {"id": bundle["datasetId"]}),
+            response(200, {"lifecycleStatus": "ready"}),
+        ]
+        session.get.return_value = response(200, {"items": [], "total": 0, "pageSize": 100})
+
+        result = sync_manifest(bundle, environ=ENV, session=session)
+
+        self.assertEqual(result["status"], "published")
+        registration = session.post.call_args_list[1].kwargs["json"]
+        self.assertEqual(registration["manifestHash"], bundle["bundleHash"])
+        self.assertEqual(registration["storageMode"], "bundle")
+        self.assertEqual(registration["schemaVersion"], "dataset-bundle-v1")

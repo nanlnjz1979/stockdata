@@ -15,7 +15,10 @@ from typing import Any, Mapping, MutableMapping, Optional
 
 import requests
 
-from stocks.dataset_registration import build_registration_request
+from stocks.dataset_registration import (
+    artifact_hash as _artifact_hash,
+    build_registration_request,
+)
 
 
 class HelixDatasetClientError(RuntimeError):
@@ -116,7 +119,9 @@ def sync_manifest(
     client = session or requests.Session()
     dataset_id = str(manifest.get("datasetId", "")).strip()
     version = str(manifest.get("releaseVersion", "")).strip()
-    manifest_hash = str(manifest.get("manifestHash", "")).strip()
+    # 与登记导出共用同一 hash 提取规则：组合清单读 bundleHash，
+    # 普通 Manifest 读 manifestHash；Helix 侧字段仍叫 manifestHash。
+    manifest_hash = _artifact_hash(manifest)
     if not dataset_id or not version or not manifest_hash:
         return _safe_result("failed", "Manifest 缺少 datasetId/releaseVersion/manifestHash")
 

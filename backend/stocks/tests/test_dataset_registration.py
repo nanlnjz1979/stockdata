@@ -9,9 +9,11 @@ from datetime import date, datetime
 
 from django.test import SimpleTestCase
 
+from stocks.dataset_bundle import REQUIRED_BUNDLE_MEMBERS
 from stocks.dataset_manifest import DatasetSpec, build_manifest
 from stocks.dataset_publish import PublishedVersion
 from stocks.dataset_quality import PASSED, QualityReport
+from stocks.tests.bundle_fixture import make_test_bundle
 from stocks.dataset_registration import (
     RegistrationExportError,
     build_registration_request,
@@ -238,3 +240,47 @@ class ExportFromPublishedTests(SimpleTestCase):
         record = self._record(manifest, coverage_end=date(2024, 11, 30))
         with self.assertRaises(RegistrationExportError):
             export_registration_from_published(record, manifest)
+
+
+class BundleRegistrationTests(SimpleTestCase):
+    """组合清单没有 manifestHash/components，登记包必须改从 bundleHash/members 导出。"""
+
+    def test_registration_export_uses_bundle_hash(self):
+        bundle = make_test_bundle()
+        request = build_registration_request(bundle)
+        self.assertEqual(request["id"], "cn-all-in-one")
+        self.assertEqual(request["manifestHash"], bundle["bundleHash"])
+        self.assertEqual(request["schemaVersion"], "dataset-bundle-v1")
+        self.assertEqual(request["storageMode"], "bundle")
+        self.assertEqual(request["adjustmentMode"], "hfq")
+        self.assertEqual(set(request["componentCoverage"]),
+                         set(REQUIRED_BUNDLE_MEMBERS))
+
+    def test_bundle_manifest_json_is_embedded_whole(self):
+        bundle = make_test_bundle()
+        request = build_registration_request(bundle)
+        self.assertEqual(request["manifestJson"], bundle)
+        self.assertEqual(len(request["manifestJson"]["members"]), 6)
+
+    def test_bundle_declares_financial_point_in_time(self):
+        bundle = make_test_bundle()
+        request = build_registration_request(bundle)
+        self.assertTrue(request["pointInTime"]["financials"])
+        self.assertTrue(request["pointInTimeSupport"])
+
+    def test_export_from_published_bundle_uses_bundle_hash(self):
+        bundle = make_test_bundle()
+        record = PublishedVersion(
+            dataset_id=bundle["datasetId"],
+            version=bundle["releaseVersion"],
+            manifest_hash=bundle["bundleHash"],
+            coverage_start=date.fromisoformat(bundle["coverage"]["start"]),
+            coverage_end=date.fromisoformat(bundle["coverage"]["end"]),
+            quality_status=bundle["qualityStatus"],
+            storage_mode="bundle",
+            manifest_path="/tmp/x/bundle.json",
+            published_at=FIXED_TIME,
+        )
+        payload = export_registration_from_published(record, bundle)
+        self.assertEqual(payload["manifestHash"], bundle["bundleHash"])
+        self.assertEqual(payload["storageMode"], "bundle")
