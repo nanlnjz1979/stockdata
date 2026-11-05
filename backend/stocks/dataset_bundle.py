@@ -47,11 +47,14 @@ def _format_generated_at(value: Optional[datetime]) -> str:
 
 
 def bundle_release_version(generated_at: Optional[datetime]) -> str:
-    """产出 Bundle 的 releaseVersion，格式 YYYY-MM-DD-v1。"""
+    """产出 Bundle 的 releaseVersion，格式 YYYY-MM-DD-b1。
+
+    用 b 前缀与叶数据集的 ``-vN`` 修订号区分，避免同名版本号在版本表里混淆。
+    """
     moment = generated_at or datetime.now(CST)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=CST)
-    return f"{moment.date().isoformat()}-v1"
+    return f"{moment.date().isoformat()}-b1"
 
 
 def bundle_quality(members: List[Dict[str, Any]]) -> str:
@@ -77,11 +80,13 @@ def bundle_member_from_manifest(
     """从成员 Manifest 提取 Bundle 所需的字段。"""
     member = {
         "datasetId": manifest["datasetId"],
-        "releaseVersion": manifest["releaseVersion"],
+        "version": manifest["releaseVersion"],
         "manifestHash": manifest["manifestHash"],
-        "coverage": manifest["coverage"],
-        "qualityStatus": manifest["qualityStatus"],
         "role": role,
+        "required": True,
+        "coverage": dict(manifest["coverage"]),
+        "qualityStatus": manifest["qualityStatus"],
+        "storageMode": manifest.get("storageMode", "current_view"),
     }
     if market:
         member["market"] = market
@@ -266,9 +271,14 @@ def verify_dataset_bundle(bundle: Mapping[str, Any]) -> None:
             f"marketSelection 必须为 {expected_market_selection!r}，实际为 {bundle['marketSelection']!r}"
         )
     
-    # 检查质量状态
+    # 检查质量状态：任一成员被阻断，组合包同样不可发布
     if bundle["qualityStatus"] == "blocked":
         raise ManifestError("Bundle 的质量状态不得为 blocked")
+    for member in members:
+        if member.get("qualityStatus") == "blocked":
+            raise ManifestError(
+                f"成员 {member.get('datasetId')} 的质量状态为 blocked，组合包不可发布"
+            )
     
     # 检查覆盖范围一致性
     coverage_start = date.fromisoformat(bundle["coverage"]["start"])
