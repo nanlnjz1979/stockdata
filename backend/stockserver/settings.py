@@ -6,6 +6,7 @@
 """
 
 import os
+import tempfile
 from pathlib import Path
 
 # 禁用代理设置
@@ -172,6 +173,13 @@ DATABASES = {
         'NAME': BASE_DIR / 'db.sqlite3',
         'OPTIONS': {
             'timeout': 20,
+        },
+        # Django 默认给 SQLite 测试库使用 ``cache=shared`` 内存库。该模式
+        # 无法启用 WAL，并发 UPDATE 会直接抛 "database table is locked"
+        # （SQLITE_LOCKED，busy timeout 不生效），与生产文件库的行为不同。
+        # 使用进程隔离的临时文件，才能真正覆盖调度线程与任务线程的并发路径。
+        'TEST': {
+            'NAME': Path(tempfile.gettempdir()) / f'stockdata-test-{os.getpid()}.sqlite3',
         },
     }
 }

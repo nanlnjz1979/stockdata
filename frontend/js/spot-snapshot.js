@@ -43,6 +43,31 @@
   let loading = false;
   let lastPayload = null;
 
+  // 补抓目标日期默认填今天：用户点「补抓」多半就是要补当天，
+  // 空着还得先去日历里点一下才能用。用本地时区的年月日——toISOString()
+  // 会按 UTC 换算，在东八区凌晨会被算成前一天。
+  function todayLocal(){
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${now.getFullYear()}-${month}-${day}`;
+  }
+
+  function initTargetDateDefault(){
+    if (!targetDateInput) return;
+    if (!targetDateInput.value) targetDateInput.value = todayLocal();
+    // 补抓按钮的 title 跟着日期走，鼠标悬停就能看到将要补哪一天
+    const syncTitle = () => {
+      if (generateBtn) {
+        generateBtn.title = targetDateInput.value
+          ? `补抓 ${targetDateInput.value} 的全市场日终快照`
+          : '补抓全市场日终快照';
+      }
+    };
+    syncTitle();
+    targetDateInput.addEventListener('change', syncTitle);
+  }
+
   function stateLabel(state){
     return STATE_LABELS[state] || ['未知', 'neutral'];
   }
@@ -237,5 +262,6 @@
   const updateTab = document.querySelector('.sidebar .tab[data-target="update"]');
   if (updateTab) updateTab.addEventListener('click', () => load({ silent: true }));
 
+  initTargetDateDefault();
   load();
 })();

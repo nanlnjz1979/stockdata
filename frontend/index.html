@@ -1019,6 +1019,7 @@
                   <div class="scan-metric is-success"><strong id="scanPassed">—</strong><span>通过</span></div>
                   <div class="scan-metric"><strong id="scanWarning">—</strong><span>警告</span></div>
                   <div class="scan-metric is-danger"><strong id="scanFailed">—</strong><span>失败问题</span></div>
+                  <div class="scan-metric"><strong id="scanExplained">—</strong><span>已解释</span></div>
                   <div class="scan-metric">
                     <strong id="scanPassRate">—</strong>
                     <span>通过率</span>
@@ -1038,6 +1039,7 @@
                     <option value="">全部</option>
                     <option value="warning">警告</option>
                     <option value="failed">失败问题</option>
+                    <option value="info">已解释</option>
                   </select>
                   <button class="btn outline" id="scanExportBtn" type="button" disabled>导出 CSV</button>
                   <button class="btn outline" id="scanRepairBtn" type="button" disabled
@@ -1046,15 +1048,15 @@
               </div>
               <div id="scanFindingsEmpty" class="status">暂无问题记录</div>
               <div style="max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; display: none;" id="scanFindingsContainer">
-                <table class="table" style="width: 100%; border-collapse: collapse;">
+                <table class="table scan-findings-table" style="width: 100%; border-collapse: collapse;">
                   <thead>
                     <tr>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">代码</th>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">名称</th>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">状态</th>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">严重度</th>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">记录数</th>
-                      <th style="position: sticky; top: 0; background: var(--panel-stock); padding: 8px; text-align: left;">问题</th>
+                      <th>代码</th>
+                      <th>名称</th>
+                      <th>状态</th>
+                      <th>严重度</th>
+                      <th>记录数</th>
+                      <th>问题</th>
                     </tr>
                   </thead>
                   <tbody id="scanFindingsTable"></tbody>
@@ -1229,7 +1231,7 @@
 
             <footer class="csv-scan-footnote">
               <span><i class="ri-information-line" aria-hidden="true"></i>硬失败：缺列、无法解析、代码/日期不一致、OHLC 逻辑错误。</span>
-              <span>警告：额外列、日期乱序、疑似未复权跳变、量价关系异常、零成交量。</span>
+              <span>警告：额外列、日期乱序、疑似价格跳变、量价关系异常、零成交量（仅检查 2020 年后）。</span>
             </footer>
           </div>
 
@@ -1267,6 +1269,42 @@
               <button class="btn outline" id="manualRefreshBtn"><i class="ri-refresh-line"></i>立即刷新</button>
             </div>
           </div>
+
+          <section class="card core-increment-card" id="coreIncrementalCard" aria-labelledby="coreIncrementalTitle">
+            <div class="core-increment-card-head">
+              <div class="core-increment-card-copy">
+                <div class="core-increment-kicker">
+                  <span class="core-increment-icon"><i class="ri-flashlight-line" aria-hidden="true"></i></span>
+                  <span>核心日线 · 一键生成</span>
+                </div>
+        <h3 id="coreIncrementalTitle">一键更新股票、指数日线、ETF 日线、申万指数和股票复权因子</h3>
+                <p>先检查并同步停牌名单；股票日线、指数日线、ETF 日线、股票复权因子只入队，不启动下载，申万指数启动自身增量采集；停牌股票不生成行情任务。</p>
+                <p class="core-increment-scope-note">
+                  ETF 复权因子每周六 19:30 自动刷新，指数成份半年调样一次（非周六不生成），两项都不在一键更新范围内，按各自节奏单独更新。
+                </p>
+              </div>
+              <button class="btn incremental core-increment-generate" id="coreIncrementalGenerate" type="button">
+                <i class="ri-magic-line" aria-hidden="true"></i>
+                <span>一键更新核心增量</span>
+              </button>
+            </div>
+            <div class="core-increment-flow" aria-label="核心增量生成顺序">
+              <span><b>1</b> 停牌名单检查</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+              <span><b>2</b> 股票日线</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+              <span><b>3</b> 指数日线</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+              <span><b>4</b> ETF 日线</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+              <span><b>5</b> 申万指数</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+              <span><b>6</b> 股票复权因子</span>
+            </div>
+            <p class="core-increment-status" id="coreIncrementalStatus" role="status">
+              点击后先预览数量，确认后再生成任务。
+            </p>
+          </section>
 
           <section class="card incremental-closure" id="incrementalClosure" aria-labelledby="incrementalClosureTitle" aria-busy="true">
             <div class="incremental-closure-head">
@@ -1616,140 +1654,353 @@
             <div class="pending-total" id="queuePendingTotal"></div>
           </div>
 
-          <div class="section-subhead">增量更新<span class="subhint">按缺口生成任务 · 由上面启动的队列执行</span></div>
-          <div class="grid grid-3">
-            <div class="card" id="updateStockDailyCard">
-              <h3>股票日线更新<i class="ri-question-line card-info" data-info-key="stock_daily" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
-              <div class="freshness" data-freshness="stock_daily">数据最新：--</div>
-              <div class="pending-load" data-pending="stock_daily"></div>
-              <div class="mini-load" data-mini-load="stock_daily"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateStockDaily" type="button" title="按每只股票已有最新日期补到今天，只生成有缺口的任务。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
-                  生成增量任务
-                </button>
+          <div class="card suspension-status-card" id="suspensionStatusCard">
+            <div class="suspension-status-head">
+              <div>
+                <h3>停牌名单 · 新浪实时行情</h3>
+                <p>下载任务将跳过名单内股票；采集失败不会清空已有名单。</p>
               </div>
-              <div id="updateStockDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+              <button class="btn outline" id="suspensionStatusSync" type="button">
+                <i class="ri-refresh-line" aria-hidden="true"></i>
+                立即同步
+              </button>
             </div>
-            <div class="card" id="updateIndexDailyCard">
-              <h3>指数日线更新<i class="ri-question-line card-info" data-info-key="index_daily" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
-              <div class="freshness" data-freshness="index_daily">数据最新：--</div>
-              <div class="pending-load" data-pending="index_daily"></div>
-              <div class="mini-load" data-mini-load="index_daily"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateIndexDaily" type="button" title="新浪一次返回全部历史，按最新日期截断后写 CSV。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
-                  生成增量任务
-                </button>
-              </div>
-              <div id="updateIndexDailyStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
-            </div>
-            <div class="card" id="updateEtfCard">
-              <h3>ETF 日线更新<i class="ri-question-line card-info" data-info-key="etf_daily" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
-              <div class="freshness" data-freshness="etf_daily">数据最新：--</div>
-              <div class="freshness" id="etfCoverage">历史覆盖：--</div>
-              <div class="pending-load" data-pending="etf_daily"></div>
-              <div class="mini-load" data-mini-load="etf_daily"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateEtf" type="button" title="按每只 ETF 已有数据补到今天，写 CSV 后队列跑空时自动装载。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
-                  生成增量任务
-                </button>
-              </div>
-              <div id="updateEtfStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+            <dl class="suspension-status-summary" aria-live="polite">
+              <div><dt>交易日</dt><dd id="suspensionStatusDate">-</dd></div>
+              <div><dt>停牌数量</dt><dd id="suspensionStatusCount">-</dd></div>
+              <div><dt>来源</dt><dd>AkShare 新浪</dd></div>
+            </dl>
+            <p id="suspensionStatusCodes" class="suspension-status-codes">正在读取停牌名单</p>
+            <p id="suspensionStatusMessage" class="suspension-status-message" role="status">下载任务将跳过停牌股票</p>
+          </div>
 
-              <hr class="manual-job-divider" />
-              <div class="task-actions backfill-actions">
-                <label class="manual-job-field">
-                  <span>回填起点</span>
-                  <input type="date" id="etfBackfillStart" class="input" value="2015-01-01" />
-                </label>
-                <button class="btn incremental outline" id="etfBackfill" type="button" title="全量回填：每只 ETF 一律从起点拉全量历史（同日覆盖、不会重复入库）。首次建库或历史缺失时用；1700 余只耗时较长">
-                  全量回填
-                </button>
+          <div class="section-subhead update-subhead">
+            <span class="update-subhead-title">增量更新</span>
+            <span class="subhint">按缺口生成任务 · 由上面启动的队列执行</span>
+            <span class="update-subhead-count">8 项</span>
+          </div>
+          <div class="grid grid-3 update-grid">
+            <div class="card update-card" id="updateStockDailyCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-line-chart-line" aria-hidden="true"></i></span>
+                <h3>股票日线更新<i class="ri-question-line card-info" data-info-key="stock_daily" title="按每只股票本地已有的最新日期补到今天，只生成有缺口的任务。4800 余只股票逐只抓取，耗时取决于缺口天数"></i></h3>
               </div>
-              <div id="etfBackfillStatus" class="status" style="margin-top:8px;">历史缺失时用；与增量互不影响</div>
-            </div>
-            <div class="card" id="updateFactorCard">
-              <h3>复权因子更新<i class="ri-question-line card-info" data-info-key="fq_factor" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
-              <div class="freshness" data-freshness="fq_factor">股票因子：--</div>
-              <div class="pending-load" data-pending="fq_factor"></div>
-              <div class="freshness" data-freshness="etf_fq_factor" data-freshness-label="ETF 复权因子">ETF 复权因子：--</div>
-              <div class="pending-load" data-pending="etf_fq_factor"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateAdjustFactor" type="button" title="股票复权因子：逐只抓取写 CSV，队列跑空后自动装载。只入队不执行">
-                  股票因子刷新
-                </button>
-                <button class="btn incremental outline" id="etfFactors" type="button" title="ETF 复权因子：抓前/后复权价换算成因子，写 CSV 快照后同步装载。每只要抓两份行情，1700 余只耗时较长">
-                  ETF 因子刷新
-                </button>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="stock_daily">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="stock_daily">--</span>
+                </div>
               </div>
-              <div id="updateAdjustFactorStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
-              <div id="etfFactorsStatus" class="status" style="margin-top:4px;"></div>
-              <div id="etfFactorsProgress" class="manual-job-progress"></div>
+              <div class="mini-load" data-mini-load="stock_daily"></div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateStockDaily" type="button" title="按每只股票已有最新日期补到今天，只生成有缺口的任务。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                    生成增量任务
+                  </button>
+                </div>
+                <div id="updateStockDailyStatus" class="status update-status">尚未生成任务</div>
+              </div>
             </div>
-            <div class="card" id="updateFinancialDataCard">
-              <h3>财务数据更新<span class="card-badge manual">手动</span><i class="ri-question-line card-info" data-info-key="stock_fin" title="逐只抓取新浪三大报表，写 CSV 后队列跑空时自动装载进 stock_fin。财务数据一季更新一次，因此只支持手动触发，不做每日调度"></i></h3>
-              <div class="freshness" data-freshness="stock_fin">数据最新：--</div>
-              <div class="status financial-last-run" id="financialDataLastRun" style="margin-top:4px;">上次抓取：--</div>
-              <div class="pending-load" data-pending="stock_fin"></div>
+            <div class="card update-card" id="updateIndexDailyCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-bar-chart-2-line" aria-hidden="true"></i></span>
+                <h3>指数日线更新<i class="ri-question-line card-info" data-info-key="index_daily" title="新浪接口一次返回全部历史，本地按每个指数的最新日期截断后写 CSV，队列跑空时自动装载进 index_daily，已入库的区间不会重复抓"></i></h3>
+              </div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="index_daily">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="index_daily">--</span>
+                </div>
+              </div>
+              <div class="mini-load" data-mini-load="index_daily"></div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateIndexDaily" type="button" title="新浪一次返回全部历史，按最新日期截断后写 CSV。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                    生成增量任务
+                  </button>
+                </div>
+                <div id="updateIndexDailyStatus" class="status update-status">尚未生成任务</div>
+              </div>
+            </div>
+            <div class="card update-card" id="updateEtfCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-funds-line" aria-hidden="true"></i></span>
+                <h3>ETF 日线更新<i class="ri-question-line card-info" data-info-key="etf_daily" title="按每只 ETF 已有数据补到今天，写 CSV 后由队列跑空时自动装载进 etf_daily。数据源：新浪（东财兜底），接口故障时仍可更新。1700 余只逐只抓取"></i></h3>
+              </div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="etf_daily">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">历史覆盖</span>
+                  <span class="update-meta-value freshness" id="etfCoverage">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="etf_daily">--</span>
+                </div>
+              </div>
+              <div class="mini-load" data-mini-load="etf_daily"></div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateEtf" type="button" title="按每只 ETF 已有数据补到今天，写 CSV 后队列跑空时自动装载。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
+                    生成增量任务
+                  </button>
+                </div>
+                <div id="updateEtfStatus" class="status update-status">尚未生成任务</div>
+                <div class="update-subaction">
+                  <div class="update-subaction-head">
+                    <span class="update-subaction-title">全量回填</span>
+                    <span class="update-subaction-hint">历史缺失时用；与增量互不影响</span>
+                    <label class="manual-job-field update-subaction-date">
+                      <span>起点</span>
+                      <input type="date" id="etfBackfillStart" class="input" value="2015-01-01" />
+                    </label>
+                    <button class="btn incremental outline" id="etfBackfill" type="button" title="全量回填：每只 ETF 一律从起点拉全量历史（同日覆盖、不会重复入库）。首次建库或历史缺失时用；1700 余只耗时较长">
+                      全量回填
+                    </button>
+                  </div>
+                  <div id="etfBackfillStatus" class="status update-status update-status-sub"></div>
+                </div>
+              </div>
+            </div>
+            <div class="card update-card" id="updateFactorCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-percent-line" aria-hidden="true"></i></span>
+                <h3>复权因子更新<i class="ri-question-line card-info" data-info-key="fq_factor" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
+              </div>
+              <div class="update-meta-table">
+                <div class="update-meta-tr is-head">
+                  <span class="update-meta-td">数据集</span>
+                  <span class="update-meta-td">数据最新</span>
+                  <span class="update-meta-td">待装载</span>
+                </div>
+                <div class="update-meta-tr">
+                  <span class="update-meta-td">股票因子</span>
+                  <span class="update-meta-td freshness" data-freshness="fq_factor">--</span>
+                  <span class="update-meta-td pending-load" data-pending="fq_factor">--</span>
+                </div>
+                <div class="update-meta-tr">
+                  <span class="update-meta-td">ETF 复权因子</span>
+                  <span class="update-meta-td freshness" data-freshness="etf_fq_factor" data-freshness-label="ETF 复权因子">--</span>
+                  <span class="update-meta-td pending-load" data-pending="etf_fq_factor">--</span>
+                </div>
+              </div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateAdjustFactor" type="button" title="股票复权因子：逐只抓取写 CSV，队列跑空后自动装载。只入队不执行">
+                    股票因子刷新
+                  </button>
+                  <button class="btn incremental outline" id="etfFactors" type="button" title="ETF 复权因子：抓前/后复权价换算成因子，写 CSV 快照后同步装载。每只要抓两份行情，1700 余只耗时较长">
+                    ETF 因子刷新
+                  </button>
+                </div>
+                <div id="updateAdjustFactorStatus" class="status update-status">尚未生成任务</div>
+                <div id="etfFactorsStatus" class="status update-status update-status-sub"></div>
+                <div id="etfFactorsProgress" class="manual-job-progress"></div>
+              </div>
+            </div>
+            <div class="card update-card" id="updateFinancialDataCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-bank-card-line" aria-hidden="true"></i></span>
+                <h3>财务数据更新<span class="card-badge manual">手动</span><i class="ri-question-line card-info" data-info-key="stock_fin" title="逐只抓取新浪三大报表，写 CSV 后队列跑空时自动装载进 stock_fin。财务数据一季更新一次，因此只支持手动触发，不做每日调度"></i></h3>
+              </div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="stock_fin">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">上次抓取</span>
+                  <span class="update-meta-value status financial-last-run" id="financialDataLastRun">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="stock_fin">--</span>
+                </div>
+              </div>
               <div class="mini-load" data-mini-load="stock_fin"></div>
-              <div class="financial-actions">
-                <div class="financial-action">
-                  <div class="financial-action-head">
-                    <span class="financial-action-title">增量刷新</span>
-                    <span class="financial-action-hint" id="financialIncrementalHint">只抓报告期落后的股票</span>
+              <div class="update-card-foot">
+                <div class="update-action">
+                  <div class="update-action-copy">
+                    <span class="update-action-title">增量刷新</span>
+                    <span class="update-action-hint" id="financialIncrementalHint">只抓报告期落后的股票</span>
                   </div>
                   <button class="btn incremental" id="updateFinancialDataIncremental" type="button" title="只抓本地最新报告期落后于新浪最新报告期的股票。只入队不执行；到「任务队列更新」里启动队列后才开始抓取">
                     生成增量任务
                   </button>
                 </div>
-                <div class="financial-action">
-                  <div class="financial-action-head">
-                    <span class="financial-action-title">全量重抓</span>
-                    <span class="financial-action-hint" id="financialFullHint">覆盖已有数据，首次接入或数据异常时使用</span>
+                <div class="update-action">
+                  <div class="update-action-copy">
+                    <span class="update-action-title">全量重抓</span>
+                    <span class="update-action-hint" id="financialFullHint">覆盖已有数据，首次接入或数据异常时使用</span>
                   </div>
                   <button class="btn once outline" id="updateFinancialDataFull" type="button" title="重新抓取全部股票的三大报表并覆盖已有数据。4983 只约 29GB 流量、耗时约 20 分钟。只入队不执行">
                     生成全量任务
                   </button>
                 </div>
+                <div id="updateFinancialDataStatus" class="status update-status">尚未生成任务</div>
               </div>
-              <div id="updateFinancialDataStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
             </div>
-            <div class="card" id="updateIndexComponentsCard">
-              <h3>指数成份更新<i class="ri-question-line card-info" data-info-key="stock_index" title="逐指数抓取成份股写 CSV，队列跑空后自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
-              <div class="freshness" data-freshness="stock_index">数据最新：--</div>
-              <div class="pending-load" data-pending="stock_index"></div>
-              <div class="mini-load" data-mini-load="stock_index"></div>
-              <div class="task-actions">
-                <button class="btn incremental" id="updateIndexComponents" type="button" title="逐指数抓取成份股写 CSV，队列跑空后自动装载。只入队不执行">
-                  生成补缺任务
-                </button>
-                <label class="refresh-option" title="默认只补缺失的指数；勾选后重新抓取全部指数（耗时更长）">
-                  <input type="checkbox" id="indexComponentsRefresh" />
-                  <span>强制刷新</span>
-                </label>
+            <div class="card update-card" id="updateIndexComponentsCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-stack-line" aria-hidden="true"></i></span>
+                <h3>指数成份更新<i class="ri-question-line card-info" data-info-key="stock_index" title="逐指数抓取成份股写 CSV，队列跑空时自动装载进 stock_index。默认只补本地缺失的指数；勾选强制刷新则重抓全部"></i></h3>
               </div>
-              <div id="updateIndexComponentsStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="stock_index">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="stock_index">--</span>
+                </div>
+              </div>
+              <div class="mini-load" data-mini-load="stock_index"></div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateIndexComponents" type="button" title="逐指数抓取成份股写 CSV，队列跑空时自动装载。只入队不执行">
+                    生成补缺任务
+                  </button>
+                  <label class="refresh-option" title="默认只补缺失的指数；勾选后重新抓取全部指数（耗时更长）">
+                    <input type="checkbox" id="indexComponentsRefresh" />
+                    <span>强制刷新</span>
+                  </label>
+                </div>
+                <div id="updateIndexComponentsStatus" class="status update-status">尚未生成任务</div>
+              </div>
+            </div>
+            <div class="card update-card" id="updateSwIndexCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-bar-chart-grouped-line" aria-hidden="true"></i></span>
+                <h3>申万指数更新<i class="ri-question-line card-info" data-info-key="sw_index" title="按每个申万指数本地已有的最新日期补到最新交易日，覆盖申万一级/二级/三级行业指数与风格指数。只追加缺失区间，不覆盖已有历史数据"></i></h3>
+              </div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">数据最新</span>
+                  <span class="update-meta-value freshness" data-freshness="sw_index">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">待装载</span>
+                  <span class="update-meta-value pending-load" data-pending="sw_index">--</span>
+                </div>
+              </div>
+              <div class="mini-load" data-mini-load="sw_index"></div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateSwIndex" type="button" title="按每个申万指数已有最新日期补到最新交易日。只追加缺失区间，不覆盖已有历史数据；申万采集会在后台直接启动">
+                    启动增量更新
+                  </button>
+                </div>
+                <div id="updateSwIndexStatus" class="status update-status">尚未启动申万增量</div>
+              </div>
+            </div>
+            <div class="card update-card" id="updateSwCongestionCard">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-pulse-line" aria-hidden="true"></i></span>
+                <h3>申万行业拥挤度<span class="card-badge manual">手动</span><i class="ri-question-line card-info" title="先检查目标交易日的股票日线、申万行业归属和二级行业映射；检查通过后，在后台重算全部历史拥挤度"></i></h3>
+              </div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">目标交易日</span>
+                  <span class="update-meta-value" id="swCongestionTargetDate">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">日线最新</span>
+                  <span class="update-meta-value" id="swCongestionStockDailyLatest">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">覆盖区间</span>
+                  <span class="update-meta-value" id="swCongestionCoverage">--</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">行业匹配率</span>
+                  <span class="update-meta-value" id="swCongestionMappingRate">--</span>
+                </div>
+              </div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn incremental" id="updateSwCongestion" type="button" title="立即检查源数据；完整时提交全历史重算，不完整时只返回缺失项，不启动任务">
+                    检查并立即重算
+                  </button>
+                </div>
+                <div id="updateSwCongestionStatus" class="status update-status" aria-live="polite">尚未检查</div>
+                <div id="swCongestionCheckResult" class="sw-congestion-check-result" role="alert" hidden>
+                  <div class="sw-congestion-check-result-head">
+                    <strong id="swCongestionCheckSummary">检查未通过</strong>
+                    <span id="swCongestionCheckCount" class="sw-congestion-check-count"></span>
+                  </div>
+                  <ul id="swCongestionIssues" class="sw-congestion-issues"></ul>
+                  <p id="swCongestionCheckHint" class="sw-congestion-check-hint"></p>
+                </div>
+                <div id="swCongestionSourceState" class="status update-status update-status-sub" aria-live="polite">点击后先检查源数据完整性</div>
+              </div>
             </div>
           </div>
 
-          <div class="section-subhead">一次性更新<span class="subhint">首次建库、重建、发布 · 不判断缺口</span></div>
-          <div class="grid grid-3">
-            <div class="card">
-              <h3>股票日线 · 全量重建<i class="ri-question-line card-info" data-info-key="stock_daily_full" title="把全部股票日线重新抓一遍入队。耗时很长，只在首次建库或数据损坏后使用"></i></h3>
-              <div class="task-actions">
-                <button class="btn once outline" id="updateFull" type="button" title="把全部股票日线重新抓一遍入队。4800 余只全量重抓耗时很长。只入队不执行">
-                  生成全量任务
-                </button>
+          <div class="section-subhead update-subhead">
+            <span class="update-subhead-title">一次性更新</span>
+            <span class="subhint">首次建库、重建、发布 · 不判断缺口</span>
+            <span class="update-subhead-count">2 项</span>
+          </div>
+          <div class="grid grid-3 update-grid">
+            <div class="card update-card is-once">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-download-cloud-2-line" aria-hidden="true"></i></span>
+                <h3>股票日线 · 全量重建<i class="ri-question-line card-info" data-info-key="stock_daily_full" title="把全部股票日线重新抓一遍入队。耗时很长，只在首次建库或数据损坏后使用"></i></h3>
               </div>
-              <div id="updateFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">影响范围</span>
+                  <span class="update-meta-value">全部股票 · 重抓全部历史</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">适用场景</span>
+                  <span class="update-meta-value">首次建库、数据损坏后重来</span>
+                </div>
+              </div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn once outline" id="updateFull" type="button" title="把全部股票日线重新抓一遍入队。4800 余只全量重抓耗时很长。只入队不执行">
+                    生成全量任务
+                  </button>
+                </div>
+                <div id="updateFullStatus" class="status update-status">尚未生成任务</div>
+              </div>
             </div>
-            <div class="card">
-              <h3>指数日线 · 全量重建<i class="ri-question-line card-info" data-info-key="index_daily_full" title="把全部指数日线重新抓一遍入队，写 CSV 后由队列跑空时自动装载。新浪接口一次返回全部历史，指数数量不多，通常几分钟内完成"></i></h3>
-              <div class="task-actions">
-                <button class="btn once outline" id="updateIndexFull" type="button" title="把全部指数日线重新抓一遍入队，写 CSV 后队列跑空时自动装载。只入队不执行">
-                  生成全量任务
-                </button>
+            <div class="card update-card is-once">
+              <div class="update-card-head">
+                <span class="update-card-icon"><i class="ri-download-cloud-2-line" aria-hidden="true"></i></span>
+                <h3>指数日线 · 全量重建<i class="ri-question-line card-info" data-info-key="index_daily_full" title="把全部指数日线重新抓一遍入队，写 CSV 后由队列跑空时自动装载。新浪接口一次返回全部历史，指数数量不多，通常几分钟内完成"></i></h3>
               </div>
-              <div id="updateIndexFullStatus" class="status" style="margin-top:8px;">尚未生成任务</div>
+              <div class="update-meta">
+                <div class="update-meta-row">
+                  <span class="update-meta-label">影响范围</span>
+                  <span class="update-meta-value">全部指数 · 重抓全部历史</span>
+                </div>
+                <div class="update-meta-row">
+                  <span class="update-meta-label">适用场景</span>
+                  <span class="update-meta-value">首次建库、数据损坏后重来</span>
+                </div>
+              </div>
+              <div class="update-card-foot">
+                <div class="task-actions">
+                  <button class="btn once outline" id="updateIndexFull" type="button" title="把全部指数日线重新抓一遍入队，写 CSV 后队列跑空时自动装载。只入队不执行">
+                    生成全量任务
+                  </button>
+                </div>
+                <div id="updateIndexFullStatus" class="status update-status">尚未生成任务</div>
+              </div>
             </div>
           </div>
         </section>
@@ -2288,7 +2539,7 @@
                       <input id="stockEtfSearch" type="search" class="input" placeholder="搜索代码或名称" autocomplete="off" aria-label="搜索 ETF" />
                     </label>
                     <div class="stock-etf-chips" id="stockEtfMarketChips" role="group" aria-label="按市场筛选">
-                      <button class="stock-etf-chip is-active" type="button" data-etf-market="">全部</button>
+                      <button class="stock-etf-chip is-active" type="button" data-etf-market=">全部</button>
                       <button class="stock-etf-chip" type="button" data-etf-market="SH">沪市</button>
                       <button class="stock-etf-chip" type="button" data-etf-market="SZ">深市</button>
                     </div>
@@ -3131,6 +3382,34 @@
   </div>
 
   <div class="toast" id="toast" style="display:none"></div>
+
+  <div id="coreIncrementalDialog" class="core-increment-dialog" role="dialog" aria-modal="true"
+       aria-labelledby="coreIncrementalDialogTitle" hidden>
+    <div class="core-increment-dialog-panel">
+      <div class="core-increment-dialog-head">
+        <div>
+          <span class="core-increment-dialog-kicker" id="coreIncrementalDialogKicker">核心增量预览</span>
+          <h3 id="coreIncrementalDialogTitle">确认一键更新核心增量</h3>
+        </div>
+        <button class="core-increment-dialog-close" id="coreIncrementalClose" type="button" aria-label="关闭">
+          <i class="ri-close-line" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="core-increment-dialog-body">
+        <div class="core-increment-trade-date">
+          <span>目标交易日</span>
+          <strong id="coreIncrementalTradeDate">-</strong>
+          <small>停牌名单会先生效，再生成股票任务</small>
+        </div>
+        <div class="core-increment-stages" id="coreIncrementalStages" aria-live="polite"></div>
+        <div class="core-increment-result" id="coreIncrementalResult" hidden></div>
+      </div>
+      <div class="core-increment-dialog-actions">
+        <button class="btn outline" id="coreIncrementalCancel" type="button">取消</button>
+        <button class="btn incremental" id="coreIncrementalConfirm" type="button">开始检查并生成</button>
+      </div>
+    </div>
+  </div>
 
   <div id="archiveManifestDialog" class="archive-manifest-dialog" role="dialog" aria-modal="true" aria-labelledby="archiveManifestTitle" hidden>
     <div class="archive-manifest-panel">

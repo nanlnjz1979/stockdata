@@ -231,6 +231,106 @@ class IncrementalStatusApiTests(TestCase):
         self.assertEqual(noop['csv_status'], '无数据')
         self.assertEqual(noop['load_status'], '无需入库')
 
+    def test_legacy_no_components_failure_is_presented_as_no_data(self):
+        """旧进程把双源无成份记成失败；闭环应把它解释为无数据而不是下载故障。"""
+        self.make_task(
+            'legacy-no-components',
+            task_type='INDEX_COMPONENTS_Update',
+            status='失败',
+            ended_at=self.day + timedelta(hours=1),
+            error_message=(
+                '指数 480003 成份数据源异常: 指数 480003 csindex: '
+                'Excel file format cannot be determined, you must specify an engine manually. | '
+                "指数 480003 sina: 'NoneType' object has no attribute 'find'"
+            ),
+        )
+        self.make_task(
+            'real-network-error',
+            task_type='INDEX_COMPONENTS_Update',
+            status='失败',
+            ended_at=self.day + timedelta(hours=1),
+            error_message=(
+                '指数 480007 成份数据源异常: '
+                "HTTPSConnectionPool Max retries exceeded"
+            ),
+        )
+
+        body = self.request().json()
+        stock_index = next(
+            item for item in body['datasets']
+            if item['dataset_id'] == 'stock_index'
+        )
+        self.assertEqual(stock_index['no_data'], 1)
+        self.assertEqual(stock_index['download_failed'], 1)
+        self.assertEqual(stock_index['status'], '下载失败')
+
+        detail = self.request_items(dataset_id='stock_index')
+        legacy = next(
+            item for item in detail['items']
+            if item['task_id'] == 'legacy-no-components'
+        )
+        self.assertEqual(legacy['download_status'], '无数据')
+        self.assertEqual(legacy['csv_status'], '无数据')
+        self.assertEqual(legacy['load_status'], '无需入库')
+        self.assertEqual(legacy['error'], '')
+
+    def test_dataset_with_only_explainable_no_data_is_not_stuck_waiting(self):
+        self.make_task(
+            'only-no-components',
+            task_type='INDEX_COMPONENTS_Update',
+            status='失败',
+            ended_at=self.day + timedelta(hours=1),
+            error_message=(
+                '指数 480003 成份数据源异常: '
+                'Excel file format cannot be determined, you must specify an engine manually. | '
+                "'NoneType' object has no attribute 'find'"
+            ),
+        )
+
+        body = self.request().json()
+        stock_index = next(
+            item for item in body['datasets']
+            if item['dataset_id'] == 'stock_index'
+        )
+
+        self.assertEqual(stock_index['download_failed'], 0)
+        self.assertEqual(stock_index['no_data'], 1)
+        self.assertEqual(stock_index['status'], '无数据')
+
+    def test_load_status_is_single_source_for_blank_error_no_data_rows(self):
+        """0024 场景：失败行错误文本为空，只靠 load_status 也必须算无数据。"""
+        self.make_task(
+            'blank-error-no-data',
+            task_type='INDEX_COMPONENTS_Update',
+            status='失败',
+            ended_at=self.day + timedelta(hours=1),
+            load_status='no_data',
+        )
+        self.make_task(
+            'real-ssl',
+            task_type='INDEX_COMPONENTS_Update',
+            status='失败',
+            ended_at=self.day + timedelta(hours=1),
+            error_message='HTTPSConnectionPool Max retries exceeded',
+        )
+
+        body = self.request().json()
+        stock_index = next(
+            item for item in body['datasets']
+            if item['dataset_id'] == 'stock_index'
+        )
+        self.assertEqual(stock_index['no_data'], 1)
+        self.assertEqual(stock_index['download_failed'], 1)
+
+        detail = self.request_items(dataset_id='stock_index')
+        row = next(
+            item for item in detail['items']
+            if item['task_id'] == 'blank-error-no-data'
+        )
+        self.assertEqual(row['download_status'], '无数据')
+        self.assertEqual(row['csv_status'], '无数据')
+        self.assertEqual(row['error'], '')
+
     def test_download_success_load_failure_is_not_counted_as_loaded(self):
         self.make_task(
             'load-failed', status='成功', ended_at=self.day + timedelta(hours=1),

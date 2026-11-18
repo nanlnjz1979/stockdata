@@ -13,6 +13,7 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         super().setUpClass()
         cls.html = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
         cls.js = (FRONTEND_DIR / 'js' / 'status-update.js').read_text(encoding='utf-8')
+        cls.ui_js = (FRONTEND_DIR / 'js' / 'integrity-scan-ui.js').read_text(encoding='utf-8')
         cls.css = (FRONTEND_DIR / 'styles.css').read_text(encoding='utf-8')
 
     def test_panel_exposes_status_progress_stage_and_metric_nodes(self):
@@ -36,6 +37,7 @@ class IntegrityScanUiContractTests(SimpleTestCase):
             'scanPassed',
             'scanWarning',
             'scanFailed',
+            'scanExplained',
             'scanPassRate',
             'scanPassRateHint',
             'scanSyncNotice',
@@ -53,6 +55,7 @@ class IntegrityScanUiContractTests(SimpleTestCase):
         self.assertIn('>全部</option>', self.html)
         self.assertIn('>警告</option>', self.html)
         self.assertIn('>失败问题</option>', self.html)
+        self.assertIn('>已解释</option>', self.html)
 
     def test_helper_module_loads_before_status_update(self):
         helper = "js/integrity-scan-ui.js"
@@ -105,13 +108,25 @@ class IntegrityScanUiContractTests(SimpleTestCase):
             "severityFilter.addEventListener('change'",
             'IntegrityScanUI.findingView(finding)',
             'data-scan-issue-toggle',
-            '本次巡检没有发现问题',
-            '该次运行尚未产生巡检结果',
+            'IntegrityScanUI.findingsEmptyMessage(',
+            'IntegrityScanUI.passRateHintText(',
             '加载问题明细失败，请重试',
             'severity=${encodeURIComponent(severity)}',
         ):
             with self.subTest(token=token):
                 self.assertIn(token, self.js)
+
+        # 空态文案已抽到可单测的纯函数模块：失败且零 finding 时必须说清
+        # 「没查成」，不能再硬编码成「本次巡检没有发现问题」。
+        self.assertNotIn('本次巡检没有发现问题', self.js)
+        for token in (
+            '本次巡检没有发现问题',
+            '该次运行尚未产生巡检结果',
+            '本次巡检未完成，问题明细不可用',
+            '检查未成功执行，通过率不可计算',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, self.ui_js)
 
     def test_scan_panel_has_responsive_theme_safe_styles(self):
         for selector in (

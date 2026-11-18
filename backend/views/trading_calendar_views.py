@@ -20,10 +20,78 @@ from stocks.trading_calendar import (
     serialize_calendar_task,
 )
 
+from stocks.trading_calendar import (
+    CalendarArgumentError,
+    CalendarOutOfCoverage,
+    CalendarSnapshotChanged,
+    CalendarSyncError,
+    get_calendar_days,
+)
+
 logger = logging.getLogger(__name__)
 # 同步任务的函数路径与展示名；TaskRun.func 以此筛选本任务的历次记录
 SYNC_FUNCTION = "stocks.tasks.trading_calendar.sync_trading_calendar_job"
 SYNC_TASK_NAME = "手动同步交易日历"
+
+CONTRACT_VERSION = "1.0.0"
+
+
+class TradingCalendarDaysView(APIView):
+    """逐日交易日历只读查询（供 Helix 模拟器消费，私网访问）。
+
+    GET /api/stocks/trading-calendar/days?market=CN_A&start=YYYY-MM-DD&end=YYYY-MM-DD[&snapshotId=...]
+
+    返回合同版本、快照元信息与区间内每个自然日一条的日历。参数非法 400，超出覆盖 422，
+    快照冲突 409，无快照或查询失败 503；不暴露 ClickHouse 表名与数据库对象。
+    """
+
+    def get(self, request):
+        market = request.query_params.get("market", "CN_A")
+        start = request.query_params.get("start")
+        end = request.query_params.get("end")
+        snapshot_id = request.query_params.get("snapshotId")
+        if snapshot_id == "":
+            snapshot_id = None
+        try:
+            result = get_calendar_days(
+                market=market, start=start, end=end, snapshot_id=snapshot_id)
+        except CalendarArgumentError as exc:
+            return Response(_error(CONTRACT_VERSION, "INVALID_ARGUMENT", str(exc)),
+                            status=status.HTTP_400_BAD_REQUEST)
+        except CalendarOutOfCoverage as exc:
+            return Response(_error(CONTRACT_VERSION, "TRADING_CALENDAR_OUT_OF_COVERAGE", str(exc)),
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+        except CalendarSnapshotChanged as exc:
+            return Response(_error(CONTRACT_VERSION, "TRADING_CALENDAR_SNAPSHOT_CHANGED", str(exc)),
+                            status=status.HTTP_409_CONFLICT)
+        except CalendarSyncError as exc:
+            logger.warning("交易日历逐日查询失败: %s", exc)
+            return Response(_error(CONTRACT_VERSION, "TRADING_CALENDAR_UNAVAILABLE", str(exc)),
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except Exception:
+            logger.exception("交易日历逐日查询未预期失败")
+            return Response(_error(CONTRACT_VERSION, "TRADING_CALENDAR_UNAVAILABLE", "交易日历暂不可用"),
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        return Response({
+            "contractVersion": CONTRACT_VERSION,
+            "success": True,
+            "market": market,
+            "snapshotId": result["snapshot_id"],
+            "coverageStart": result["coverage_start"],
+            "coverageEnd": result["coverage_end"],
+            "publishedAt": result["published_at"],
+            "days": result["days"],
+        })
+
+
+def _error(contract_version, code, message):
+    return {
+        "contractVersion": contract_version,
+        "success": False,
+        "code": code,
+        "message": message,
+    }
 
 
 class TradingCalendarView(APIView):

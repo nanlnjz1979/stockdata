@@ -679,6 +679,26 @@ def etf_daily_job(start=None) -> str:
             _progress['phase'] = 'done'
 
 
+def _sync_missing_factors() -> str:
+    """给「有日线但完全没有因子」的 ETF 补抓复权因子，返回结果说明。
+
+    只补真正缺因子的代码（``_missing_factor_codes``），不做全量重抓。
+    补不到不算失败——下个周期的 19:30 定时刷新会再试一次。
+    """
+    try:
+        from stocks.tasks.etf_factors import _factor_health, refresh_factors
+
+        missing, codes = _factor_health()
+        if not missing or not codes:
+            return '复权因子覆盖完整'
+        result = refresh_factors(codes=codes)
+        failed = result.get('failed') or 0
+        return f'补抓复权因子 {len(codes)} 只，失败 {failed} 只'
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[ETF] 补抓复权因子失败: %s', exc)
+        return f'补抓复权因子失败: {exc}'
+
+
 class EtfUpdateTask(BaseTask):
     """ETF 日线增量更新（队列任务，与 INDEX_Update 同一套模式）。
 
@@ -707,8 +727,14 @@ class EtfUpdateTask(BaseTask):
             return {}
 
     def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict] = None,
-                 priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
+                 priority: int = 1, conn=None, dry_run: bool = False,
+                 fast_preview: bool = False) -> Dict[str, int]:
         """扫描 ETF 代码与库内最新日期，为有增量区间的 ETF 入队。
+
+        ``fast_preview=True`` 仅由「核心日线·一键生成」预览传入：直接读本地
+        ``etf_info`` 目录，跳过耗时的外部列表刷新；任何 dry_run 都不再写
+        ``etf_info``（预览此前有写库副作用，属于契约违例）。正式生成的列表
+        刷新与落库逻辑不变。
 
         ``params.backfill=True`` 时改为真全量回填：每只 ETF 一律从 ``start``
         （缺省 2015-01-01）开始入队，不再从「库里最新日期+1」截断——此前页面
@@ -729,15 +755,30 @@ class EtfUpdateTask(BaseTask):
             conn = get_conn()
         try:
             codes = None
-            try:
-                info_rows = fetch_etf_list()
-                save_etf_info(conn, info_rows)
-                codes = [row["code"] for row in info_rows]
-                logger.info("[ETF任务生成] 列表刷新完成，共 %d 只", len(codes))
-            except Exception as exc:
-                # 列表接口偶发代理/限流失败，退化为按 etf_info 已有代码继续
-                logger.warning("[ETF任务生成] 列表刷新失败，改用 etf_info 已有代码: %s", exc)
-                codes = _known_codes(conn)
+            if dry_run and fast_preview:
+                # 预览只读本地目录：外部列表接口实测 45s+，是预览的主要耗时；
+                # 本地 etf_info 由正式生成/18:30 调度刷新，作为快照足够统计任务数。
+                try:
+                    codes = _known_codes(conn)
+                except Exception as exc:
+                    logger.warning("[ETF任务生成] 预览读取 etf_info 失败: %s", exc)
+                if codes:
+                    logger.info(
+                        "[ETF任务生成] 预览使用本地 etf_info 目录，共 %d 只", len(codes)
+                    )
+            if not codes:
+                try:
+                    info_rows = fetch_etf_list()
+                    # 预览绝不写库：此前 dry_run 也会 INSERT etf_info，与
+                    # 「只统计不入队」的承诺不符。
+                    if not dry_run:
+                        save_etf_info(conn, info_rows)
+                    codes = [row["code"] for row in info_rows]
+                    logger.info("[ETF任务生成] 列表刷新完成，共 %d 只", len(codes))
+                except Exception as exc:
+                    # 列表接口偶发代理/限流失败，退化为按 etf_info 已有代码继续
+                    logger.warning("[ETF任务生成] 列表刷新失败，改用 etf_info 已有代码: %s", exc)
+                    codes = _known_codes(conn)
             existing = latest_dates(conn, codes)
         finally:
             if own_conn and conn:
@@ -846,7 +887,16 @@ class EtfUpdateTask(BaseTask):
 
     @classmethod
     def finalize(cls, stats: Optional[Dict] = None, task_ids=None) -> Optional[str]:
-        """队列跑空后把 data/etf_daily_append 装载进 ClickHouse。"""
+        """队列跑空后把 data/etf_daily_append 装载进 ClickHouse。
+
+        装载完成后补一次因子同步：新上市 ETF 的日线会先于因子进库
+        （18:30 装日线、19:30 才刷因子），这段窗口里
+        ``etf_daily_qfq_v`` / ``etf_daily_hfq_v`` 因为 ASOF JOIN 找不到因子
+        而丢掉那几行，于是数据集质量检查报「复权视图缺少 raw 的复权键」
+        （2026-11-06 实测 158081 创业板电池ETF永赢新上市即触发）。
+
+        这里同步补因子，把窗口关掉：ETF 日线一装载完，缺因子的代码立刻补上。
+        """
         from views.restore_backup import trigger_load_after_download
 
         ensure_etf_csv_dirs()
@@ -855,4 +905,6 @@ class EtfUpdateTask(BaseTask):
             result, ETF_DAILY_DIR, ETF_DAILY_APPEND_DIR, DAILY_TABLE,
             source_task_ids=task_ids,
         )
-        return result.get('load_message') or f'已触发装载（{DAILY_TABLE}）'
+        message = result.get('load_message') or f'已触发装载（{DAILY_TABLE}）'
+        message = f'{message}；{_sync_missing_factors()}'
+        return message

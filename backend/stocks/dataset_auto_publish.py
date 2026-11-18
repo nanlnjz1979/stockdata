@@ -85,7 +85,15 @@ ETF_TABLES = {
     "qfq": "etf_daily_qfq_v",
     "hfq": "etf_daily_hfq_v",
 }
-ETF_COVERAGE_START = date(2016, 10, 31)
+# ETF 历史行情的真实起点是 2016-11-10：etf_daily 及 etf_daily_v /
+# etf_daily_qfq_v / etf_daily_hfq_v 四张表的 min(date) 实测都是这一天，
+# 且当日只有 117 只 ETF（更早的数据源本来就没有）。原先写 2016-10-31
+# 比真实数据早 10 个自然日，超过质量门禁 _START_TOLERANCE_DAYS=7，
+# 2026-11-09 的发布被 coverage_start_gap 判为 blocking。
+# 对齐到 2016-11-09（比真实起点早 1 天，落在容差内），也与当天已通过
+# 质量门禁的 cn-etf-daily@2026-11-06-verify 保持一致，避免同日两个版本
+# 声明不同的 coverage.start。
+ETF_COVERAGE_START = date(2016, 11, 9)
 
 # 辅助数据没有统一的 date 列，不能被回测执行器当作日线行情使用；它们仍作为
 # 版本化数据集登记，以获得授权、质量门禁、不可变快照和完整结构目录。
@@ -108,6 +116,13 @@ SW_INDUSTRY_TABLES = (
     "sw_industry_stocks", "sw_industry_stocks_v",
 )
 SW_INDUSTRY_COVERAGE_TABLES = ("sw_index",)
+
+# 申万行业拥挤度：等权换手率分位 + 成交额占比分位，日频。
+# 单独成一个数据集而不是并入 cn-sw-industry，因为它的口径（等权、分位）、
+# 更新节奏（每日 18:20 随行情重算）和回测用法都与行业分类/指数行情不同。
+SW_CONGESTION_DATASET_ID = "cn-sw-congestion"
+SW_CONGESTION_TABLES = ("sw_congestion", "sw_congestion_v")
+SW_CONGESTION_COVERAGE_TABLES = ("sw_congestion",)
 
 INDEX_DATASET_ID = "cn-index-daily"
 INDEX_DATASET_TABLES = ("index_daily", "stock_index", "stock_index_v")
@@ -165,6 +180,16 @@ AUTO_PUBLISH_DATASETS = (
         "point_in_time": {"financials": False, "indexConstituents": False},
     },
     {
+        "dataset_id": SW_CONGESTION_DATASET_ID,
+        "component_tables": {"congestion": SW_CONGESTION_TABLES},
+        "coverage_end_tables": SW_CONGESTION_COVERAGE_TABLES,
+        "coverage_start": DEFAULT_COVERAGE_START,
+        "market": "CN_A_SHARE",
+        "skip_when_empty": True,
+        "backtest_daily_execution": False,
+        "point_in_time": {"financials": False, "indexConstituents": False},
+    },
+    {
         "dataset_id": INDEX_DATASET_ID,
         "component_tables": {"timeseries": INDEX_DATASET_TABLES},
         "coverage_end_tables": INDEX_COVERAGE_TABLES,
@@ -205,6 +230,7 @@ _CONTENT_FINGERPRINT_KEYS = {
     "sw_index": ("IndustryCode", "date"),
     "sw_industry_data": ("industry_code",),
     "sw_industry_stocks": ("code",),
+    "sw_congestion": ("IndustryCode", "date"),
     "stock_info": ("code", "market"),
     "etf_info": ("code",),
 }
@@ -256,7 +282,7 @@ DATASET_CATALOG_METADATA = {
                 "覆盖区间、行数与质量状态",
             ],
             "updateCadence": "每日 07:00 自动发布；ETF 增量在 18:30 生成，回填前若表为空会安静跳过。",
-            "coverageRule": "起点 2016-10-31；终点同样取三张复权视图共同的最近完整交易日。",
+            "coverageRule": "起点 2016-11-09（ETF 历史行情实际始于 2016-11-10，落在质量门禁 7 天容差内）；终点取三张复权视图共同的最近完整交易日。",
             "adjustmentModes": ["none", "qfq", "hfq"],
             "pointInTime": dict(_NO_POINT_IN_TIME),
             "helixUsage": "登记后置为 ready，创建 ETF 回测时选为主行情；与 A 股日线按市场二选一。",
@@ -286,6 +312,30 @@ DATASET_CATALOG_METADATA = {
             "limitations": [
                 "交易日历含未来投影，不能单独证明数据覆盖到哪一天。",
                 "目录型数据集不提供日线执行能力，不能当作主行情。",
+            ],
+        },
+    },
+    SW_CONGESTION_DATASET_ID: {
+        "label": "申万行业拥挤度",
+        "description": "申万一级/二级行业的交易拥挤度分位数",
+        "kind": "auxiliary",
+        "capability": "backtest_auxiliary",
+        "details": {
+            "purpose": "刻画各行业的交易拥挤程度，用于行业轮动择时与拥挤度因子研究。",
+            "contents": [
+                "申万一级行业（31 个）拥挤度日频",
+                "申万二级行业（131 个）拥挤度日频",
+                "等权换手率分位与成交额占比分位",
+            ],
+            "updateCadence": "每日 18:20 随股票日线落库后重算；分位数依赖整段历史，每次全量重算。",
+            "coverageRule": "起点 2010-01-01（分位数回看起点）；终点取 sw_congestion 的最近业务日期。",
+            "adjustmentModes": [],
+            "pointInTime": dict(_NO_POINT_IN_TIME),
+            "helixUsage": "作为辅助数据集登记并供 Helix 只读接口展示；回测因子使用需先扩展版本化因子研究契约。",
+            "limitations": [
+                "成分股取 sw_industry_stocks 当前快照（无历史版本），回溯历史隐含「用今天的成分股回溯」的前视偏差。",
+                "指标1 为成分股换手率的等权算术平均，与市值加权的行业指数换手率不同，不可互换。",
+                "目录型数据集不提供日线执行能力。",
             ],
         },
     },
@@ -388,6 +438,7 @@ PUBLISHED_DATASET_SOURCES = {
         "stock_daily", "fq_factor", "etf_fq_factor",
     ),
     SW_INDUSTRY_DATASET_ID: ("sw_index",),
+    SW_CONGESTION_DATASET_ID: ("sw_congestion",),
     INDEX_DATASET_ID: ("index_daily", "stock_index"),
     FINANCIAL_DATASET_ID: ("stock_fin",),
 }
@@ -396,7 +447,7 @@ PUBLISHED_DATASET_SOURCES = {
 def published_dataset_catalog():
     """Return safe display metadata for every externally published dataset.
 
-    组合项排在第一，六个叶子保持 ``AUTO_PUBLISH_DATASETS`` 的既有顺序。
+    组合项排在第一，七个叶子保持 ``AUTO_PUBLISH_DATASETS`` 的既有顺序。
     ``details`` 的深度拷贝避免界面层改动污染模块级常量；组合项的 ``members``
     由视图层用已发布 bundle 的冻结成员版本填充，目录本身不带运行时状态。
     """
@@ -1025,7 +1076,7 @@ def _catalog_coverage_end(conn, tables: tuple) -> date:
 def _progress_has_dataset(progress, dataset_id: str) -> bool:
     """只在 reporter 已登记该数据集时更新进度。
 
-    旧快照/旧调用方只有六个叶子进度项，组合包是后加的第七项；直接调用
+    旧快照/旧调用方只有叶子进度项，组合包是后加的一项；直接调用
     ``start_dataset`` 会因 ``_dataset()`` 抛 KeyError，把整轮发布拖垮。
     """
     if progress is None:
@@ -1210,9 +1261,9 @@ def _available_bundle(conn, manifests):
 
 
 def publish_composite_dataset(component_results, progress=None) -> dict:
-    """六个叶子发布结束后生成/复用不可变组合清单，并同步 Helix。
+    """叶子数据集发布结束后生成/复用不可变组合清单，并同步 Helix。
 
-    组合包不复制任何行情表，只冻结六个成员的 datasetId + version + hash。
+    组合包不复制任何行情表，只冻结各成员的 datasetId + version + hash。
     成员失败、被阻断、冲突，或本轮只发布了部分数据集时，一律不生成新版本。
     """
     from db.db_pool import get_conn, put_conn
@@ -1686,8 +1737,8 @@ def auto_publish_all(dataset_ids=None, progress=None) -> dict:
                 dataset_id,
                 result.get("status"),
             )
-    # 组合包必须等六个叶子都结束才能冻结成员版本；并发阶段仍在写版本表时
-    # 读到的会是上一轮版本。它是派生产物，任何异常都不能把六个叶子的成功
+    # 组合包必须等所有叶子都结束才能冻结成员版本；并发阶段仍在写版本表时
+    # 读到的会是上一轮版本。它是派生产物，任何异常都不能把叶子数据集的成功
     # 结果改判成整轮失败，但仍要在进度里留下第七项结果。
     try:
         results[COMPOSITE_DATASET_ID] = publish_composite_dataset(
@@ -1753,8 +1804,8 @@ def auto_publish_job(dataset_ids=None):
         spec for spec in AUTO_PUBLISH_DATASETS
         if dataset_ids is None or spec["dataset_id"] in set(dataset_ids)
     ]
-    # 组合包是本轮第七个逻辑进度项，但不加入 AUTO_PUBLISH_DATASETS：
-    # 它没有自己的 ClickHouse 质量门禁，只在六个叶子结束后汇总。
+    # 组合包是本轮最后一个逻辑进度项，但不加入 AUTO_PUBLISH_DATASETS：
+    # 它没有自己的 ClickHouse 质量门禁，只在叶子数据集结束后汇总。
     reporter_specs = list(selected_specs) + [composite_progress_spec()]
     reporter = PublishProgressReporter(
         current_task_run_id.get(),

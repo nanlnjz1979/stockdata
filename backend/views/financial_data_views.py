@@ -27,7 +27,7 @@ import pandas as pd
 from django.conf import settings
 
 from global_config.data_fetch import AkshareFetcher
-from stocks.financial_pit import visible_date_for
+from stocks.financial_pit import next_trading_day, visible_date_for
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,14 @@ def select_pending_stock_codes(mode='incremental'):
     os.makedirs(FINANCIAL_DATA_DIR, exist_ok=True)
 
     if mode == 'full':
+        # 全量模式不只抓当前股票池：已退市/暂停上市但本地仍有历史 CSV 的代码
+        # 也要保留，否则“全量历史回填”会悄悄丢掉这些样本。
+        known = set(stock_codes)
+        for name in os.listdir(FINANCIAL_DATA_DIR):
+            code, ext = os.path.splitext(name)
+            if ext.lower() == ".csv" and len(code) == 6 and code.isdigit():
+                known.add(code)
+        stock_codes = sorted(known)
         logger.info("full 模式：全量重抓 %d 只股票的财务数据", len(stock_codes))
         return list(stock_codes), {
             "total": len(stock_codes),
@@ -189,7 +197,7 @@ def _parse_publish_date(text):
     return None
 
 
-def build_financial_rows(code, reports, abstract=None):
+def build_financial_rows(code, reports, abstract=None, trading_days=None):
     """把三大报表与关键指标摘要合成 stock_fin 的宽行。
 
     ``reports`` 是 {source: DataFrame}，新浪返回的结构是**转置**的：
@@ -262,8 +270,8 @@ def build_financial_rows(code, reports, abstract=None):
         iso_period = f"{period[:4]}-{period[4:6]}-{period[6:8]}"
         for column, value in abstract_values.get(iso_period, {}).items():
             items[column] = value
-        publish = None
-        update = None
+        publish_dates = []
+        update_times = []
         for working in frames:
             matched = working[working["报告日"] == period]
             if matched.empty:
@@ -274,12 +282,19 @@ def build_financial_rows(code, reports, abstract=None):
                 if column is None:
                     continue
                 items[column] = None if pd.isna(value) else float(value)
-            if publish is None:
-                publish = _parse_publish_date(record.get("公告日期"))
-            if update is None:
-                update = _parse_update_time(record.get("更新日期"))
+            if parsed := _parse_publish_date(record.get("公告日期")):
+                publish_dates.append(parsed)
+            if parsed := _parse_update_time(record.get("更新日期")):
+                update_times.append(parsed)
 
-        visible, status = visible_date_for(report_period, update, None)
+        # 一行财务数据来自三张表，只有最后一张表也更新后，整行才完整可见。
+        # 若取第一张表的更新时间，会把资产负债表的晚到修订提前暴露，造成前视。
+        publish = max(publish_dates) if publish_dates else None
+        update = max(update_times) if update_times else None
+        quarter = f"{(report_period.month - 1) // 3 + 1:02d}"
+        quarterly_series = {quarter: [(report_period, update)]} if update else None
+        visible, status = visible_date_for(report_period, update, quarterly_series)
+        visible = next_trading_day(visible, trading_days)
         row = {"code": code, "date": report_period.isoformat()}
         row.update(items)
         row["visible_date"] = visible.isoformat()
@@ -324,7 +339,18 @@ def fetch_financial_csv(code, mode="incremental"):
         except Exception as exc:
             logger.warning("股票%s的关键指标摘要抓取失败: %s", code, exc)
 
-        rows = build_financial_rows(code, reports, abstract=abstract)
+        trading_days = None
+        try:
+            from stocks.trading_calendar import get_published_calendar
+            trading_days = {
+                day for day, is_open in get_published_calendar().items() if is_open
+            }
+        except Exception as exc:
+            logger.warning("股票%s读取交易日历失败，财务可见日退化为跳过周末: %s", code, exc)
+
+        rows = build_financial_rows(
+            code, reports, abstract=abstract, trading_days=trading_days,
+        )
         if not rows:
             return (False, 0, "没有获取到有效数据")
         df = pd.DataFrame(rows)
@@ -350,23 +376,21 @@ class FinancialDataStatusView(APIView):
     def get(self, request):
         last_run_at = None
         try:
-            from db.db_pool import get_conn, put_conn
-            from stocks.tasks import QtasksOrm
+            from stocks.models import Task
 
-            orm = QtasksOrm.get_instance()
-            conn = get_conn()
-            try:
-                rows = conn.execute(
-                    "SELECT task_type, status, updated_at FROM tasks "
-                    "WHERE task_type = %(t)s ORDER BY updated_at DESC LIMIT 1",
-                    {"t": "FINANCIAL_DATA_Update"},
+            latest = (
+                Task.objects
+                .filter(
+                    task_type='FINANCIAL_DATA_Update',
+                    status__in=('成功', 'success', 'done', 'finished'),
+                    ended_at__isnull=False,
                 )
-            finally:
-                put_conn(conn)
-            for row in rows or []:
-                if str(row[1]) in ("finished", "success", "done"):
-                    last_run_at = str(row[2])
-                    break
+                .order_by('-ended_at')
+                .values_list('ended_at', flat=True)
+                .first()
+            )
+            if latest:
+                last_run_at = latest.isoformat(timespec='seconds')
         except Exception:
             logger.exception("读取财务任务历史失败")
 

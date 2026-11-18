@@ -7,11 +7,13 @@
 
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
+from stocks.models import Task
 from stocks.tasks import QueueUpdateTask
 from stocks.tasks.QueueUpdateTask import (
     CONSECUTIVE_FAILURE_LIMIT,
+    _last_failure_error_locked,
     _record_task_outcome,
     _queue_ctrl,
 )
@@ -73,3 +75,41 @@ class RecordOutcomeTests(SimpleTestCase):
     def test_module_default_is_sane(self):
         # 默认阈值必须是正数：30 意味着并发 10 时约 3 轮就停，不会白跑太久
         self.assertGreaterEqual(CONSECUTIVE_FAILURE_LIMIT, 10)
+
+    def test_permanent_no_components_does_not_accumulate(self):
+        _record_task_outcome('ETF_Update', False)
+        _record_task_outcome('ETF_Update', False)
+
+        self.assertFalse(_record_task_outcome(
+            'INDEX_COMPONENTS_Update', False, counts_toward_circuit=False))
+        self.assertNotIn('INDEX_COMPONENTS_Update',
+                         _queue_ctrl['consecutive_failures'])
+        self.assertEqual(_queue_ctrl['consecutive_failures']['ETF_Update'], 2)
+
+    def test_source_error_accumulates_until_limit(self):
+        for _ in range(2):
+            self.assertFalse(_record_task_outcome(
+                'INDEX_COMPONENTS_Update', False, counts_toward_circuit=True))
+        self.assertTrue(_record_task_outcome(
+            'INDEX_COMPONENTS_Update', False, counts_toward_circuit=True))
+
+
+class LastFailureErrorScopeTests(TestCase):
+    def test_current_failure_wins_over_unrelated_recent_failure(self):
+        Task.objects.all().delete()
+        Task.objects.create(
+            task_id='current', task_type='INDEX_COMPONENTS_Update',
+            task_desc='当前', task_params='{}', priority=0, status='失败',
+            error_message='指数 480003 数据源故障',
+        )
+        Task.objects.create(
+            task_id='unrelated', task_type='STOCK_Update',
+            task_desc='无关', task_params='{}', priority=0, status='失败',
+            error_message='code=300237 range=20261105~20261105',
+        )
+
+        self.assertEqual(
+            _last_failure_error_locked(
+                task_type='INDEX_COMPONENTS_Update', task_id='current'),
+            '指数 480003 数据源故障',
+        )

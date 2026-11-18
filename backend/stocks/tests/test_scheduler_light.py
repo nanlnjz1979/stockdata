@@ -191,6 +191,21 @@ class TriggerNowTests(TestCase):
         self.assertEqual(run.status, "failed")
         self.assertIn("ValueError", run.result)
 
+    @patch.object(scheduler_light, "_discard_connections")
+    @patch.object(scheduler_light, "close_old_connections")
+    def test_synchronous_fallback_keeps_caller_connection(
+        self, close_old_connections, discard_connections
+    ):
+        """同步降级在请求线程执行，不能关闭请求连接。"""
+        run = scheduler_light.trigger_now(
+            "T", "builtins:int", args=["not-a-number"]
+        )
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, "failed")
+        close_old_connections.assert_not_called()
+        discard_connections.assert_not_called()
+
     def test_execute_job_binds_current_task_run_id(self):
         from stocks.job_context import current_task_run_id
 
@@ -203,6 +218,21 @@ class TriggerNowTests(TestCase):
 
         run.refresh_from_db()
         self.assertEqual(run.result, str(run.id))
+
+    def test_submit_failure_is_recorded_not_raised(self):
+        """线程池刚关闭时，手工触发不能把 RuntimeError 冒泡到 HTTP 请求。"""
+        executor = type("ClosedExecutor", (), {})()
+        executor.submit = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("cannot schedule new futures after interpreter shutdown")
+        )
+        with patch.object(scheduler_light, "_executor", executor), \
+             patch.object(scheduler_light, "_stop_event", threading.Event()):
+            run = scheduler_light.trigger_now("T", "builtins:len", args=[[1, 2, 3]])
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, "failed")
+        self.assertIsNotNone(run.stopped)
+        self.assertIn("cannot schedule new futures", run.result)
 
 
 class TriggerInThreadTests(TransactionTestCase):
@@ -336,6 +366,27 @@ class TickTests(TestCase):
         self.assertEqual(job.repeats, 0)
         self.assertFalse(job.enabled)
 
+    def test_submit_failure_marks_run_failed_and_advances_schedule(self):
+        """线程池关闭竞态不能让到期计划反复创建 queued 记录。"""
+        ScheduledJob.objects.create(
+            name="CLOSED_POOL", func="builtins:print", schedule_type="daily",
+            next_run=timezone.now() - timedelta(minutes=1), repeats=-1, enabled=True,
+        )
+        executor = type("ClosedExecutor", (), {})()
+        executor.submit = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("cannot schedule new futures after interpreter shutdown")
+        )
+        with patch.object(scheduler_light, "_executor", executor), \
+             patch.object(scheduler_light, "_stop_event", threading.Event()):
+            scheduler_light._tick()
+
+        run = TaskRun.objects.get(name="CLOSED_POOL")
+        run.refresh_from_db()
+        self.assertEqual(run.status, "failed")
+        self.assertIn("cannot schedule new futures", run.result)
+        job = ScheduledJob.objects.get(name="CLOSED_POOL")
+        self.assertGreater(job.next_run, timezone.now())
+
 
 class IsolatedSchedulerLockMixin:
     """把调度器的进程锁指向临时文件。
@@ -358,7 +409,7 @@ class IsolatedSchedulerLockMixin:
         self.addCleanup(shutil.rmtree, self._lock_dir, True)
 
 
-class LifecycleTests(IsolatedSchedulerLockMixin, TestCase):
+class LifecycleTests(IsolatedSchedulerLockMixin, TransactionTestCase):
     def tearDown(self):
         scheduler_light.stop_scheduler()
 
@@ -413,6 +464,22 @@ class QueuedRunRecoveryTests(IsolatedSchedulerLockMixin, TransactionTestCase):
         self.assertEqual(run.status, "success")
         self.assertEqual(run.result, "3")
 
+    def test_start_closes_recent_started_run_from_previous_process(self):
+        """新进程拿到调度锁后，旧进程留下的 started-only 记录必须立即收口。"""
+        scheduler_light.stop_scheduler()
+        run = TaskRun.objects.create(
+            name="INTERRUPTED_RECENTLY",
+            func="builtins:len",
+            started=timezone.now() - timedelta(hours=1),
+        )
+
+        self.assertTrue(scheduler_light.start_scheduler())
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, "failed")
+        self.assertIsNotNone(run.stopped)
+        self.assertIn("中断", run.result)
+
     def test_duplicate_submission_executes_task_only_once(self):
         """恢复扫描与 HTTP 触发同时提交时，只能有一个执行线程领取任务。"""
         run = TaskRun.objects.create(name="DOUBLE_SUBMIT", func="builtins:len")
@@ -438,7 +505,7 @@ class QueuedRunRecoveryTests(IsolatedSchedulerLockMixin, TransactionTestCase):
         self.assertEqual(run.result, "claimed")
 
 
-class ProcessLockTests(IsolatedSchedulerLockMixin, TestCase):
+class ProcessLockTests(IsolatedSchedulerLockMixin, TransactionTestCase):
     """跨进程调度锁：多 worker 部署下只有拿到锁的进程启动调度线程。"""
 
     def tearDown(self):
@@ -667,6 +734,17 @@ class StaleRunCleanupTests(TestCase):
         self.assertEqual(scheduler_light.close_stale_runs(older_than_hours=1), 1)
         run.refresh_from_db()
         self.assertFalse(run.success)
+
+    def test_queued_runs_are_not_closed_as_stale(self):
+        """尚未开始的旧排队记录必须留给恢复逻辑，不能被清理成失败。"""
+        queued = TaskRun.objects.create(name="queued", func="builtins:len")
+        TaskRun.objects.filter(id=queued.id).update(
+            created_at=timezone.now() - timedelta(days=2)
+        )
+
+        self.assertEqual(scheduler_light.close_stale_runs(), 0)
+        queued.refresh_from_db()
+        self.assertEqual(queued.status, "queued")
 
 
 class PeriodicStaleRunCleanupTests(TestCase):

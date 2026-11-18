@@ -58,3 +58,7 @@ class TaskRetryTests(TestCase):
         self.assertEqual(original['status'], '失败')
         self.assertEqual(original['attempt'], 0)
         self.assertEqual(Task.objects.count(), 2)
+
+    def test_non_retryable_failure_is_not_requeued(self):
+        self.assertIsNone(enqueue_retry(self.orm, self._item(), retryable=False))
+        self.assertEqual(Task.objects.count(), 0)

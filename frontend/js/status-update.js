@@ -6,7 +6,8 @@
  * 表格CSV，initExport)、数据更新板块(initUpdate：全量、下载队列、复权因子、
  * 财务、指数成份各自的启动/暂停与进度轮询)。
  *
- * 对外暴露：window.pollProgress（供市场页「生成增量更新任务」刷新进度）。
+ * 对外暴露：window.pollProgress（供市场页「生成增量更新任务」刷新进度）、
+ * window.loadSuspensionStatus（供核心增量一键生成后刷新停牌面板）。
  * 依赖全局：API_BASE、qs、toast、MemoryManager、fetchDryRun、escapeHtml、
  * window.showConfirmDialog。
  */
@@ -832,6 +833,7 @@
   const passedEl = document.getElementById('scanPassed');
   const warningEl = document.getElementById('scanWarning');
   const failedEl = document.getElementById('scanFailed');
+  const explainedEl = document.getElementById('scanExplained');
   const passRateEl = document.getElementById('scanPassRate');
   const passRateHint = document.getElementById('scanPassRateHint');
   const syncNotice = document.getElementById('scanSyncNotice');
@@ -938,10 +940,13 @@
     passedEl.textContent = Number(snapshot.passed || 0).toLocaleString();
     warningEl.textContent = Number(snapshot.warning || 0).toLocaleString();
     failedEl.textContent = Number(snapshot.failed || 0).toLocaleString();
+    if (explainedEl) {
+      explainedEl.textContent = Number(snapshot.explained || 0).toLocaleString();
+    }
     passRateEl.textContent = IntegrityScanUI.formatPercent(snapshot.pass_rate);
-    passRateHint.textContent = snapshot.pass_rate === null
-      ? '暂无可计入通过率的检查'
-      : '';
+    // 全部检查都抛异常时 checked - errors = 0，通过率不可计算：要明确说清
+    // 是「没查成」，而不是含糊的「暂无数据」。
+    passRateHint.textContent = IntegrityScanUI.passRateHintText(snapshot);
 
     renderStageTimeline(snapshot);
 
@@ -961,13 +966,13 @@
     if (!items || items.length === 0) {
       if (append) return;
       findingsTable.innerHTML = '';
-      const run = displayedSnapshot;
-      const message = severityFilter.value
-        ? '当前筛选下没有问题记录'
-        : (run && !run.checked
-          ? '该次运行尚未产生巡检结果'
-          : '本次巡检没有发现问题');
-      setFindingsEmpty(message, true);
+      // 运行失败 / 大面积检查异常时，0 条 finding 是「没查成」而不是「没问题」。
+      setFindingsEmpty(
+        IntegrityScanUI.findingsEmptyMessage(
+          displayedSnapshot, Boolean(severityFilter.value)
+        ),
+        true,
+      );
       return;
     }
     findingsEmpty.style.display = 'none';
@@ -981,7 +986,7 @@
       const canExpand = issueText.length > 60;
       const severityClass = finding.severity === 'failed'
         ? 'scan-sev-failed'
-        : 'scan-sev-warning';
+        : (finding.severity === 'info' ? 'scan-sev-info' : 'scan-sev-warning');
       return `<tr>
         <td>${escapeHtml(view.code)}</td>
         <td>${escapeHtml(view.name)}</td>
@@ -1321,12 +1326,18 @@
         }
         const hints = (preview.recommendations || []).map(r => REC_HINTS[r] || r);
         const hintText = hints.length ? `\n\n另有需人工处理：${hints.join('；')}` : '';
+        const suspendedText = preview.skipped_suspended
+          ? `跳过停牌 ${preview.skipped_suspended} 只（复牌后下一轮巡检再补）；`
+          : '';
         if (preview.generated === 0) {
-          toast(hints.length ? `没有可补数的个股。需人工处理：${hints.join('；')}` : '没有需要生成补数任务的问题股票');
+          toast(hints.length
+            ? `没有可补数的个股。需人工处理：${hints.join('；')}`
+            : (suspendedText ? `没有可补数的个股（${suspendedText}）` : '没有需要生成补数任务的问题股票'));
           return;
         }
         const ok = window.confirm(
           `将为 ${preview.generated} 只问题股票生成补数任务（去重跳过 ${preview.skipped_duplicate} 个）。\n` +
+          (suspendedText ? `${suspendedText}\n` : '') +
           `任务会进入下载队列，需在「数据更新」页启动队列后才会执行。${hintText}\n\n确认生成？`);
         if (!ok) return;
         const res = await fetch(
@@ -1383,6 +1394,68 @@
 
 // 数据更新板块
 (function initUpdate(){
+  // @queue-refresh-linkage:begin
+  // 任务队列 × 状态刷新联动：点「启动」后要盯着进度，所以临时切到自动刷新；
+  // 队列跑完/停止后恢复用户原先选的模式（默认手动），别让定时器在空闲页空转打接口。
+  // 变量与函数放在 IIFE 顶部：底部的 loadStatus()/setupRefreshMode() 同步执行时
+  // 这些状态已经就绪，不会踩到 let/const 的暂时性死区。
+  const STATUS_POLLING_KEY = 'statusPolling';
+  let currentRefreshMode = 'manual';
+  let currentInterval = 3000; // 默认3秒
+
+  // 只接管「由队列启动触发」的自动刷新；用户自己动过 radio 就立即放弃接管。
+  // 宽限期用于挡住启动瞬间后端状态还没切成 running、却被上一轮「已完成」
+  // 误判成收尾的窗口（默认轮询 3 秒，取 5 秒足够跨过一次状态同步）。
+  const QUEUE_REFRESH_GRACE_MS = 5000;
+  let queueRefreshManaged = false;
+  let queueRefreshModeBefore = null;
+  let queueRefreshStartedAt = 0;
+
+  // 统一的模式切换入口：同步 radio 勾选态 + 重建定时器。
+  // 程序切换不 dispatch change，避免和下面的用户监听互相触发。
+  function setRefreshMode(mode, opts = {}) {
+    currentRefreshMode = mode;
+    // 显式同步整组勾选态，不依赖浏览器同名 radio 的隐式互斥：
+    // 程序化切换时 UI 一定和 currentRefreshMode 一致。
+    const autoRadio = document.querySelector('input[name="refreshMode"][value="auto"]');
+    const manualRadio = document.querySelector('input[name="refreshMode"][value="manual"]');
+    if (autoRadio) autoRadio.checked = mode === 'auto';
+    if (manualRadio) manualRadio.checked = mode === 'manual';
+    if (opts.userInitiated) {
+      queueRefreshManaged = false;
+      queueRefreshModeBefore = null;
+    }
+    setupRefreshMode();
+  }
+
+  function beginQueueRefresh() {
+    if (queueRefreshManaged || currentRefreshMode === 'auto') return;
+    queueRefreshModeBefore = currentRefreshMode;
+    queueRefreshManaged = true;
+    queueRefreshStartedAt = Date.now();
+    setRefreshMode('auto');
+  }
+
+  function isQueueTerminal(qctrl, state) {
+    if (qctrl.running || qctrl.stopping || qctrl.paused) return false;
+    if (state === 'completed' || state === 'stopped' || state === 'circuit-break' || state === 'error') return true;
+    const pending = Number(qctrl.pending_count) || 0;
+    const updated = Number(qctrl.updated_count) || 0;
+    // 后端把「跑空了」写成 message='队列执行完成'，但 total_codes 可能大于
+    // updated_count（有失败/跳过），前端 state 仍是 idle，这里用计数兜底。
+    return pending === 0 && updated > 0;
+  }
+
+  function endQueueRefreshIfDone(qctrl, state) {
+    if (!queueRefreshManaged || !isQueueTerminal(qctrl, state)) return;
+    if (Date.now() - queueRefreshStartedAt < QUEUE_REFRESH_GRACE_MS) return;
+    queueRefreshManaged = false;
+    const restore = queueRefreshModeBefore || 'manual';
+    queueRefreshModeBefore = null;
+    setRefreshMode(restore);
+  }
+  // @queue-refresh-linkage:end
+
   const qdbEl = document.getElementById('updateQdb');
   const paramsEl = document.getElementById('updateQdbParams');
   const basicEl = document.getElementById('updateBasicCount');
@@ -1433,6 +1506,11 @@
 	  const queueFinishEl = document.getElementById('queueUpdateFinish');
 	  const queueBlocksEl = document.getElementById('queueUpdateBlocks');
   const queueCurrentCodesEl = document.getElementById('queueUpdateCurrentCodes');
+  const suspensionDateEl = document.getElementById('suspensionStatusDate');
+  const suspensionCountEl = document.getElementById('suspensionStatusCount');
+  const suspensionCodesEl = document.getElementById('suspensionStatusCodes');
+  const suspensionMessageEl = document.getElementById('suspensionStatusMessage');
+  const suspensionSyncBtn = document.getElementById('suspensionStatusSync');
   let queuePaused = false;
 
   const QUEUE_STATE_ICONS = {
@@ -1821,6 +1899,8 @@
 	    setQueueState(state, stateLabel);
 	    queueStatusEl.textContent = `${message}${retryHint}`;
 	    renderQueueAlert(qctrl);
+	    // 队列进入终态后恢复手动刷新（仅在本次自动刷新由队列启动接管时生效）
+	    endQueueRefreshIfDone(qctrl, state);
 	  }
 
 	  // 装载状态：队列跑空后 CSV 才真正进 ClickHouse，任务「成功」不代表数据已入库。
@@ -1835,17 +1915,25 @@
 	  // 每张数据卡片自己的待装载数：股票日线、指数日线与 ETF 日线各有一个待装载
 	  // 目录，队列卡片上的总数看不出是哪一张卡还没进库。同时把装载进行中/失败的
 	  // 状态镜像到卡片上的 mini-load 行，用户不用滚到队列卡片才能看到装载出事了。
-	  function renderCardPending(pending) {
-	    const items = (pending && pending.items) || [];
-	    document.querySelectorAll('[data-pending]').forEach((el) => {
-	      const item = items.find((i) => i.table_name === el.dataset.pending);
-	      if (!item) {
-	        el.textContent = '';
-	        el.classList.remove('has-pending');
-	        return;
-	      }
+  // 快照型数据集（指数成份、复权因子、财务）的完整目录与待装载目录是同一个，
+  // 后端 pending_load_summary 会整组跳过它们，「待装载」这个概念本就不适用。
+  // 一律写「无」会被读成「已装载完、状态正常」，实际是压根没统计。
+  const SNAPSHOT_PENDING_TABLES = new Set([
+    'stock_index', 'fq_factor', 'etf_fq_factor', 'stock_fin',
+  ]);
+
+  function renderCardPending(pending) {
+    const items = (pending && pending.items) || [];
+    document.querySelectorAll('[data-pending]').forEach((el) => {
+      const item = items.find((i) => i.table_name === el.dataset.pending);
+      if (!item) {
+        el.textContent = SNAPSHOT_PENDING_TABLES.has(el.dataset.pending) ? '不适用' : '无';
+        el.classList.remove('has-pending');
+        return;
+      }
+	      // 标签由卡片里的 .update-meta-label 提供，这里只写数量
 	      const count = Number(item.pending_files) || 0;
-	      el.textContent = count > 0 ? `待装载：${count} 个文件` : '待装载：无';
+	      el.textContent = count > 0 ? `${count} 个文件` : '无';
 	      el.classList.toggle('has-pending', count > 0);
 	    });
 	    renderMiniLoad();
@@ -2059,30 +2147,65 @@
 	  // 失败不打扰用户——这是辅助信息，拉不到就保持占位。
 	  // 前端也做一次节流：自动刷新是 3 秒一次，而数据新鲜度按分钟级变化，
 	  // 没必要每次都发请求（后端另有 60 秒缓存，这里省掉的是网络往返）。
-	  let lastFreshnessAt = 0;
-	  async function loadFreshness(force) {
-	    const nodes = document.querySelectorAll('[data-freshness]');
-	    if (!nodes.length) return;
+  let lastFreshnessAt = 0;
+  // 接口失败时只给还停在初始占位 `--` 的卡片标失败，不覆盖已经渲染出的值。
+  function markFreshnessFailure(nodes, text) {
+    nodes.forEach((el) => {
+      if (el.textContent.trim() !== '--') return;
+      el.textContent = text;
+      el.classList.remove('ok', 'late', 'stale', 'empty', 'error');
+      el.classList.add('error');
+    });
+  }
+  async function loadFreshness(force) {
+    const nodes = document.querySelectorAll('[data-freshness]');
+    if (!nodes.length) return;
 	    const now = Date.now();
 	    if (!force && now - lastFreshnessAt < 60000) return;
 	    lastFreshnessAt = now;
 	    try {
 	      const res = await fetch(`${API_BASE}/api/stocks/data/freshness${force ? '?force=1' : ''}`);
-	      const data = await res.json();
-	      if (!data || !data.success) return;
+      const data = await res.json();
+      if (!data || !data.success) {
+        markFreshnessFailure(nodes, '读取失败');
+        return;
+      }
 	      nodes.forEach((el) => {
 	        const item = (data.items || {})[el.dataset.freshness];
-	        if (!item) return;
 	        el.classList.remove('ok', 'late', 'stale', 'empty', 'error');
-	        if (!item.latest) {
-	          el.textContent = '数据最新：暂无数据';
+	        if (!item) {
+	          // 后端没有这张表的数据时不能留着 HTML 里的 `--`：用户会以为
+	          // 页面压根没加载出来（指数成份卡曾长期停在这个状态）。
+	          el.textContent = '暂无统计';
 	          el.classList.add('empty');
 	          return;
 	        }
-	        const lag = Number(item.lag_days);
-	        const lagText = !Number.isFinite(lag) ? '' : (lag <= 0 ? '今天' : `滞后 ${lag} 天`);
-	        el.textContent = `数据最新：${item.latest}${lagText ? `（${lagText}）` : ''}`;
-	        el.classList.add(item.state || 'ok');
+	        // 卡片里标签已经在 .update-meta-label 上，这里只放值，不再重复「数据最新：」
+	        if (!item.latest) {
+	          el.textContent = '暂无数据';
+	          el.classList.add('empty');
+	          return;
+	        }
+        const lag = Number(item.lag_days);
+        // 日线类按交易日算（周末/长假不算滞后），低频表仍按日历天算；
+        // 两者的单位不同，不能一律写「天」。
+        const byTradingDay = item.lag_unit === 'trading_day';
+        let lagText = '';
+        if (Number.isFinite(lag)) {
+          if (lag <= 0) {
+            lagText = byTradingDay ? '已最新' : '今天';
+          } else {
+            lagText = `滞后 ${lag} ${byTradingDay ? '个交易日' : '天'}`;
+          }
+        }
+        // 快照表（指数成份）没有日期口径，带上覆盖的指数数，
+        // 否则只显示一个日期看不出是哪份快照、是不是空的。
+        const indexCount = Number(item.index_count);
+        const value = Number.isFinite(indexCount) && indexCount > 0
+          ? `${item.latest} · ${indexCount.toLocaleString('zh-CN')} 个指数`
+          : item.latest;
+        el.textContent = `${value}${lagText ? `（${lagText}）` : ''}`;
+        el.classList.add(item.state || 'ok');
 	      });
 	      // ETF 历史覆盖率：新鲜度只看 max(date)，发现不了「只有最近几天、
 	      // 没有历史」——2026-10-24 全量回填从未跑成过就是这种情况。
@@ -2093,13 +2216,13 @@
 	        coverageEl.classList.remove('ok', 'late', 'stale', 'empty', 'error');
 	        coverageEl.textContent = '';
 	        if (coverage.state === 'empty') {
-	          coverageEl.textContent = '历史覆盖：暂无数据';
+	          coverageEl.textContent = '暂无数据';
 	          coverageEl.classList.add('empty');
 	        } else if (coverage.state === 'error' || coverage.state === 'unknown') {
-	          coverageEl.textContent = '历史覆盖：查询失败';
+	          coverageEl.textContent = '查询失败';
 	          coverageEl.classList.add('error');
 	        } else if (coverage.state === 'stale') {
-	          // 按上市日判定：只有「上市早于库里起点」的才算真缺历史。
+	          // 按 max(上市日, 2020-01-01) 判定：只关心回测区间是否缺历史。
 	          // 用固定日期（如 2015-02-01）会把上市晚的新 ETF 也算成缺失，
 	          // 报出「1714 只里仅 0 只有历史」这种吓人且错误的结论。
 	          const missing = coverage.missing ?? coverage.partial ?? 0;
@@ -2107,7 +2230,7 @@
 	          const total = coverage.total ?? 0;
 	          coverageEl.append(`${total} 只中 ${covered} 只历史完整`);
 	          if (missing > 0) {
-	            coverageEl.append(`，${missing} 只缺上市以来的历史 `);
+	            coverageEl.append(`，${missing} 只缺 2020 年后的历史 `);
 	          } else {
 	            coverageEl.append(' ');
 	          }
@@ -2115,7 +2238,7 @@
 	          fillBtn.className = 'mini-load-link';
 	          fillBtn.type = 'button';
 	          fillBtn.textContent = '立即回填';
-	          fillBtn.title = '每只 ETF 从 2015-01-01 全量拉取历史，入队后到「任务队列更新」启动队列执行';
+	          fillBtn.title = '每只 ETF 从起点全量拉取历史，入队后到「任务队列更新」启动队列执行';
 	          fillBtn.addEventListener('click', async () => {
 	            fillBtn.disabled = true;
 	            fillBtn.textContent = '生成中…';
@@ -2141,15 +2264,15 @@
 	        } else if (coverage.state === 'partial') {
 	          // 上市日还在后台采集，先说明白，别给出半截结论
 	          const known = coverage.listing_known ?? 0;
-	          coverageEl.textContent = `历史覆盖：正在统计上市日（${known}/${coverage.total}）`;
+	          coverageEl.textContent = `正在统计上市日（${known}/${coverage.total}）`;
 	          coverageEl.classList.add('late');
 	        } else {
-	          // 覆盖率高不等于没有缺口：93% 也意味着上百只缺历史，要说清楚。
+	          // 覆盖率高不等于没有缺口：93% 也意味着上百只缺回测区间历史，要说清楚。
 	          const young = coverage.young ?? 0;
 	          const missing = coverage.missing ?? 0;
-	          let text = `历史覆盖：${coverage.covered}/${coverage.total} 只有完整历史`;
+	          let text = `${coverage.covered}/${coverage.total} 只完整`;
 	          if (missing > 0) {
-	            text += `，${missing} 只缺上市以来的历史`;
+	            text += `，${missing} 只缺 2020 年后历史`;
 	            coverageEl.classList.add('late');
 	          } else {
 	            coverageEl.classList.add('ok');
@@ -2160,12 +2283,13 @@
 	          coverageEl.textContent = text;
 	        }
 	      }
-	    } catch (e) {
-	      // 忽略：新鲜度查询失败不影响页面其它部分
-	    }
-	  }
+    } catch (e) {
+      // 新鲜度查询失败不影响页面其它部分，但别留一屏 `--` 让人以为没加载出来
+      markFreshnessFailure(nodes, '读取失败');
+    }
+  }
 
-	  function formatQueueDuration(value) {	    const seconds = Number(value);
+  function formatQueueDuration(value) {	    const seconds = Number(value);
 	    if (!Number.isFinite(seconds) || seconds < 0) return '--';
 	    if (seconds < 60) return '不足 1 分钟';
 	    const minutes = Math.ceil(seconds / 60);
@@ -2247,6 +2371,7 @@
       updateQueueVisualState(qctrl);
       updateQueueStatusText(qctrl);
       applyQueueControls(qctrl);
+      renderSuspensionStatus(d.suspension);
     })
     .catch(err => {
       qdbEl.textContent = '异常';
@@ -2266,6 +2391,73 @@
       paramsEl.title = questdb?.error || '';
     }
     updatePoolStatus(poolStats);
+  }
+
+  function renderSuspensionStatus(data) {
+    const status = data || {};
+    // 两个接口形状不同：更新状态接口给 codes，停牌名单接口给 items。
+    const codes = Array.isArray(status.codes)
+      ? status.codes
+      : (Array.isArray(status.items)
+        ? status.items.map(item => item?.code).filter(Boolean)
+        : []);
+    if (suspensionDateEl) suspensionDateEl.textContent = status.tradeDate || '-';
+    if (suspensionCountEl) suspensionCountEl.textContent = String(status.count ?? codes.length);
+    if (suspensionCodesEl) {
+      suspensionCodesEl.textContent = codes.length
+        ? `停牌代码：${codes.join('、')}`
+        : '当日停牌名单为空';
+    }
+    if (suspensionMessageEl) {
+      suspensionMessageEl.textContent = codes.length
+        ? `下载任务将跳过 ${codes.length} 只停牌股票，不调用行情源`
+        : '下载任务将跳过停牌股票';
+    }
+  }
+
+  async function loadSuspensionStatus() {
+    try {
+      const tradeDate = suspensionDateEl?.textContent?.trim() || '';
+      const query = /^\d{4}-\d{2}-\d{2}$/.test(tradeDate)
+        ? `?trade_date=${encodeURIComponent(tradeDate)}` : '';
+      const res = await fetch(`${API_BASE}/api/stocks/suspension${query}`);
+      const data = await res.json();
+      if (data?.success) renderSuspensionStatus(data);
+    } catch (err) {
+      if (suspensionMessageEl) suspensionMessageEl.textContent = '停牌名单读取失败';
+    }
+  }
+
+  // 暴露到全局：核心增量一键生成在另一个 IIFE 里，生成成功后要刷新停牌面板。
+  // 原先只在本 IIFE 内定义，跨作用域调用直接 ReferenceError，把已经成功的
+  // 生成结果报成了「核心增量生成失败」。
+  window.loadSuspensionStatus = loadSuspensionStatus;
+
+  if (suspensionSyncBtn) {
+    suspensionSyncBtn.addEventListener('click', async () => {
+      suspensionSyncBtn.disabled = true;
+      if (suspensionMessageEl) suspensionMessageEl.textContent = '正在从新浪同步停牌名单...';
+      try {
+        const res = await fetch(`${API_BASE}/api/stocks/suspension/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trade_date: suspensionDateEl?.textContent || '' }),
+        });
+        const data = await res.json();
+        if (!data?.success) throw new Error(data?.error || '同步失败');
+        await loadSuspensionStatus();
+        if (suspensionMessageEl) {
+          suspensionMessageEl.textContent =
+            `新浪同步完成：${data.count} 只停牌股票，下载任务将跳过`;
+        }
+      } catch (err) {
+        if (suspensionMessageEl) {
+          suspensionMessageEl.textContent = `停牌同步失败：${err.message || err}`;
+        }
+      } finally {
+        suspensionSyncBtn.disabled = false;
+      }
+    });
   }
 
   function updatePoolStatus(poolStats) {
@@ -2391,6 +2583,8 @@
           };
           setQueueState(d.stopping ? 'stopping' : (d.paused ? 'paused' : 'running'), d.stopping ? '结束中' : (d.paused ? '已暂停' : '运行中'));
           applyQueueControls(activeState);
+          // 已经在跑的队列同样需要持续跟踪进度；结束中/已暂停则不必开轮询。
+          if (!d.stopping && !d.paused) beginQueueRefresh();
           toast(displayMsg);
           setTimeout(() => pollProgress(), 300);
           return;
@@ -2428,6 +2622,8 @@
       updateQueueVisualState(startedState);
       updateQueueStatusText(startedState);
       applyQueueControls(startedState);
+      // 启动成功后切成自动刷新，队列跑完再由 updateQueueStatusText 切回手动。
+      beginQueueRefresh();
       setTimeout(() => {
         pollProgress();
       }, 1000);
@@ -2501,6 +2697,8 @@
       } else {
         setQueueState(queuePaused ? 'paused' : 'running', queuePaused ? '已暂停' : '运行中');
         queueStatusEl.textContent = queuePaused ? '队列已暂停，点击“继续”恢复执行' : '队列已继续执行';
+        // 「继续」让队列重新跑起来，恢复自动跟踪；暂停时不动用户当前的刷新模式。
+        if (d.running && !queuePaused) beginQueueRefresh();
         if (queueToggleBtn) queueToggleBtn.disabled = false;
       }
       toast(queuePaused ? '已暂停任务队列' : '已继续任务队列');
@@ -2622,7 +2820,7 @@
     etf_fq_factor: { tab: 'update', targetId: 'updateFactorCard', hint: '跳到 ETF 复权因子更新' },
     stock_fin: { tab: 'update', targetId: 'updateFinancialDataCard', hint: '跳到金融数据更新' },
     stock_index: { tab: 'update', targetId: 'updateIndexComponentsCard', hint: '跳到指数成份更新' },
-    sw_index: { tab: 'sw_data', targetId: 'sw_update', subTab: 'sw_update', hint: '跳到申万指数行情' },
+    sw_index: { tab: 'update', targetId: 'updateSwIndexCard', hint: '跳到申万指数更新' },
   });
   let incrementalDeepLinkHighlightTimer = null;
 
@@ -3346,6 +3544,7 @@
       updateQueueVisualState(qctrl);
       updateQueueStatusText(qctrl);
       applyQueueControls(qctrl);
+      renderSuspensionStatus(data.suspension);
       renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
       loadFreshness();
       loadIncrementalClosure();
@@ -3378,6 +3577,7 @@
       updateQueueStatusText(qctrl);
       updateQueueVisualState(qctrl);
       applyQueueControls(qctrl);
+      renderSuspensionStatus(data.suspension);
       renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
       loadIncrementalClosure({ quiet: true, throttle: true });
     } catch(e) {}
@@ -3386,11 +3586,8 @@
   // 已删除增量更新按钮
   if (updateTab) updateTab.addEventListener('click', loadStatus);
   loadStatus();
-  // 刷新模式相关变量 - 使用MemoryManager管理
-  const STATUS_POLLING_KEY = 'statusPolling';
-  let currentRefreshMode = 'manual';
-  let currentInterval = 3000; // 默认3秒
-  
+  // 刷新模式的状态变量统一声明在 initUpdate 顶部的「队列联动状态机」里，
+  // 这里只负责 DOM 与定时器编排。
   // 获取UI元素
   const autoRefreshRadio = document.querySelector('input[name="refreshMode"][value="auto"]');
   const manualRefreshRadio = document.querySelector('input[name="refreshMode"][value="manual"]');
@@ -3407,8 +3604,8 @@
     // 根据选择的模式设置刷新
     if (currentRefreshMode === 'auto') {
       // 显示自动刷新设置，隐藏手动刷新按钮
-      autoRefreshSettings.style.display = 'inline-flex';
-      manualRefreshSettings.style.display = 'none';
+      if (autoRefreshSettings) autoRefreshSettings.style.display = 'inline-flex';
+      if (manualRefreshSettings) manualRefreshSettings.style.display = 'none';
       // 启动定时器，同时轮询所有状态（只在「数据更新」页签可见时打接口）
       const intervalId = setInterval(() => {
         if (!PageLifecycle.isActive('update')) return;
@@ -3420,26 +3617,21 @@
       MemoryManager.registerInterval(STATUS_POLLING_KEY, intervalId);
     } else {
       // 隐藏自动刷新设置，显示手动刷新按钮
-      autoRefreshSettings.style.display = 'none';
-      manualRefreshSettings.style.display = 'inline-flex';
+      if (autoRefreshSettings) autoRefreshSettings.style.display = 'none';
+      if (manualRefreshSettings) manualRefreshSettings.style.display = 'inline-flex';
       // 手动模式下不启动定时器
     }
   }
   
-  // 自动刷新单选按钮事件
+  // 单选按钮由用户操作时，走统一入口并放弃队列的临时接管：
+  // 用户显式选了自动刷新，队列跑完就不该再把他改回手动。
   autoRefreshRadio?.addEventListener('change', function() {
-    if (this.checked) {
-      currentRefreshMode = 'auto';
-      setupRefreshMode();
-    }
+    if (this.checked) setRefreshMode('auto', { userInitiated: true });
   });
-  
+
   // 手动刷新单选按钮事件
   manualRefreshRadio?.addEventListener('change', function() {
-    if (this.checked) {
-      currentRefreshMode = 'manual';
-      setupRefreshMode();
-    }
+    if (this.checked) setRefreshMode('manual', { userInitiated: true });
   });
   
   // 刷新间隔选择器事件
@@ -3466,10 +3658,194 @@
 // 手动任务卡片：提交一次后台任务并轮询结果
 // ETF 采集、复权因子刷新用的是同一套交互（提交 → 轮询 → 收尾），差别只在
 // 文案与接口地址，所以做成一个工厂，避免两份几乎一样的代码各自演化。
+function formatSwCongestionRate(value) {
+  const rate = value === null || value === undefined || value === '' ? NaN : Number(value);
+  if (!Number.isFinite(rate)) return null;
+  return Number.isInteger(rate)
+    ? String(rate)
+    : rate.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+// 后端 issues 是便于日志阅读的完整句子。卡片上需要把「差多少、要求多少、
+// 还有多少只没匹配」拆开显示，否则用户只能看到一句笼统的“源数据不完整”。
+function buildSwCongestionIssueView(issue, checks = {}) {
+  const text = String(issue || '').trim();
+  const rate = checks.mappingRate === null || checks.mappingRate === undefined
+    ? NaN
+    : Number(checks.mappingRate);
+  const matched = checks.matchedStocks === null || checks.matchedStocks === undefined
+    ? NaN
+    : Number(checks.matchedStocks);
+  const daily = checks.dailyStocks === null || checks.dailyStocks === undefined
+    ? NaN
+    : Number(checks.dailyStocks);
+  const thresholdMatch = text.match(/低于\s*([\d.]+)%/);
+  const configuredThreshold = checks.minimumMappingRate;
+  const threshold = configuredThreshold === null || configuredThreshold === undefined
+    ? Number(thresholdMatch && thresholdMatch[1])
+    : Number(configuredThreshold);
+
+  if (/行业匹配率/.test(text) && Number.isFinite(rate)) {
+    const rateText = formatSwCongestionRate(rate);
+    const thresholdText = formatSwCongestionRate(threshold);
+    const title = thresholdText
+      ? `行业匹配率不足：${rateText}% < ${thresholdText}%`
+      : `行业匹配率不足：当前 ${rateText}%`;
+    const detail = Number.isFinite(matched) && Number.isFinite(daily) && daily >= matched
+      ? `未匹配 ${daily - matched} 只（已匹配 ${matched} / 日线股票 ${daily}）`
+      : '';
+    return { title, detail };
+  }
+
+  return { title: text || '源数据检查未通过', detail: '' };
+}
+
+function buildSwCongestionFailureHint(issues) {
+  const text = issues.join(' ');
+  const hints = [];
+  if (/交易日历/.test(text)) {
+    hints.push('请先到「交易日历」同步并确认覆盖目标日期。');
+  }
+  if (/行业匹配率|行业归属|二级行业/.test(text)) {
+    hints.push('请先到「申万数据 → 行业分类」点击「更新分类与成分」，同步股票行业归属后再重新检查。');
+  }
+  if (/股票日线|目标交易日/.test(text)) {
+    hints.push('请先完成目标交易日的股票日线更新。');
+  }
+  return hints.join(' ') || '请按上方原因补齐源数据后重新检查。';
+}
+
 (function initManualJobs() {
   // 轮询上限：后端一 reload 就会杀掉正在跑的任务，记录可能永远停在「运行中」。
   // 到点就停手并提示，避免按钮一直卡在「采集中」。
   const POLL_TIMEOUT_MS = 20 * 60 * 1000;
+
+  function setText(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  // 拥挤度提交前检查的结果同时用于卡片元数据和源数据状态行。GET、POST 成功
+  // 以及轮询都会回传同一结构，所以统一在这里渲染，避免几处格式不一致。
+  function renderSwCongestionChecks(data) {
+    const payload = data && typeof data === 'object' ? data : {};
+    const source = payload.checks && typeof payload.checks === 'object' ? payload.checks : {};
+    const checks = source.checks && typeof source.checks === 'object' ? source.checks : {};
+
+    setText('swCongestionTargetDate', checks.targetDate || '--');
+    setText('swCongestionStockDailyLatest', checks.stockDailyLatest || '--');
+    setText(
+      'swCongestionCoverage',
+      payload.coverageStart && payload.coverageEnd
+        ? `${payload.coverageStart} ~ ${payload.coverageEnd}`
+        : '--',
+    );
+
+    const rawRate = checks.mappingRate;
+    const hasRate = rawRate !== null && rawRate !== undefined && Number.isFinite(Number(rawRate));
+    if (hasRate) {
+      const rate = Number(rawRate);
+      const rateText = formatSwCongestionRate(rate);
+      setText(
+        'swCongestionMappingRate',
+        `${rateText}%（${checks.matchedStocks ?? '--'} / ${checks.dailyStocks ?? '--'}）`,
+      );
+    } else {
+      setText('swCongestionMappingRate', '--');
+    }
+
+    const issues = Array.isArray(payload.checks?.issues)
+      ? payload.checks.issues.filter(Boolean)
+      : [];
+    const message = source.message || '尚未检查源数据';
+    const sourceStatus = source.status || 'unknown';
+    const isFailure = sourceStatus === 'incomplete' || sourceStatus === 'unavailable';
+    const statusEl = document.getElementById('updateSwCongestionStatus');
+    const sourceEl = document.getElementById('swCongestionSourceState');
+    const resultEl = document.getElementById('swCongestionCheckResult');
+    const summaryEl = document.getElementById('swCongestionCheckSummary');
+    const countEl = document.getElementById('swCongestionCheckCount');
+    const issuesEl = document.getElementById('swCongestionIssues');
+    const hintEl = document.getElementById('swCongestionCheckHint');
+
+    if (sourceEl) {
+      sourceEl.textContent = message;
+      sourceEl.title = issues.length ? issues.join('\n') : message;
+      sourceEl.dataset.sourceStatus = sourceStatus;
+    }
+
+    if (isFailure) {
+      const issueViews = issues.length
+        ? issues.map((issue) => buildSwCongestionIssueView(issue, checks))
+        : [{ title: message, detail: '' }];
+      if (resultEl) resultEl.hidden = false;
+      if (summaryEl) summaryEl.textContent = '检查未通过';
+      if (countEl) countEl.textContent = `${issueViews.length} 项待处理`;
+      if (issuesEl) {
+        issuesEl.replaceChildren();
+        for (const issue of issueViews) {
+          const item = document.createElement('li');
+          const title = document.createElement('strong');
+          title.textContent = issue.title;
+          item.appendChild(title);
+          if (issue.detail) {
+            const detail = document.createElement('span');
+            detail.className = 'sw-congestion-issue-detail';
+            detail.textContent = issue.detail;
+            item.appendChild(detail);
+          }
+          issuesEl.appendChild(item);
+        }
+      }
+      if (hintEl) hintEl.textContent = buildSwCongestionFailureHint(issues);
+      if (statusEl) {
+        statusEl.textContent = `检查未通过：${issueViews[0].title}`;
+        statusEl.title = issues.join('\n') || message;
+        statusEl.dataset.state = 'error';
+      }
+      return;
+    }
+
+    if (resultEl) resultEl.hidden = true;
+    if (issuesEl) issuesEl.replaceChildren();
+    if (statusEl) {
+      if (sourceStatus === 'ready') {
+        statusEl.textContent = '源数据检查通过，可以重算';
+        statusEl.title = message;
+        statusEl.dataset.state = 'ok';
+      } else if (sourceStatus === 'not_trading_day') {
+        statusEl.textContent = '无需重算：非交易日';
+        statusEl.title = message;
+        statusEl.dataset.state = 'muted';
+      }
+    }
+  }
+
+  // 重新触发检查时先收起上一轮失败详情，避免“正在提交”旁边还挂着旧原因。
+  function clearSwCongestionFailureView() {
+    const resultEl = document.getElementById('swCongestionCheckResult');
+    const issuesEl = document.getElementById('swCongestionIssues');
+    if (resultEl) resultEl.hidden = true;
+    if (issuesEl) issuesEl.replaceChildren();
+  }
+
+  function renderSwCongestionError(err, data) {
+    if (data && data.checks) {
+      renderSwCongestionChecks(data);
+      const sourceStatus = data.checks.status;
+      if (sourceStatus === 'incomplete' || sourceStatus === 'unavailable' || sourceStatus === 'not_trading_day') {
+        return;
+      }
+    }
+    const statusEl = document.getElementById('updateSwCongestionStatus');
+    if (!statusEl) return;
+    const message = (data && data.message) || (err && (err.message || err)) || '检查未通过';
+    statusEl.textContent = `检查失败：${message}`;
+    statusEl.title = message;
+    statusEl.dataset.state = 'error';
+    const resultEl = document.getElementById('swCongestionCheckResult');
+    if (resultEl) resultEl.hidden = true;
+  }
 
   function createManualJob(config) {
     const btn = document.getElementById(config.buttonId);
@@ -3487,6 +3863,51 @@
       btn.textContent = config.buttonText;
     }
 
+    // 后端把 dict 结果拍平成 "key=value · key=value"（见 scheduler_light._format_outcome_text）。
+    // 直接甩到卡片上用户看不懂，这里翻成中文短语；不是这种格式就原样显示。
+    const JOB_RESULT_LABELS = {
+      codes: '只',
+      rows: '行',
+      failed: '失败',
+      failed_codes: '失败代码',
+      load_job_id: '装载任务',
+      load_status: '装载状态',
+      load_error: '装载错误',
+      loaded: '已入库',
+    };
+    // 装载状态是后端的状态词，翻成人话；没列出的原样显示
+    const JOB_LOAD_STATUS = {
+      completed: '已完成',
+      running: '进行中',
+      queued: '排队中',
+      failed: '失败',
+      not_requested: '未触发',
+    };
+    const JOB_RESULT_SKIP = new Set(['started', 'load_job_id', 'load_error']);
+    // 计数为 0 的项直接略过：「0 失败」是废话，用户要看的只有非零项
+    const JOB_RESULT_ZERO = new Set(['failed', 'failed_codes', 'young']);
+    function formatJobResult(raw) {
+      const text = String(raw || '').trim();
+      if (!text) return '';
+      const parts = text.split(' · ');
+      if (!parts.length || !parts.every((p) => /^[a-z_]+=/.test(p))) return text;
+      const bits = [];
+      for (const part of parts) {
+        const idx = part.indexOf('=');
+        const key = part.slice(0, idx);
+        const value = part.slice(idx + 1);
+        if (!value || JOB_RESULT_SKIP.has(key)) continue;
+        if (JOB_RESULT_ZERO.has(key) && Number(String(value).split(' ')[0]) === 0) continue;
+        if (key === 'load_status') {
+          bits.push(`装载${JOB_LOAD_STATUS[value] || value}`);
+          continue;
+        }
+        const unit = JOB_RESULT_LABELS[key];
+        bits.push(unit ? `${value}${unit}` : `${key}=${value}`);
+      }
+      return bits.length ? bits.join(' · ') : text;
+    }
+
     function render(task) {
       if (!task) {
         statusEl.textContent = '尚未执行';
@@ -3494,7 +3915,8 @@
         return;
       }
       const label = labels[task.status] || task.status;
-      statusEl.textContent = task.result ? `${label} · ${task.result}` : label;
+      const detail = formatJobResult(task.result);
+      statusEl.textContent = detail ? `${label} · ${detail}` : label;
       // 结果串可能很长，完整内容留在 title 里，避免把卡片撑开
       statusEl.title = task.result || '';
     }
@@ -3536,6 +3958,7 @@
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.message || `HTTP ${res.status}`);
         pollFailures = 0;
+        config.onData?.(data);
         render(data.task);
         renderProgress(data.progress);
         if (isActive(data.task)) {
@@ -3567,6 +3990,10 @@
       btn.disabled = true;
       btn.textContent = '提交中...';
       statusEl.textContent = '正在提交';
+      statusEl.title = '';
+      delete statusEl.dataset.state;
+      config.onStart?.();
+      let data = null;
       try {
         // 起点放在查询串里：不带请求体 → 浏览器按「简单请求」处理，不触发 CORS 预检
         let endpoint = config.endpoint;
@@ -3574,8 +4001,9 @@
           endpoint += `?start=${encodeURIComponent(dateInput.value)}`;
         }
         const res = await fetch(endpoint, { method: 'POST', headers: { Accept: 'application/json' } });
-        const data = await res.json();
+        data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.message || `HTTP ${res.status}`);
+        config.onData?.(data);
         render(data.task);
         renderProgress(data.progress);
         const taskId = (data.task && data.task.id) || data.task_id;
@@ -3587,7 +4015,13 @@
           resetButton();
         }
       } catch (err) {
-        statusEl.textContent = `提交失败：${err.message || err}`;
+        // 预检失败不是普通网络异常：响应体里有具体缺失项，交给卡片专用渲染。
+        if (data) err.data = data;
+        if (config.onError) {
+          config.onError(err, err.data || {});
+        } else {
+          statusEl.textContent = `提交失败：${err.message || err}`;
+        }
         resetButton();
       }
     });
@@ -3597,6 +4031,7 @@
       .then((res) => res.json())
       .then((data) => {
         if (!data || !data.success) return;
+        config.onData?.(data);
         render(data.task);
         renderProgress(data.progress);
       })
@@ -3665,6 +4100,47 @@
     endpoint: `${API_BASE}/api/stocks/update/index/full`,
   });
 
+  // 申万指数不是普通下载队列任务：后端按每个指数已有最新日期计算缺口，
+  // 直接在后台启动采集，并把增量写入 sw_index 的 append/load 链路。
+  // 不传 start/end 才能保持增量口径，不覆盖已有历史数据。
+  (function bindSwIndexIncremental() {
+    const btn = document.getElementById('updateSwIndex');
+    const statusEl = document.getElementById('updateSwIndexStatus');
+    if (!btn || !statusEl) return;
+    const endpoint = `${API_BASE}/api/stocks/sw/index/update`;
+
+    btn.addEventListener('click', async () => {
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '启动中...';
+      statusEl.textContent = '正在计算各指数增量区间';
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        });
+        const data = await res.json().catch(() => ({}));
+        const message = data.message || `HTTP ${res.status}`;
+        if (!res.ok) throw new Error(message);
+
+        if (data.started) {
+          statusEl.textContent = `申万增量已启动：${data.start_date || '各指数最新日期之后'} ~ ${data.end_date || '最新交易日'}；不覆盖已有历史数据，进度请查看申万数据 → 指数行情`;
+          toast('申万增量已启动');
+        } else if (/已有更新在进行中|区间为空/.test(message)) {
+          statusEl.textContent = `${message}；已有历史数据不会被覆盖`;
+          toast(message);
+        } else {
+          throw new Error(message);
+        }
+      } catch (err) {
+        statusEl.textContent = `申万增量启动失败：${err.message || err}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  })();
+
   // 股票日线：先 dry-run 预览将生成多少只，再确认入队。
   // 4800 余只股票误点一次就是几十分钟的抓取，值得多这一步确认。
   (function bindStockDailyGenerate() {
@@ -3712,6 +4188,7 @@
               <li>跳过·均为非交易日：${preview.skipped_non_trading ?? 0}</li>
               <li>跳过·已存在相同任务：${preview.skipped_duplicate ?? 0}</li>
               <li>跳过·已确认退市：${preview.skipped_delisted ?? 0}</li>
+              <li>跳过·停牌：${preview.skipped_suspended ?? 0}（不调用行情源）</li>
             </ul>
             <p style="margin-bottom:0; color:var(--muted); font-size:12px;">任务只入队，由「任务队列更新」实际执行下载。</p>
           `,
@@ -3724,6 +4201,417 @@
         btn.disabled = false;
         btn.textContent = oldText;
       }
+    });
+  })();
+
+  // 核心增量：一次完成停牌检查、股票、指数、ETF、复权因子任务生成，并启动申万增量。
+  // 先 dry-run 预览，确认后才正式同步停牌名单并入队/启动申万采集。
+  (function bindCoreIncrementalGenerate() {
+    const cardEl = document.getElementById('coreIncrementalCard');
+    const openBtn = document.getElementById('coreIncrementalGenerate');
+    const statusEl = document.getElementById('coreIncrementalStatus');
+    const dialogEl = document.getElementById('coreIncrementalDialog');
+    const dialogKickerEl = document.getElementById('coreIncrementalDialogKicker');
+    const dialogTitleEl = document.getElementById('coreIncrementalDialogTitle');
+    const tradeDateEl = document.getElementById('coreIncrementalTradeDate');
+    const stagesEl = document.getElementById('coreIncrementalStages');
+    const resultEl = document.getElementById('coreIncrementalResult');
+    const closeBtn = document.getElementById('coreIncrementalClose');
+    const cancelBtn = document.getElementById('coreIncrementalCancel');
+    const confirmBtn = document.getElementById('coreIncrementalConfirm');
+    if (!cardEl || !openBtn || !dialogEl || !stagesEl || !confirmBtn) return;
+
+    const endpoint = `${API_BASE}/api/stocks/update/core-incremental/generate`;
+    const stageDefs = [
+      { key: 'suspension', label: '停牌名单检查', icon: 'ri-shield-check-line' },
+      { key: 'stock', label: '股票日线', icon: 'ri-line-chart-line' },
+      { key: 'index', label: '指数日线', icon: 'ri-bar-chart-2-line' },
+      { key: 'etf', label: 'ETF 日线', icon: 'ri-funds-line' },
+      { key: 'sw_index', label: '申万指数', icon: 'ri-line-chart-line' },
+      { key: 'fq_factor', label: '股票复权因子', icon: 'ri-percent-line' },
+    ];
+    const statusText = {
+      preview: '预览',
+      pending: '等待',
+      running: '执行中',
+      success: '成功',
+      failed: '失败',
+      blocked: '已阻断',
+      skipped: '无需更新',
+    };
+    const statusIcon = {
+      pending: 'ri-time-line',
+      running: 'ri-loader-4-line',
+      success: 'ri-checkbox-circle-fill',
+      failed: 'ri-error-warning-fill',
+      blocked: 'ri-forbid-line',
+      preview: 'ri-eye-line',
+    };
+    let dialogMode = 'preview';
+    let lastResult = null;
+
+    function number(value) {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed.toLocaleString('zh-CN') : '0';
+    }
+
+    function setCardStatus(message, tone = '') {
+      if (!statusEl) return;
+      statusEl.textContent = message;
+      statusEl.className = `core-increment-status${tone ? ` is-${tone}` : ''}`;
+    }
+
+    function stageCopy(def, stage) {
+      if (!stage) return '等待前序阶段完成';
+      if (def.key === 'suspension') {
+        if (stage.status === 'preview') {
+          return stage.message || `现有名单 ${number(stage.count)} 只`;
+        }
+        if (stage.status === 'success') {
+          return stage.message || `${number(stage.count)} 只停牌股票，已用于过滤股票任务`;
+        }
+        return stage.message || stage.error || '停牌名单未就绪';
+      }
+      if (def.key === 'sw_index') {
+        if (stage.status === 'preview') return stage.message || '正式执行时启动申万增量采集';
+        if (stage.status === 'success') {
+          const range = stage.start_date && stage.end_date
+            ? `（${stage.start_date} → ${stage.end_date}）`
+            : '';
+          return `增量采集已启动${range}`;
+        }
+        if (stage.status === 'running') return '已有申万增量采集在运行，本次复用现有任务';
+        if (stage.status === 'skipped') return stage.message || '当前没有需要更新的区间';
+        return stage.message || stage.error || '申万增量未启动';
+      }
+      if (def.key === 'fq_factor' && stage.status === 'preview') {
+        return stage.message || '正式生成时刷新股票前/后复权因子';
+      }
+      if (stage.status === 'success' || stage.status === 'preview') {
+        const skipped = Number(stage.skipped || 0);
+        return `生成 ${number(stage.generated)} 个任务${skipped ? ` · 跳过 ${number(skipped)}` : ''}`;
+      }
+      return stage.message || stage.error || statusText[stage.status] || '等待';
+    }
+
+    function renderCoreIncrementalStages(stages, forcedStatus = '') {
+      const stageMap = new Map((stages || []).map(stage => [stage.key, stage]));
+      stagesEl.replaceChildren();
+      stageDefs.forEach(def => {
+        const rawStage = stageMap.get(def.key) || {
+          status: forcedStatus || 'pending',
+          message: forcedStatus === 'pending' ? '等待前序阶段完成' : '',
+        };
+        const normalized = rawStage.status === 'preview' ? 'preview' : rawStage.status;
+        const row = document.createElement('div');
+        row.className = `core-increment-stage is-${normalized}`;
+        row.dataset.stage = def.key;
+
+        const icon = document.createElement('span');
+        icon.className = 'core-increment-stage-icon';
+        const iconEl = document.createElement('i');
+        iconEl.className = statusIcon[normalized] || def.icon;
+        iconEl.setAttribute('aria-hidden', 'true');
+        icon.appendChild(iconEl);
+
+        const copy = document.createElement('span');
+        copy.className = 'core-increment-stage-copy';
+        const title = document.createElement('strong');
+        title.textContent = def.label;
+        const detail = document.createElement('small');
+        detail.textContent = stageCopy(def, rawStage);
+        copy.append(title, detail);
+
+        const badge = document.createElement('span');
+        badge.className = 'core-increment-stage-state';
+        badge.textContent = statusText[normalized] || normalized || '等待';
+
+        row.append(icon, copy, badge);
+        stagesEl.appendChild(row);
+      });
+    }
+
+    function renderCoreIncrementalResult(data) {
+      if (!resultEl) return;
+      resultEl.replaceChildren();
+      if (!data) {
+        resultEl.hidden = true;
+        return;
+      }
+
+      const status = ['error', 'partial'].includes(data.status) ? data.status : 'success';
+      resultEl.className = `core-increment-result is-${status}`;
+      resultEl.hidden = false;
+
+      const head = document.createElement('div');
+      head.className = 'core-increment-result-head';
+      const title = document.createElement('strong');
+      title.textContent = status === 'error'
+        ? '请求未完成，任务结果未知'
+        : status === 'partial'
+          ? (Number(data.generated || 0) > 0
+            ? '任务已生成，但有阶段未完成'
+            : '本次未生成任务，部分阶段未完成')
+          : '核心增量任务已生成';
+      const badge = document.createElement('span');
+      badge.textContent = status === 'error'
+        ? '请求失败'
+        : status === 'partial' ? '部分完成' : '成功';
+      head.append(title, badge);
+
+      const metrics = document.createElement('div');
+      metrics.className = 'core-increment-result-metrics';
+      const failedStages = (data.stages || []).filter(stage => (
+        stage.status === 'failed' || stage.status === 'blocked'
+      )).length;
+      const metricValues = status === 'error'
+        ? [
+          ['本次生成', '无法确认'],
+          ['队列待处理', '请先核对'],
+          ['未完成阶段', `${number(failedStages)} 个`],
+        ]
+        : [
+          ['本次生成', `${number(data.generated)} 个任务`],
+          ['队列待处理', `${number(data.pending_after)} 个任务`],
+          ['未完成阶段', `${number(failedStages)} 个`],
+        ];
+      metricValues.forEach(([label, value]) => {
+        const metric = document.createElement('div');
+        metric.className = 'core-increment-result-metric';
+        const metricLabel = document.createElement('span');
+        metricLabel.textContent = label;
+        const metricValue = document.createElement('strong');
+        metricValue.textContent = value;
+        metric.append(metricLabel, metricValue);
+        metrics.appendChild(metric);
+      });
+
+      const swStage = (data.stages || []).find(stage => stage.key === 'sw_index');
+      const swActive = swStage && ['success', 'running'].includes(swStage.status);
+      const note = document.createElement('p');
+      note.className = 'core-increment-result-note';
+      note.textContent = status === 'error'
+        ? '请求在返回结果前中断，客户端无法确认是否已有任务写入。请先打开任务队列核对，再重新生成；系统不会自动启动下载。'
+        : status === 'partial'
+          ? `停牌股未生成行情任务；失败或被阻断的阶段可回到对应卡片单独重试。${swActive ? '申万增量已启动。' : ''}`
+          : `停牌股已从股票增量中排除。${swActive ? '申万增量已启动，实时进度请查看申万更新面板。' : '申万增量未启动。'}`;
+      if (swActive) {
+        const swAction = document.createElement('button');
+        swAction.type = 'button';
+        swAction.className = 'link-btn';
+        swAction.textContent = '查看申万更新进度';
+        swAction.addEventListener('click', () => {
+          document.querySelector('.sidebar .tab[data-target="sw_data"]')?.click();
+          document.querySelector('#sw_data .tab-btn[data-tab="sw_update"]')?.click();
+        });
+        resultEl.append(head, metrics, note, swAction);
+      } else {
+        resultEl.append(head, metrics, note);
+      }
+    }
+
+    function setDialogMode(mode, data = null) {
+      dialogMode = mode;
+      const running = mode === 'running';
+      if (closeBtn) closeBtn.disabled = running;
+      if (cancelBtn) cancelBtn.disabled = running;
+      confirmBtn.disabled = running;
+      if (cancelBtn) cancelBtn.textContent = mode === 'preview' ? '取消' : '关闭';
+
+      if (mode === 'preview') {
+        if (dialogKickerEl) dialogKickerEl.textContent = '核心增量预览';
+        if (dialogTitleEl) dialogTitleEl.textContent = '确认一键更新核心增量';
+        openBtn.disabled = false;
+        confirmBtn.textContent = '开始检查并生成';
+      } else if (mode === 'running') {
+        if (dialogKickerEl) dialogKickerEl.textContent = '正在生成';
+        if (dialogTitleEl) dialogTitleEl.textContent = '正在依次处理停牌、股票、指数、ETF、申万和股票复权因子';
+        openBtn.disabled = true;
+        confirmBtn.textContent = '正在生成…';
+      } else if (mode === 'result') {
+        if (dialogKickerEl) dialogKickerEl.textContent = '生成结果';
+        if (dialogTitleEl) {
+          dialogTitleEl.textContent = data?.status === 'partial'
+            ? '核心增量部分完成'
+            : '核心增量生成成功';
+        }
+        openBtn.disabled = false;
+        confirmBtn.textContent = Number(data?.generated || 0) > 0
+          ? '查看任务队列'
+          : '关闭';
+      } else {
+        if (dialogKickerEl) dialogKickerEl.textContent = '生成失败';
+        if (dialogTitleEl) dialogTitleEl.textContent = '核心增量生成失败';
+        openBtn.disabled = false;
+        if (cancelBtn) cancelBtn.textContent = '关闭';
+        confirmBtn.textContent = '重新检查';
+      }
+    }
+
+    function openDialog() {
+      dialogEl.hidden = false;
+      requestAnimationFrame(() => confirmBtn.focus());
+    }
+
+    function closeDialog() {
+      if (dialogMode === 'running') return;
+      dialogEl.hidden = true;
+    }
+
+    async function requestCoreIncremental(url) {
+      let response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        });
+      } catch (err) {
+        throw new Error(`无法连接后端服务 ${API_BASE}，请确认服务已启动后重试`);
+      }
+      const raw = await response.text().catch(() => '');
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        data = {};
+      }
+      if (!response.ok || data.success === false) {
+        const detail = data.message || data.error || data.detail
+          || raw.slice(0, 240)
+          || response.statusText;
+        throw new Error(`HTTP ${response.status}：${detail}`);
+      }
+      return data;
+    }
+
+    async function previewCoreIncremental() {
+      openBtn.disabled = true;
+      const oldText = openBtn.innerHTML;
+      openBtn.innerHTML = '<i class="ri-loader-4-line" aria-hidden="true"></i><span>正在预览…</span>';
+      setCardStatus('正在统计三类增量任务、申万增量区间和股票复权因子目录，不触发下载。', 'running');
+      try {
+        const data = await requestCoreIncremental(`${endpoint}?dry_run=1`);
+        lastResult = null;
+        if (tradeDateEl) tradeDateEl.textContent = data.trade_date || '-';
+        renderCoreIncrementalStages(data.stages);
+        renderCoreIncrementalResult(null);
+        setDialogMode('preview', data);
+        setCardStatus(
+          `预览将生成 ${number(data.generated)} 个任务（库内快照，不下载）；正式生成时按交易日检查停牌名单并刷新股票复权因子。`,
+          ''
+        );
+        openDialog();
+      } catch (err) {
+        setCardStatus(`预览失败：${err.message || err}`, 'error');
+        toast(`核心增量预览失败：${err.message || err}`, { level: 'error' });
+      } finally {
+        openBtn.disabled = false;
+        openBtn.innerHTML = oldText;
+      }
+    }
+
+    async function runCoreIncremental() {
+      setDialogMode('running');
+      renderCoreIncrementalStages([
+        {
+          key: 'suspension',
+          status: 'running',
+          message: '正在检查停牌名单（当天同步，历史交易日复用已有名单）',
+        },
+        { key: 'stock', status: 'pending', message: '等待停牌名单检查完成' },
+        { key: 'index', status: 'pending', message: '等待前序阶段完成' },
+        { key: 'etf', status: 'pending', message: '等待前序阶段完成' },
+        { key: 'sw_index', status: 'pending', message: '等待前序阶段完成' },
+        { key: 'fq_factor', status: 'pending', message: '等待前序阶段完成' },
+      ]);
+      renderCoreIncrementalResult(null);
+      setCardStatus('正在检查停牌名单，随后生成股票、指数、ETF、股票复权因子任务并启动申万增量。', 'running');
+
+      try {
+        const data = await requestCoreIncremental(endpoint);
+        lastResult = data;
+        if (tradeDateEl) tradeDateEl.textContent = data.trade_date || '-';
+        renderCoreIncrementalStages(data.stages);
+        renderCoreIncrementalResult(data);
+        setDialogMode('result', data);
+        const swStage = (data.stages || []).find(stage => stage.key === 'sw_index');
+        const swNote = swStage && ['success', 'running'].includes(swStage.status)
+          ? '申万增量已启动，实时进度请查看申万更新面板'
+          : '申万增量未启动';
+        setCardStatus(
+          `${data.message}；队列待处理 ${number(data.pending_after)} 个；${swNote}。`,
+          data.status === 'partial' ? 'partial' : 'success'
+        );
+        toast(data.message, {
+          level: data.status === 'partial' ? 'error' : '',
+          timeout: 3600,
+        });
+        // 生成结果已经拿到，刷新面板只是善后动作。它失败不能把成功改报成失败，
+        // 所以单独兜住，不让它落进上面的 catch。
+        try {
+          await window.loadSuspensionStatus();
+          await window.pollProgress();
+        } catch (refreshErr) {
+          console.warn('[核心增量] 刷新停牌面板/进度失败', refreshErr);
+        }
+      } catch (err) {
+        const errorMessage = String(err.message || err);
+        renderCoreIncrementalStages([
+          {
+            key: 'suspension',
+            status: 'failed',
+            message: errorMessage,
+            error: errorMessage,
+          },
+          { key: 'stock', status: 'blocked', message: '停牌名单未确认，股票任务未生成' },
+          { key: 'index', status: 'blocked', message: '股票阶段未完成，指数任务未生成' },
+          { key: 'etf', status: 'blocked', message: '股票阶段未完成，ETF 任务未生成' },
+          { key: 'sw_index', status: 'blocked', message: '请求未返回申万阶段结果' },
+          { key: 'fq_factor', status: 'blocked', message: '请求未返回股票复权因子阶段结果' },
+        ]);
+        renderCoreIncrementalResult({
+          status: 'error',
+          generated: 0,
+          pending_after: 0,
+          stages: [
+            { status: 'failed' },
+            { status: 'blocked' },
+            { status: 'blocked' },
+            { status: 'blocked' },
+          ],
+        });
+        setDialogMode('error');
+        setCardStatus(`生成请求失败：${errorMessage}`, 'error');
+      }
+    }
+
+    openBtn.addEventListener('click', previewCoreIncremental);
+    closeBtn?.addEventListener('click', closeDialog);
+    cancelBtn?.addEventListener('click', closeDialog);
+    dialogEl.addEventListener('click', event => {
+      if (event.target === dialogEl) closeDialog();
+    });
+    dialogEl.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDialog();
+      }
+    });
+    confirmBtn.addEventListener('click', () => {
+      if (dialogMode === 'preview') {
+        runCoreIncremental();
+        return;
+      }
+      if (dialogMode === 'error') {
+        previewCoreIncremental();
+        return;
+      }
+      if (dialogMode === 'result' && Number(lastResult?.generated || 0) > 0) {
+        dialogEl.hidden = true;
+        document.querySelector('.sidebar .tab[data-target="tasks"]')?.click();
+        return;
+      }
+      closeDialog();
     });
   })();
 
@@ -3836,13 +4724,13 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (!data.last_run_at) {
-          el.textContent = '上次抓取：尚未抓取过';
+          el.textContent = '尚未抓取过';
           el.className = 'status financial-last-run';
           return;
         }
         const days = data.days_since ?? 0;
         const stamp = String(data.last_run_at).replace('T', ' ').slice(0, 16);
-        el.textContent = `上次抓取：${stamp} · 距今 ${days} 天`;
+        el.textContent = `${stamp} · 距今 ${days} 天`;
         // 财务一季更新一次：30 天内正常、90 天内建议刷新、超过则可能过期
         el.className = `status financial-last-run ${days <= 30 ? 'ok' : days <= 90 ? 'late' : 'stale'}`;
         if (incrementalHint) {
@@ -3856,7 +4744,7 @@
           fullHint.textContent = `覆盖已有数据 · 预计 ${total} 只 · ~${mb}MB · ~20 分钟`;
         }
       } catch (err) {
-        el.textContent = '上次抓取：读取失败';
+        el.textContent = '读取失败';
         el.className = 'status financial-last-run';
       }
     }
@@ -3869,6 +4757,26 @@
     statusId: 'updateIndexComponentsStatus',
     modeInputId: 'indexComponentsRefresh',
     endpoint: `${API_BASE}/api/stocks/update/index_components/generate`,
+  });
+
+  createManualJob({
+    buttonId: 'updateSwCongestion',
+    statusId: 'updateSwCongestionStatus',
+    endpoint: `${API_BASE}/api/stocks/sw/congestion/refresh`,
+    onData: renderSwCongestionChecks,
+    onError: renderSwCongestionError,
+    onStart: clearSwCongestionFailureView,
+    buttonText: '检查并立即重算',
+    runningText: '重算中...',
+    doneMessage: '申万行业拥挤度重算完成',
+    failPrefix: '申万行业拥挤度重算失败：',
+    labels: {
+      queued: '排队中',
+      running: '重算中',
+      success: '重算完成',
+      failed: '重算失败',
+      noop: '无需重算',
+    },
   });
 
   createManualJob({

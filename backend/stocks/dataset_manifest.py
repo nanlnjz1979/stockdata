@@ -106,7 +106,7 @@ def _validate_spec(spec: DatasetSpec) -> None:
             raise ManifestBuildError("非回测数据集不能声明 components.daily")
         if not spec.component_tables:
             raise ManifestBuildError("非回测数据集必须声明至少一个辅助组件")
-        allowed = {"dimensions", "timeseries", "financial", "industry"}
+        allowed = {"dimensions", "timeseries", "financial", "industry", "congestion"}
         extra = set(spec.component_tables) - allowed
         if extra:
             raise ManifestBuildError(f"不支持的辅助组件: {sorted(extra)}")

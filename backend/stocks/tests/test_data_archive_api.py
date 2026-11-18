@@ -84,8 +84,9 @@ class DataArchiveApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(DataArchiveJob.objects.exists())
 
+    @patch('views.data_archive_api._archive_disk_preflight', return_value={'estimated_file_count': 1})
     @patch('views.data_archive_api._launch_archive_job')
-    def test_retry_accepts_needs_recovery_job(self, launch):
+    def test_retry_accepts_needs_recovery_job(self, launch, _preflight):
         original = DataArchiveJob.objects.create(
             job_id='job-needs-recovery',
             dataset_ids=json.dumps(['stock_daily']),

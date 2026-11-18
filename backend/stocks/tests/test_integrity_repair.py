@@ -14,7 +14,13 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from stocks.models import DelistedStock, IntegrityFinding, IntegrityRun
+from stocks.models import (
+    DelistedStock,
+    IntegrityFinding,
+    IntegrityRun,
+    StockDailyGap,
+    StockSuspension,
+)
 from stocks import integrity_repair
 
 
@@ -70,6 +76,8 @@ class BuildRepairTasksTests(TestCase):
         self.assertEqual(created[0]['code'], '600000')
         self.assertEqual(created[0]['start_date'], '20260921')   # 最后日期 + 1
         self.assertEqual(created[0]['end_date'], '20260930')
+        # 补数任务必须让东财优先取数：待补的常是新浪源漏采的历史日线
+        self.assertEqual(created[0]['prefer_source'], 'stock_zh_a_hist')
 
     def test_missing_stock_starts_from_default(self):
         self._finding('600001', '', status='missing', severity='failed')
@@ -83,7 +91,8 @@ class BuildRepairTasksTests(TestCase):
         self._finding('600000', '2026-09-20')
         # 已存在同 code 同区间的待处理任务
         existing = [{'task_params': json.dumps({
-            'code': '600000', 'start_date': '20260921', 'end_date': '20260930', 'adjust': '',
+            'code': '600000', 'start_date': '20260921', 'end_date': '20260930',
+            'adjust': '', 'prefer_source': 'stock_zh_a_hist',
         })}]
         fake, created = self._patch_orm(existing=existing)
         with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
@@ -92,6 +101,25 @@ class BuildRepairTasksTests(TestCase):
         self.assertEqual(result['generated'], 0)
         self.assertEqual(result['skipped_duplicate'], 1)
         self.assertEqual(created, [])
+
+    def test_legacy_task_without_prefer_source_is_not_duplicate(self):
+        """旧的重下任务走默认多源，不能挡住新的东财优先补数任务。
+
+        prefer_source 会进入 task_params_key，因此旧任务与新任务被视为不同，
+        这正是想要的：旧任务重下大概率又拿新浪空结果，必须再生成一条东财的。
+        """
+        self._finding('600000', '2026-09-20')
+        existing = [{'task_params': json.dumps({
+            'code': '600000', 'start_date': '20260921', 'end_date': '20260930',
+            'adjust': '',
+        })}]
+        fake, created = self._patch_orm(existing=existing)
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 9, 30)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(result['skipped_duplicate'], 0)
+        self.assertEqual(created[0]['prefer_source'], 'stock_zh_a_hist')
 
     def test_dataset_finding_not_enqueued(self):
         self._finding('__dataset__', '', status='partial', severity='warning')
@@ -201,6 +229,17 @@ class StartForFindingTests(TestCase):
             total_records=1, last_date='2026-09-20', issues='[]',
         )
         self.assertEqual(integrity_repair._start_for_finding(f), '20260921')
+
+    def test_suspended_gap_is_also_a_start_candidate(self):
+        """弱推断的「停牌日」可能其实是数据缺口，修复要从那里开始。"""
+        run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
+        f = IntegrityFinding.objects.create(
+            run=run, code='600000', name='A', status='suspended', severity='warning',
+            total_records=1, last_date='2026-09-30',
+            issues=json.dumps([{'code': 'suspended_gap', 'message': 'x',
+                                'dates': ['2026-09-10', '2026-09-11']}]),
+        )
+        self.assertEqual(integrity_repair._start_for_finding(f), '20260910')
 
     def test_no_history_uses_default(self):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_SUCCESS)
@@ -324,3 +363,111 @@ class DelistedStockSkippedTests(TestCase):
         self.assertEqual(result['generated'], 1)
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]['code'], '600001')
+
+
+class SuspendedStockSkippedTests(TestCase):
+    """停牌股补数任务必然抓不到数据，不能入队。
+
+    当前仍停牌的股票要等复牌后下一轮巡检再报、再修；区间内缺失日全为停牌的
+    同样没有可补的交易日。部分停牌则从第一个非停牌缺失日开始。
+    """
+
+    D1 = date(2026, 9, 21)
+    D2 = date(2026, 9, 22)
+    D3 = date(2026, 9, 23)
+
+    def setUp(self):
+        self.run = IntegrityRun.objects.create(
+            trigger='manual', status=IntegrityRun.STATUS_SUCCESS,
+        )
+        IntegrityFinding.objects.create(
+            run=self.run, code='600000', name='X', status='partial',
+            severity='warning', total_records=1, last_date='2026-09-20',
+            issues='[]',
+        )
+
+    def _suspend(self, *days, code='600000'):
+        for day in days:
+            StockSuspension.objects.create(
+                trade_date=day, market='sh', code=code,
+                source=StockSuspension.SOURCE_SINA,
+            )
+
+    def _patch_orm(self):
+        created = []
+
+        class FakeOrm:
+            def list_tasks(self, status=None, task_type=None, limit=0):
+                return []
+
+            def create_task(self, task_type, task_desc='', task_params='{}',
+                            priority=0, status='待处理', task_id=None):
+                created.append(json.loads(task_params))
+                return 'tid'
+
+        return FakeOrm(), created
+
+    def _run(self, fake, trading_days):
+        with patch('stocks.integrity_repair._load_known_stock_codes',
+                   return_value={'600000'}), \
+             patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.integrity_repair._trading_days_between',
+                   return_value=list(trading_days)), \
+             patch('stocks.trading_calendar.latest_trading_day',
+                   return_value=datetime(2026, 9, 30)):
+            return integrity_repair.build_repair_tasks(self.run, dry_run=False)
+
+    def test_all_missing_days_suspended_is_skipped(self):
+        self._suspend(self.D1, self.D2)
+        fake, created = self._patch_orm()
+
+        result = self._run(fake, [self.D1, self.D2])
+
+        self.assertEqual(result['skipped_suspended'], 1)
+        self.assertEqual(result['generated'], 0)
+        self.assertEqual(created, [])
+
+    def test_currently_suspended_is_skipped(self):
+        self._suspend(date(2026, 9, 30))
+        fake, created = self._patch_orm()
+
+        result = self._run(fake, [self.D1, self.D2])
+
+        self.assertEqual(result['skipped_suspended'], 1)
+        self.assertEqual(created, [])
+
+    def test_partial_suspension_starts_from_first_clean_day(self):
+        self._suspend(self.D1, self.D2)
+        fake, created = self._patch_orm()
+
+        result = self._run(fake, [self.D1, self.D2, self.D3])
+
+        self.assertEqual(result['skipped_suspended'], 0)
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(created[0]['start_date'], '20260923')
+
+    def test_stock_without_suspension_keeps_original_start(self):
+        fake, created = self._patch_orm()
+
+        result = self._run(fake, [self.D1, self.D2, self.D3])
+
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(created[0]['start_date'], '20260921')
+
+    def test_weak_gap_inference_does_not_block_repair(self):
+        """行情缺口（弱证据）分不清停牌与数据缺口，不能挡住修复。
+
+        2026-11-08 起这类行只存在于 ``StockDailyGap``，停牌事实表已不再收它。
+        """
+        for day in (self.D1, self.D2):
+            StockDailyGap.objects.create(
+                trade_date=day, market='sh', code='600000',
+                evidence='{"kind": "gap"}',
+            )
+        fake, created = self._patch_orm()
+
+        result = self._run(fake, [self.D1, self.D2, self.D3])
+
+        self.assertEqual(result['skipped_suspended'], 0)
+        self.assertEqual(result['generated'], 1)
+        self.assertEqual(created[0]['start_date'], '20260921')

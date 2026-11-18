@@ -23,6 +23,7 @@ SQLite 完全够用。原先放 MongoDB 是 django-q 时代的遗留，为此多
 认领失败直接返回 None（本轮少取一条），下一轮轮询会补上；比加锁等待简单，也
 不会在 SQLite 上制造锁升级死锁。
 """
+import json
 import logging
 import threading
 import time
@@ -33,6 +34,7 @@ from django.db.models import Count
 from django.utils import timezone
 
 from stocks.models import Task
+from stocks.task_params import task_params_key
 
 # 任务状态：单一真值源（后端常量）。前端从 /tasks/list 的 options.statuses 拉取，
 # 不再各自硬编码，避免「UI 有列但库无值」一类漂移。
@@ -259,6 +261,43 @@ class QtasksOrm:
                 logging.error("插入任务 %s 失败: %s", task_id, exc)
                 raise
 
+    def find_pending_duplicate(self, task_type: str, task_params: str) -> Optional[str]:
+        """查找「待处理/处理中」中参数相同的任务，返回其 task_id；没有则 None。
+
+        这是重复任务的最后一道闸。生成阶段与重试阶段各自做了查重，但两者
+        之间存在时间窗：查重完成之后、任务真正入库之前，另一条同参数任务
+        可能已经插进来。2026-11-06 的重复任务就是这样产生的——
+
+        1. 队列消费失败 → ``enqueue_retry`` 插入一条「第 1 次重试」；
+        2. 前端点「失败重试」→ ``bulk_reset_to_pending`` 把所有失败任务
+           （含原始任务与重试任务）一起改回「待处理」；
+        3. 原始任务（attempt=0）再次被认领、再次失败 → 又插一条重试；
+        4. 于是同一只股票同一区间出现多条 attempt=1 的任务。
+
+        入库前再查一次，同参数只保留最早的一条，其余直接复用其 task_id，
+        重复任务就不会再增生。
+        """
+        key = task_params_key(task_params)
+        try:
+            candidates = Task.objects.filter(
+                status__in=('待处理', '处理中'),
+                task_type=task_type or '',
+            ).only('task_id', 'task_params', 'created_at')
+        except Exception as exc:  # noqa: BLE001
+            logging.warning("查询重复任务失败 type=%s: %s", task_type, exc)
+            return None
+
+        best_id = None
+        best_created = None
+        for task in candidates:
+            if task_params_key(task.task_params) != key:
+                continue
+            created = task.created_at
+            if best_created is None or (created and created < best_created):
+                best_created = created
+                best_id = task.task_id
+        return best_id
+
     def update_task_status(self, task_id: str, status: str) -> None:
         """更新任务状态，并按状态维护 started_at / ended_at。
 
@@ -337,7 +376,15 @@ class QtasksOrm:
             return 0
 
         with _WRITE_LOCK:
-            updated = Task.objects.filter(task_id__in=ids).update(**fields)
+            queryset = Task.objects.filter(task_id__in=ids)
+            # no_data 表示本轮抓取无产出、没有 CSV，是装载链路的终态语义：
+            # 任何装载状态回填（loading/completed/failed）都不能覆盖它，
+            # 否则这些任务被算进「下载完成」却永远不被 ClickHouse 覆盖，
+            # 数据集一直显示「待入库」（2026-11-03、2026-11-18 ETF 两次实测）。
+            # 唯独写 no_data 本身要放行（QueueUpdateTask 首次落库该状态）。
+            if fields.get('load_status') != 'no_data':
+                queryset = queryset.exclude(load_status='no_data')
+            updated = queryset.update(**fields)
             self._invalidate_caches()
             return int(updated or 0)
 
@@ -397,12 +444,76 @@ class QtasksOrm:
                          status, task_type, param_contains, deleted)
             return int(deleted or 0)
 
+    @staticmethod
+    def _code_from_task_params(raw) -> Optional[str]:
+        """从任务参数 JSON 里取 code，解析不了返回 None。"""
+        try:
+            code = json.loads(raw or '{}').get('code')
+        except (TypeError, ValueError):
+            return None
+        code = str(code or '').strip()
+        return code or None
+
+    def generated_tasks_today(self, task_type: str) -> bool:
+        """当天是否已生成过该类型任务，用于「快照型」任务防重复生成。
+
+        2026-11-07 进程重启后 16 条逾期日计划被一次性补跑，19:34 的补跑和
+        20:30 的正点计划各生成一批 ``refresh`` 指数成份任务（1789 + 1478 条），
+        同一批指数被抓两遍。这里只给调度路径提供「一天一次」的证据，不放在
+        调度器里全局生效：按日期驱动的 STOCK/ETF 增量任务每个调度日都必须
+        跑一次，全局去重会漏掉当天的行情。
+        """
+        try:
+            return Task.objects.filter(
+                task_type=task_type,
+                created_at__date=timezone.now().date(),
+            ).exists()
+        except Exception as exc:
+            logging.warning("查询当日任务生成记录失败 type=%s: %s", task_type, exc)
+            return False
+
+    def known_no_data_codes(self, task_type: str) -> set:
+        """返回已知「确定无成份」的指数代码集合，供生成阶段直接跳过。
+
+        依据任务表里 ``成功 + load_status='no_data'`` 的终态：新版采集代码对
+        ``NO_COMPONENTS`` 写这个终态，迁移 0023/0024 也把历史失败规范化成它，
+        不需要另维护静态名单。已经成功产出过数据的代码会被排除——数据源后来
+        补上成份时，白名单不能把该指数永久锁死。拿不到证据时返回空集合，
+        宁可多抓一次也不静默漏数。
+        """
+        try:
+            no_data = {
+                self._code_from_task_params(raw)
+                for raw in Task.objects.filter(
+                    task_type=task_type, status='成功', load_status='no_data',
+                ).values_list('task_params', flat=True)
+            }
+            no_data.discard(None)
+            produced = {
+                self._code_from_task_params(raw)
+                for raw in Task.objects.filter(
+                    task_type=task_type, status='成功',
+                ).exclude(load_status='no_data').values_list('task_params', flat=True)
+            }
+            return no_data - produced
+        except Exception as exc:
+            logging.warning("读取确定无成份白名单失败 type=%s: %s", task_type, exc)
+            return set()
+
     def bulk_reset_to_pending(self, statuses: List[str]) -> int:
         """把处于给定状态的任务批量改回「待处理」，返回修改条数（用于失败重试）。
 
         「处理中」永远不重置：任务可能正被某个 worker 执行，重置后会被另一个
         worker 再次认领，同一只股票被并发抓取、写两遍。真孤儿由队列启动时的
         reconcile / reset_processing_tasks_to_pending 统一回收。
+
+        **同一参数只保留一条待处理任务**。此前这里把所有失败任务无差别改回
+        待处理，于是「原始任务(attempt=0)」与「重试任务(attempt=1)」会同时
+        被重置；原始任务再次失败时又会插入一条新的重试任务，重复任务逐轮
+        增生（2026-11-06 实测 6 只停牌股产生 78 条重复失败任务）。
+
+        现在重置时按参数比较键分组，同组只保留**最早创建**的那条进入待处理，
+        其余留在「失败」——它们是同一件事的历史记录，保留不影响执行。
         """
         wanted = [
             str(s).strip() for s in (statuses or [])
@@ -413,11 +524,47 @@ class QtasksOrm:
 
         with _WRITE_LOCK:
             try:
-                updated = Task.objects.filter(status__in=wanted).update(
+                # 旧版指数成份任务把“双源都明确返回不了成份”记成了失败。这个
+                # 结果不可通过重试修复，必须与真实网络/解析故障区分开；否则
+                # “失败重试”会把它们再次送进队列并制造同一批失败。
+                from stocks.tasks.QueueUpdateTask import explainable_no_data
+
+                candidates = list(
+                    Task.objects.filter(status__in=wanted)
+                    .only(
+                        'task_id', 'task_type', 'task_params', 'created_at',
+                        'attempt', 'status', 'load_status', 'error_message',
+                    )
+                    .order_by('created_at', 'task_id')
+                )
+                if not candidates:
+                    return 0
+
+                # 同参数分组，只留最早的一条重置；其余保持「失败」。
+                keep: List[str] = []
+                seen_groups: Dict[str, str] = {}
+                no_data_count = 0
+                for task in candidates:
+                    if explainable_no_data(task):
+                        no_data_count += 1
+                        continue
+                    group = f"{task.task_type or ''}|{task_params_key(task.task_params)}"
+                    first = seen_groups.get(group)
+                    if first is None:
+                        seen_groups[group] = task.task_id
+                        keep.append(task.task_id)
+                    # 同组的后续任务：保持失败状态，不重置。
+
+                updated = Task.objects.filter(task_id__in=keep).update(
                     status='待处理', started_at=None, ended_at=None
                 )
                 self._invalidate_caches()
-                logging.info("批量重置为待处理: %s -> %s 条", wanted, updated)
+                logging.info(
+                    "批量重置为待处理: %s -> %s 条（同参数去重后 %d 组，"
+                    "保留 %d 条最早的，跳过 %d 条可解释无数据）",
+                    wanted, updated, len(seen_groups), len(keep),
+                    no_data_count,
+                )
                 return int(updated or 0)
             except Exception as exc:
                 logging.error("批量重置任务失败: statuses=%s, error=%s", wanted, exc)

@@ -126,7 +126,13 @@ class NoTradeConfirmedTests(SimpleTestCase):
         self.assertIn(SOURCE_TX, calls)
 
     def test_trusted_source_empty_without_any_error_stays_no_trade(self):
-        """所有源都返回空（无报错）→ 维持原有「无数据」行为。"""
+        """所有源都返回空（无报错）→ 判无成交，不抛错。
+
+        可信源（腾讯）明确返回空就足以认定「区间内确实零成交」，与其它源
+        是否报错无关。2026-11-06 起统一按此判定：停牌股在新浪/东财同时
+        不可达时呈现「腾讯空 + 其余源报错」，若仍按报错处理，这些票会
+        每天生成一条注定失败的任务并反复重试。
+        """
         err, result, fetcher, _ = self._run({
             SOURCE_SINA: _empty_frame(),
             SOURCE_HIST: _empty_frame(),
@@ -135,8 +141,8 @@ class NoTradeConfirmedTests(SimpleTestCase):
 
         self.assertIsNone(err)
         self.assertTrue(result.empty)
-        # 没有报错就没有「忽略报错源」这回事，不应标记为可信源确认
-        self.assertFalse(fetcher.no_trade_confirmed)
+        # 腾讯明确返空 → 确认无成交
+        self.assertTrue(fetcher.no_trade_confirmed)
 
     def test_only_untrusted_source_empty_keeps_error(self):
         """只有非可信源返空、其余报错 → 必须继续报错（防 2026-10-29 静默漏数）。"""

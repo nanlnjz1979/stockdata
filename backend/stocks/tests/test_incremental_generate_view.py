@@ -52,3 +52,19 @@ class IncrementalGenerateDryRunTests(SimpleTestCase):
         self.assertIn("已生成", response.data["message"])
         _, kwargs = self.task.generate.call_args
         self.assertFalse(kwargs.get("dry_run"))
+
+    def test_dry_run_exposes_suspended_skip_count_to_browser(self):
+        response = self._post("?dry_run=1", dry_run_result={
+            "generated": 120,
+            "skipped_no_range": 3,
+            "skipped_non_trading": 2,
+            "skipped_duplicate": 5,
+            "skipped_delisted": 0,
+            "skipped_non_stock": 0,
+            "skipped_suspended": 6,
+            "total": 136,
+            "dry_run": True,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["skipped_suspended"], 6)

@@ -55,6 +55,25 @@ _TRUSTED_EMPTY_SOURCES = frozenset({"stock_zh_a_hist_tx"})
 # 错误文案，QueueUpdateTask 熔断时据此区分「环境异常需重启进程」与「数据源
 # 故障」——2026-10-28 故障里进程状态损坏被误报成数据源故障，带偏了排查方向。
 ENVIRONMENT_BROKEN_MARKER = "进程递归状态异常"
+# 中证/新浪的指数成份接口对「不支持该指数代码」返回的是 HTML/空页，最终表现为
+# 确定的解析异常而不是 HTTP 故障。这类指数没有可抓成份，不应累计数据源熔断。
+_PERMANENT_INDEX_PARSE_ERRORS = (
+    "Excel file format cannot be determined",
+    "'NoneType' object has no attribute 'find'",
+    "No tables found",
+    "404 Client Error",
+)
+# 网络类瞬时故障：多半是并发/限流触发，多线程按同一节奏重试只会继续压同一台
+# 主机。命中时给更高的起步退避与封顶（见 _retry_wrapper）。
+_NETWORK_RETRY_MARKERS = (
+    "RemoteDisconnected",
+    "SSLEOFError",
+    "EOF occurred in violation of protocol",
+    "Max retries exceeded",
+    "Connection reset",
+    "Connection aborted",
+    "Read timed out",
+)
 # 新浪日线子进程的墙钟超时（秒）：覆盖子进程内 import/抓取/V8 解密 +
 # 结果 pickle 回传全链路（含在池任务队列里的排队等待）。超时后整池
 # 重建，本次调用按抓取失败处理（走重试与东财源降级），队列线程不悬挂。
@@ -515,10 +534,16 @@ class DataFetcher:
                         self.max_retries,
                         format_fetch_error(e, max_length=180),
                     )
-                    # 指数退避 + 抖动：东财/新浪的 RemoteDisconnected 基本都是
-                    # 并发触发的限流，固定 1 秒重试等于继续压同一个目标；队列有
-                    # 10 个线程同时重试时更明显。封顶 8 秒，抖动避免线程同步。
-                    backoff = min(self.retry_delay * (2 ** (retries - 1)), 8.0)
+                    # 指数退避 + 抖动：东财/新浪的 RemoteDisconnected、SSLEOFError
+                    # 基本都是并发触发的限流，固定 1 秒重试等于继续压同一个目标。
+                    # 网络类故障从 2 秒起步、封顶 12 秒；其余保持 8 秒封顶。
+                    # 2026-11-07 那 4 条新浪 SSL 断连就是零延迟 10 线程打出来的。
+                    network_fault = any(
+                        marker in str(e) for marker in _NETWORK_RETRY_MARKERS
+                    )
+                    base_delay = max(self.retry_delay, 2.0) if network_fault else self.retry_delay
+                    cap = 12.0 if network_fault else 8.0
+                    backoff = min(base_delay * (2 ** (retries - 1)), cap)
                     time.sleep(backoff + random.uniform(0, 0.4))
                 else:
                     if _log_final:
@@ -688,62 +713,86 @@ class AkshareFetcher(DataFetcher):
         Returns:
             List[Dict[str, Any]]: 指数成分股列表，包含股票代码和名称等信息
         """
+        rows, _failure_kind, _error = self.fetch_index_stock_cons_with_status(symbol)
+        return rows
+
+    def fetch_index_stock_cons_with_status(
+        self, symbol: str = "000300"
+    ) -> Tuple[List[Dict[str, Any]], Optional[str], str]:
+        """获取指数成份股，同时区分「无成份」与「数据源故障」。
+
+        中证主源对大量非成份指数返回空表或抛格式异常；新浪备用源对这类代码
+        也可能抛解析异常。两个源都没正常返回有效代码时，视为该指数永久无成份，
+        不累计数据源故障熔断；至少一个源抛异常且另一源无有效数据时，视为源故障，
+        保留可重试语义。所有错误信息都带上真实指数代码，避免队列按全表最近错误
+        取到无关任务的原因。
+        """
         if not self.is_available():
-            logger.error("akshare不可用，无法获取指数成分股")
-            return []
+            message = f"指数 {symbol} 成份数据源不可用: akshare 未安装"
+            logger.error(message)
+            return [], "SOURCE_ERROR", message
 
-        try:
-            logger.info(f"开始获取指数{symbol}的成分股")
+        logger.info("开始获取指数%s的成分股", symbol)
+        frames = []
+        errors = []
 
-            # 优先使用index_stock_cons_csindex获取指数成分股，失败后回退到index_stock_cons
+        # 两个来源独立尝试，主源正常空表也必须回退；单个来源明确空表不是故障。
+        for source_name, func in (
+            ("csindex", self.ak.index_stock_cons_csindex),
+            ("sina", self.ak.index_stock_cons),
+        ):
             try:
-                logger.info(f"尝试使用index_stock_cons_csindex获取指数{symbol}的成分股")
-                df = self._retry_wrapper(self.ak.index_stock_cons_csindex, symbol=symbol)
-            except Exception as e:
-                logger.warning(f"使用index_stock_cons_csindex获取指数{symbol}的成分股失败: {str(e)}")
-                logger.info(f"回退到使用index_stock_cons获取指数{symbol}的成分股")
-                # 回退到使用index_stock_cons
-                df = self._retry_wrapper(self.ak.index_stock_cons, symbol=symbol)
+                logger.info("尝试使用%s获取指数%s的成分股", source_name, symbol)
+                frame = self._retry_wrapper(
+                    func,
+                    symbol=symbol,
+                    _retry_context=f"指数 {symbol} {source_name}",
+                    _log_final=False,
+                )
+                frames.append(frame)
+            except Exception as exc:
+                message = f"指数 {symbol} {source_name}: {format_fetch_error(exc)}"
+                errors.append(message)
+                logger.warning("获取指数%s的成分股失败: %s", symbol, message)
 
-            if df is None or df.empty:
-                logger.warning(f"未获取到指数{symbol}的有效成分股数据")
-                return []
-
-            # 处理获取到的数据
-            index_stocks = []
-            for _, r in df.iterrows():
-                # 尝试从不同的列名中获取股票代码和名称
+        index_stocks = []
+        for frame in frames:
+            if frame is None or getattr(frame, "empty", True):
+                continue
+            for _, row in frame.iterrows():
                 code = None
                 name = None
-
-                # 获取股票代码
-                for key in ['代码', '证券代码', 'A股代码', '股票代码', '成分券代码', 'symbol', 'code','品种代码']:
-                    v = r.get(key)
-                    if v:
-                        code = str(v).strip()
+                for key in ['代码', '证券代码', 'A股代码', '股票代码', '成分券代码', 'symbol', 'code', '品种代码']:
+                    value = row.get(key)
+                    if value and str(value).strip() and str(value).strip().lower() != 'nan':
+                        code = str(value).strip()
                         break
-
-                # 获取股票名称
-                for key in ['名称', '证券简称', 'A股简称', '股票简称', '成分券名称', 'name','品种名称']:
-                    v = r.get(key)
-                    if v:
-                        name = str(v).strip()
+                for key in ['名称', '证券简称', 'A股简称', '股票简称', '成分券名称', 'name', '品种名称']:
+                    value = row.get(key)
+                    if value and str(value).strip() and str(value).strip().lower() != 'nan':
+                        name = str(value).strip()
                         break
-
                 if code:
-                    index_stocks.append({
-                        'code': code,
-                        'name': name or code
-                    })
+                    index_stocks.append({'code': code, 'name': name or code})
 
-            logger.info(f"成功获取指数{symbol}的成分股，共{len(index_stocks)}只")
-            return index_stocks
+        if index_stocks:
+            logger.info("成功获取指数%s的成分股，共%d只", symbol, len(index_stocks))
+            return index_stocks, None, ""
 
-        except Exception as e:
-            logger.error(f"获取指数{symbol}的成分股失败: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            return []
+        transient_errors = [
+            message for message in errors
+            if not any(marker in message for marker in _PERMANENT_INDEX_PARSE_ERRORS)
+        ]
+        if transient_errors:
+            message = f"指数 {symbol} 成份数据源异常: " + " | ".join(transient_errors)
+            return [], "SOURCE_ERROR", message
+
+        if errors:
+            message = f"指数 {symbol} 无有效成份股数据: " + " | ".join(errors)
+        else:
+            message = f"指数 {symbol} 无有效成份股数据"
+        logger.warning(message)
+        return [], "NO_COMPONENTS", message
 
     def fetch_all_stock_basic_info(self) -> List[Dict[str, Any]]:
         """
@@ -860,7 +909,9 @@ class AkshareFetcher(DataFetcher):
             logger.error(f"获取股票基础信息时发生错误: {str(e)}")
             return []
 
-    def fetch_stock_daily(self, code: str, start_date: str, end_date: str, adjust: str = "", source: str = None) -> pd.DataFrame:
+    def fetch_stock_daily(self, code: str, start_date: str, end_date: str,
+                          adjust: str = "", source: str = None,
+                          prefer_source: str = None) -> pd.DataFrame:
         """
         获取股票日K线数据
 
@@ -871,6 +922,12 @@ class AkshareFetcher(DataFetcher):
             adjust: 复权类型，可选值：'qfq'(前复权), 'hfq'(后复权), None(不复权)
             source: 指定唯一数据源（'stock_zh_a_daily'/'stock_zh_a_hist'），
                 None 时按权重随机排序后依次降级尝试
+            prefer_source: 把指定数据源排到降级链首位，其余源保留兜底。
+                用于巡检生成的补数任务：待补的常常正是新浪源漏采的历史日线
+                （如 1993-10-11），必须让东财先取；但东财整体不可达时
+                （2026-11-02 曾出现 push2his 故障）仍要有其它源兜底，
+                否则补数任务会直接失败重试把队列拖到熔断。
+                与 source 互斥：source 是「只用这一个」，prefer_source 是「先用这个」。
         副作用：成功后把实际命中的数据源名写入 self.last_daily_source；
         当「可信源确认区间内无成交、其余源报错」而按无数据返回时，把
         self.no_trade_confirmed 置为 True，供调用方区分停牌与数据源故障。
@@ -932,6 +989,15 @@ class AkshareFetcher(DataFetcher):
                     raise DataFetchError(f"未知日线数据源: {source}")
             else:
                 sources = weighted_source_order(sources)
+                if prefer_source:
+                    names = {item[0] for item in sources}
+                    if prefer_source not in names:
+                        raise DataFetchError(f"未知日线数据源: {prefer_source}")
+                    # 稳定重排：指定源置顶，其余源保持加权后的相对顺序不变
+                    sources = (
+                        [item for item in sources if item[0] == prefer_source]
+                        + [item for item in sources if item[0] != prefer_source]
+                    )
             source_order = [source_name for source_name, _, _ in sources]
             source_order_log = ",".join(format_source_name(source_name) for source_name in source_order)
             errors = []
@@ -1022,12 +1088,30 @@ class AkshareFetcher(DataFetcher):
             trusted_empty = [
                 name for name in empty_sources if name in _TRUSTED_EMPTY_SOURCES
             ]
-            if errors and trusted_empty:
-                logger.info(
-                    "[日线] 可信源确认无成交，忽略其余源报错 code=%s range=%s~%s "
-                    "trusted_empty=%s errors=%s",
-                    code, start_date, end_date, ",".join(trusted_empty), "; ".join(errors),
-                )
+            if trusted_empty:
+                # 可信源（腾讯）明确返回空 → 区间内确实零成交。
+                #
+                # 这一判定与「其余源是否报错」无关：2026-11-06 实测 6 只停牌股
+                # （000831/002129/002623/002717/688121/688496）在东财 push2his
+                # 整体不可达时呈现「新浪空 + 腾讯空 + 东财报错」，判成失败后
+                # 每次调度重试、每次重试再派生一条重试任务，失败记录无限增殖；
+                # 而这些票当天腾讯行情成交量就是 0（真停牌），本来就该按
+                # 「无新数据」跳过。
+                #
+                # 2026-10-29 事故的反例是「新浪（不可信源）空 + 东财报错」，
+                # 那时腾讯源并非明确返空；此时 trusted_empty 为空，走下面的
+                # 报错分支，仍会失败重试，不会静默漏数。
+                if errors:
+                    logger.info(
+                        "[日线] 可信源确认无成交，忽略其余源报错 code=%s range=%s~%s "
+                        "trusted_empty=%s errors=%s",
+                        code, start_date, end_date, ",".join(trusted_empty), "; ".join(errors),
+                    )
+                else:
+                    logger.info(
+                        "[日线] 可信源确认无成交 code=%s range=%s~%s trusted_empty=%s",
+                        code, start_date, end_date, ",".join(trusted_empty),
+                    )
                 self.no_trade_confirmed = True
                 return pd.DataFrame()
             if errors:
@@ -1348,6 +1432,23 @@ SINA_ITEM_TO_COLUMN = {
     "负债合计": "raw_total_liabilities",
     "所有者权益(或股东权益)合计": "raw_equity_total",
     "归属于母公司股东权益合计": "raw_equity_parent",
+    # 股本：新浪资产负债表「实收资本(或股本)」即总股本（单位：股）。
+    # 这是 point_in_time 的期末股本，按报告期一行，可直接做 as-of 合并。
+    "实收资本(或股本)": "total_shares",
+    # 金融行业（银行/保险/券商）资产负债表科目别名：这些行业用「股本」
+    # 「股东权益」「归属于母公司股东的权益」等，而非工商企业口径的
+    # 「实收资本(或股本)」「所有者权益(或股东权益)合计」。
+    "股本": "total_shares",
+    "归属于母公司股东的权益": "raw_equity_parent",
+    "归属于母公司的股东权益合计": "raw_equity_parent",
+    "归属于母公司所有者权益合计": "raw_equity_parent",
+    "归属于母公司股东权益合计": "raw_equity_parent",
+    "股东权益": "raw_equity_total",
+    "股东权益合计": "raw_equity_total",
+    "所有者权益": "raw_equity_total",
+    "所有者权益合计": "raw_equity_total",
+    "所有者权益（或股东权益）合计": "raw_equity_total",
+    "实收资本（或股本）": "total_shares",
 }
 
 CHINESE_TO_ENGLISH_MAPPING = {

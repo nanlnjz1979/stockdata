@@ -8874,7 +8874,7 @@
         },
         {
             "code": "600062",
-            "name": "华润双鹤",
+            "name": "XD华润双",
             "company_name": "华润双鹤药业股份有限公司",
             "market": "SH",
             "listing_date": "1997-05-22"
@@ -9532,7 +9532,7 @@
         },
         {
             "code": "600186",
-            "name": "XD莲花控",
+            "name": "莲花控股",
             "company_name": "莲花控股股份有限公司",
             "market": "SH",
             "listing_date": "1998-08-25"
@@ -9868,7 +9868,7 @@
         },
         {
             "code": "600251",
-            "name": "冠农股份",
+            "name": "新疆冠农",
             "company_name": "新疆冠农股份有限公司",
             "market": "SH",
             "listing_date": "2003-06-09"
@@ -17533,7 +17533,7 @@
         },
         {
             "code": "603383",
-            "name": "顶点软件",
+            "name": "XD顶点软",
             "company_name": "福建顶点软件股份有限公司",
             "market": "SH",
             "listing_date": "2017-05-22"
@@ -18758,7 +18758,7 @@
         },
         {
             "code": "603766",
-            "name": "隆鑫通用",
+            "name": "XD隆鑫通",
             "company_name": "隆鑫通用动力股份有限公司",
             "market": "SH",
             "listing_date": "2012-08-10"
@@ -19864,7 +19864,7 @@
         },
         {
             "code": "605098",
-            "name": "行动教育",
+            "name": "XD行动教",
             "company_name": "上海行动教育科技股份有限公司",
             "market": "SH",
             "listing_date": "2021-04-21"
@@ -19878,7 +19878,7 @@
         },
         {
             "code": "605100",
-            "name": "华丰股份",
+            "name": "XD华丰股",
             "company_name": "华丰动力股份有限公司",
             "market": "SH",
             "listing_date": "2020-08-11"
@@ -20774,7 +20774,7 @@
         },
         {
             "code": "688053",
-            "name": "ST思科瑞",
+            "name": "思科瑞",
             "company_name": "成都思科瑞微电子股份有限公司",
             "market": "SH",
             "listing_date": "2022-07-08"
@@ -21362,14 +21362,14 @@
         },
         {
             "code": "688150",
-            "name": "莱特光电",
+            "name": "XD莱特光",
             "company_name": "陕西莱特光电材料股份有限公司",
             "market": "SH",
             "listing_date": "2022-03-18"
         },
         {
             "code": "688151",
-            "name": "XD华强科",
+            "name": "华强科技",
             "company_name": "湖北华强科技股份有限公司",
             "market": "SH",
             "listing_date": "2021-12-06"
@@ -21838,7 +21838,7 @@
         },
         {
             "code": "688225",
-            "name": "亚信安全",
+            "name": "亚信集团",
             "company_name": "亚信智能科技集团股份有限公司",
             "market": "SH",
             "listing_date": "2022-02-09"
@@ -24740,6 +24740,13 @@
             "company_name": "上海频准激光科技股份有限公司",
             "market": "SH",
             "listing_date": "2026-08-18"
+        },
+        {
+            "code": "688827",
+            "name": "钶锐锶",
+            "company_name": "广东钶锐锶数控技术股份有限公司",
+            "market": "SH",
+            "listing_date": "2026-11-10"
         },
         {
             "code": "688828",
@@ -28390,8 +28397,8 @@
         },
         {
             "code": "001381",
-            "name": "C皇冠新材",
-            "company_name": "C皇冠新材",
+            "name": "皇冠新材",
+            "company_name": "皇冠新材",
             "market": "SZ",
             "listing_date": "2026-11-03"
         },
@@ -33275,13 +33282,6 @@
             "listing_date": "2014-10-09"
         },
         {
-            "code": "002731",
-            "name": "萃华退",
-            "company_name": "萃华退",
-            "market": "SZ",
-            "listing_date": "2014-11-04"
-        },
-        {
             "code": "002732",
             "name": "燕塘乳业",
             "company_name": "燕塘乳业",
@@ -36769,8 +36769,8 @@
         },
         {
             "code": "300237",
-            "name": "ST美晨",
-            "company_name": "ST美晨",
+            "name": "美晨科技",
+            "company_name": "美晨科技",
             "market": "SZ",
             "listing_date": "2011-06-29"
         },
@@ -41151,8 +41151,8 @@
         },
         {
             "code": "300901",
-            "name": "中胤时尚",
-            "company_name": "中胤时尚",
+            "name": "中胤科技",
+            "company_name": "中胤科技",
             "market": "SZ",
             "listing_date": "2020-10-29"
         },
@@ -41900,8 +41900,8 @@
         },
         {
             "code": "301015",
-            "name": "百洋医药",
-            "company_name": "百洋医药",
+            "name": "百洋制药",
+            "company_name": "百洋制药",
             "market": "SZ",
             "listing_date": "2021-06-30"
         },
@@ -45553,6 +45553,13 @@
             "listing_date": "2026-06-11"
         },
         {
+            "code": "920085",
+            "name": "森峰激光",
+            "company_name": "森峰激光",
+            "market": "BJ",
+            "listing_date": "2026-11-06"
+        },
+        {
             "code": "920086",
             "name": "科马材料",
             "company_name": "科马材料",
@@ -46435,6 +46442,13 @@
             "listing_date": "2026-10-29"
         },
         {
+            "code": "920309",
+            "name": "N菊乐",
+            "company_name": "N菊乐",
+            "market": "BJ",
+            "listing_date": "2026-11-17"
+        },
+        {
             "code": "920339",
             "name": "恒太照明",
             "company_name": "恒太照明",
@@ -47143,8 +47157,8 @@
         },
         {
             "code": "920726",
-            "name": "XD朱老六",
-            "company_name": "XD朱老六",
+            "name": "朱老六",
+            "company_name": "朱老六",
             "market": "BJ",
             "listing_date": "2021-05-27"
         },

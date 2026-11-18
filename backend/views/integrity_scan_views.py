@@ -136,7 +136,11 @@ class IntegrityRunDetailView(APIView):
 
         severity = (request.GET.get('severity') or '').strip()
         findings = run.findings.all().order_by('code')
-        if severity in (IntegrityFinding.SEVERITY_WARNING, IntegrityFinding.SEVERITY_FAILED):
+        if severity in (
+            IntegrityFinding.SEVERITY_WARNING,
+            IntegrityFinding.SEVERITY_FAILED,
+            IntegrityFinding.SEVERITY_INFO,
+        ):
             findings = findings.filter(severity=severity)
 
         total = findings.count()
@@ -211,9 +215,11 @@ class IntegrityRunRepairView(APIView):
                             status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         verb = '将生成' if result['dry_run'] else '已生成'
+        suspended = result.get('skipped_suspended') or 0
+        suffix = f"，跳过停牌 {suspended} 只" if suspended else ''
         return Response({
             'success': True,
-            'message': f"{verb} {result['generated']} 个补数任务",
+            'message': f"{verb} {result['generated']} 个补数任务{suffix}",
             **result,
         })
 

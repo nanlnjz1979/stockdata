@@ -1,12 +1,16 @@
 import csv
 import os
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
+from django.utils import timezone
 
+from stocks.models import Task
 from views.financial_data_views import (
+    FinancialDataStatusView,
     local_max_report_period,
     select_pending_stock_codes,
 )
@@ -103,13 +107,14 @@ class SelectPendingStockCodesTests(SimpleTestCase):
 
     def test_full_mode_selects_all_codes(self):
         self._write_csv("600519", ["2025-09-30"])
+        self._write_csv("000003", ["2025-09-30"])
         with patch("views.financial_data_views.FINANCIAL_DATA_DIR", str(self.dir)), \
              patch("global_config.stock_info.StockInfo.get_all_stocks",
                    return_value=[{"code": "600519"}, {"code": "000001"}]), \
              patch("views.financial_data_views.target_report_period",
                    return_value="2025-09-30"):
             codes, _stats = select_pending_stock_codes("full")
-        self.assertEqual(sorted(codes), ["000001", "600519"])
+        self.assertEqual(sorted(codes), ["000001", "000003", "600519"])
 
     def test_unknown_target_period_generates_nothing(self):
         with patch("views.financial_data_views.FINANCIAL_DATA_DIR", str(self.dir)), \
@@ -120,3 +125,36 @@ class SelectPendingStockCodesTests(SimpleTestCase):
             codes, stats = select_pending_stock_codes("incremental")
         self.assertEqual(codes, [])
         self.assertEqual(stats["skipped_fresh"], 1)
+
+
+class FinancialDataStatusTests(TestCase):
+    def setUp(self):
+        Task.objects.all().delete()
+        self.factory = RequestFactory()
+
+    def test_last_run_comes_from_sqlite_task_queue(self):
+        ended_at = timezone.now().replace(microsecond=0)
+        Task.objects.create(
+            task_id='financial-success',
+            task_type='FINANCIAL_DATA_Update',
+            task_desc='财务数据更新',
+            status='成功',
+            ended_at=ended_at,
+        )
+        Task.objects.create(
+            task_id='financial-newer-failed',
+            task_type='FINANCIAL_DATA_Update',
+            task_desc='财务数据更新',
+            status='失败',
+            ended_at=ended_at + timedelta(minutes=5),
+        )
+        request = self.factory.get('/api/stocks/update/financial_data/status')
+
+        with patch(
+            'views.financial_data_views.select_pending_stock_codes',
+            return_value=([], {'target_report_period': '2026-09-30', 'total': 0}),
+        ):
+            response = FinancialDataStatusView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['last_run_at'], ended_at.isoformat(timespec='seconds'))

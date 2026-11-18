@@ -115,6 +115,36 @@ class UpdateTaskLoadStateTests(OrmTestCase):
     def test_empty_ids_are_a_noop(self):
         self.assertEqual(self.orm.update_task_load_state([], load_status="completed"), 0)
 
+    def test_no_data_is_not_overwritten_by_load_backfill(self):
+        """no_data 是「本轮无产出」的终态，装载回填不能改写它。
+
+        2026-11-18 ETF 530080 实测：任务被 finalize 的 completed 回填覆盖后，
+        下载完成 1668 / 已入库 1667，数据集一直显示「待入库」。
+        """
+        self.make_task("nodata")
+        self.assertEqual(
+            self.orm.update_task_load_state(["nodata"], load_status="no_data"), 1
+        )
+        self.assertEqual(Task.objects.get(task_id="nodata").load_status, "no_data")
+
+        # finalize 的 completed 回填必须跳过它
+        updated = self.orm.update_task_load_state(
+            ["nodata"], load_status="completed", loaded_at="2026-11-18 10:25:00"
+        )
+        self.assertEqual(updated, 0)
+        task = Task.objects.get(task_id="nodata")
+        self.assertEqual(task.load_status, "no_data")
+        self.assertIsNone(task.loaded_at)
+
+        # 同一批里的普通任务照常回填，互不影响
+        self.make_task("normal")
+        updated = self.orm.update_task_load_state(
+            ["nodata", "normal"], load_status="completed"
+        )
+        self.assertEqual(updated, 1)
+        self.assertEqual(Task.objects.get(task_id="normal").load_status, "completed")
+        self.assertEqual(Task.objects.get(task_id="nodata").load_status, "no_data")
+
 
 class QueryTests(OrmTestCase):
     def setUp(self):

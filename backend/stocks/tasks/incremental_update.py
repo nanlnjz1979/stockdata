@@ -26,6 +26,8 @@ from global_config.utils import is_all_holiday, norm_date, save_to_csv
 from global_config.file_config import FileConfig
 from stocks.trading_calendar import is_trading_day, latest_trading_day
 from stocks.security_codes import is_a_share_code
+from stocks import suspension
+from stocks.task_params import task_params_key
 # 导入全局路径工具
 from stocks.utils import join_path
 # 依赖：Akshare 数据源
@@ -181,22 +183,57 @@ def _is_non_trading_day(date_text: str) -> bool:
         return False
 
 
-def _task_params_key(params: Any) -> str:
-    """Build a stable comparison key for task params regardless of JSON field order."""
-    if isinstance(params, str):
+def _suspension_day(end_date: Any = None) -> Optional[date]:
+    """把任务的 end_date（YYYYMMDD）解析成 date；解析不了返回 None。"""
+    normalized = norm_date(end_date)
+    if normalized and len(normalized) == 8 and normalized.isdigit():
         try:
-            params = json.loads(params)
-        except Exception:
-            return params
-    if isinstance(params, dict):
-        # 增量任务当前只保存不复权行情；将历史 all/qfq/hfq 参数归一，
-        # 防止旧任务与新任务被当成不同参数重复入队。
-        params = dict(params)
-        params['adjust'] = ''
+            return datetime.strptime(normalized, '%Y%m%d').date()
+        except ValueError:
+            return None
+    return None
+
+
+def _suspended_codes_for_day(day: Optional[date]) -> set:
+    """取指定交易日的停牌代码全集（只读本地名单表）。
+
+    失败时返回空集合：拿不到停牌证据时不跳过任何股票，让任务按原路径
+    失败——宁可多抓一次，也不能因为证据缺失而静默漏数。
+    """
+    if day is None:
+        return set()
     try:
-        return json.dumps(params or {}, ensure_ascii=False, sort_keys=True)
-    except Exception:
-        return str(params)
+        return suspension.suspended_code_set(day)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[增量任务] 停牌名单读取失败 day=%s: %s", day, exc)
+        return set()
+
+
+def _is_suspended_for_task(code: str, end_date: Any = None) -> bool:
+    """判断任务区间末日当天该股票是否停牌（单只判定，供 run() 使用）。
+
+    只看区间末日（``end_date``）而不是区间内任意一天：增量任务的区间是
+    「上次更新日 +1 ~ 最近交易日」，其中只有最后一天可能是今天；中间的
+    停牌日早就被历史数据覆盖过，不影响本次抓取。
+    """
+    code = str(code or '').strip()
+    if not code:
+        return False
+
+    day = _suspension_day(end_date)
+    if day is None:
+        return False
+
+    try:
+        return suspension.is_suspended(code, trade_date=day)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[增量任务] 停牌判定失败 code=%s: %s", code, exc)
+        return False
+
+
+def _task_params_key(params: Any) -> str:
+    """任务参数稳定比较键（实现见 stocks.task_params）。"""
+    return task_params_key(params)
 
 #得到一个股票的最后更新日期
 def _get_last_update_date(code: str, conn=None) -> Optional[datetime]:
@@ -519,6 +556,143 @@ def _get_all_stocks_last_date_cvs() -> Dict[str, datetime]:
     return result
 
 
+# ---------------------------------------------------------------------------
+# 「核心日线 · 一键生成」预览专用的快速快照
+#
+# data_source=csv 时正式生成会逐个打开 data/daily 下 5,667 个 CSV 读尾部日期，
+# 这是「已经下载到哪天」的权威口径，但预览只是统计将生成多少任务，没必要
+# 为了一个数字把归档重开一遍。stock_daily 就是这批 CSV 装载进去的结果，
+# 用一条 GROUP BY 聚合即可复原同一份 code → max(date)。
+# ---------------------------------------------------------------------------
+
+class _PreviewSnapshotUnavailable(RuntimeError):
+    """库内快照与本地 CSV 归档口径不一致，预览必须退回完整扫描。"""
+
+
+# 待装载目录通常是空的；文件过多说明 ClickHouse 明显滞后，快照不可用。
+_PREVIEW_APPEND_MAX_FILES = 500
+
+
+def _csv_files_in(directory: str) -> list:
+    """列出一个目录里的单只股票日线 CSV（只列目录，不打开文件）。"""
+    import glob
+
+    if not os.path.exists(directory):
+        return []
+    return [
+        path for path in glob.glob(os.path.join(directory, '*.csv'))
+        if _is_stock_daily_csv(os.path.basename(path))
+    ]
+
+
+def _normalize_last_date(value: Any) -> Optional[datetime]:
+    """把 ClickHouse Date/DateTime 或 CSV 日期串统一成 naive datetime。"""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    text = str(value or '').strip()
+    if not text:
+        return None
+    for fmt in ('%Y-%m-%d', '%Y%m%d', '%Y-%m-%d %H:%M:%S',
+                '%Y-%m-%dT%H:%M:%S.%fZ'):
+        try:
+            return datetime.strptime(text[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _preview_last_dates(conn, stocks) -> Dict[str, datetime]:
+    """预览用的「每只股票最后交易日」快照：一条 ClickHouse 聚合 + 增量目录覆盖。
+
+    三道口径守卫，任一不满足就抛 ``_PreviewSnapshotUnavailable`` 让调用方退回
+    完整 CSV 扫描——宁可预览慢一次，也不能给出一份误导人的任务数：
+
+    1. 没有 ClickHouse 连接时无法取快照；
+    2. 归档 CSV 代码没有全部出现在库内（先比数量，再比代码集合），说明有
+       CSV 尚未装载；只看数量会漏掉「少装一个、多出另一个」的抵消情况；
+    3. ``data/daily_append`` 待装载文件超过阈值，说明库内快照明显滞后。
+
+    这些守卫都只读目录、不打开文件，因此守住口径的同时不会把预览拖回慢路径。
+    残留边界：归档 CSV 已追加新日期、ClickHouse 尚未装载时，代码集合仍一致，
+    预览会比正式生成少算一天——顶层已经标注「基于库内快照」，允许这种细微差异。
+    """
+    if conn is None:
+        raise _PreviewSnapshotUnavailable('预览缺少 ClickHouse 连接')
+
+    rows = conn.execute(
+        "SELECT code, max(date) AS last_date FROM stock_daily GROUP BY code"
+    )
+    last_dates: Dict[str, datetime] = {}
+    for row in rows or []:
+        if not row or not row[0]:
+            continue
+        parsed = _normalize_last_date(row[1])
+        if parsed:
+            last_dates[str(row[0])] = parsed
+
+    daily_files = _csv_files_in(_CSV_DAILY_DIRS[0])
+    if len(daily_files) > len(last_dates):
+        raise _PreviewSnapshotUnavailable(
+            f'归档 CSV {len(daily_files)} 个 > 库内代码 {len(last_dates)} 个，'
+            '可能有 CSV 还未装载'
+        )
+
+    archive_codes = {os.path.basename(path)[:-4] for path in daily_files}
+    missing_codes = archive_codes - last_dates.keys()
+    if missing_codes:
+        sample = ', '.join(sorted(missing_codes)[:3])
+        raise _PreviewSnapshotUnavailable(
+            f'{len(missing_codes)} 个归档 CSV 在库内没有日线（如 {sample}），'
+            '可能有 CSV 还未装载'
+        )
+
+    append_files = _csv_files_in(_CSV_DAILY_DIRS[1])
+    if len(append_files) > _PREVIEW_APPEND_MAX_FILES:
+        raise _PreviewSnapshotUnavailable(
+            f'待装载 CSV 过多（{len(append_files)} 个），库内快照可能严重滞后'
+        )
+    for csv_file in append_files:
+        raw = _csv_last_date(csv_file)
+        parsed = _normalize_last_date(raw) if raw else None
+        if not parsed:
+            continue
+        code = os.path.basename(csv_file)[:-4]
+        if code not in last_dates or parsed > last_dates[code]:
+            last_dates[code] = parsed
+
+    _include_listed_stocks_without_daily(last_dates, stocks)
+    logger.info(
+        '[增量任务生成] 快速预览快照 code_count=%d archive=%d append=%d',
+        len(last_dates), len(daily_files), len(append_files),
+    )
+    return last_dates
+
+
+def _last_dates_for_generation(conn, stocks, *, dry_run: bool,
+                               fast_preview: bool) -> Dict[str, datetime]:
+    """按调用场景选择「最后交易日」口径。
+
+    只有「核心日线·一键生成」的预览同时给出 dry_run + fast_preview；快照不可用
+    时静默退回原来的完整路径，保证预览永远不会因为提速改造而失败。
+    """
+    if dry_run and fast_preview:
+        try:
+            return _preview_last_dates(conn, stocks)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[增量任务生成] 快速预览快照不可用，退回完整扫描: %s', exc)
+
+    if FileConfig.get('data_source') == 'csv':
+        last_dates = _get_all_stocks_last_date_cvs()
+    else:
+        last_dates = _get_all_stocks_last_date(conn=conn)
+    # 两种模式都要以 stock_info 为主目录补全新代码；否则 stock_daily 中没有
+    # 首行时，这些股票永远不会进入生成队列。
+    _include_listed_stocks_without_daily(last_dates, stocks)
+    return last_dates
+
+
 def _listing_date_or_default(value: Any) -> datetime:
     """把上市日归一为“增量起点前一天”；缺失或损坏时使用保守默认值。
 
@@ -578,16 +752,22 @@ class IncrementalUpdateTask(BaseTask):
     4. 使用ak.stock_zh_a_hist获取数据并写入ClickHouse
     """
 
+    # 本次执行是否因停牌而跳过。队列消费端据此把任务记成「成功但无新数据」，
+    # 而不是「下载完成」——停牌日库里本来就没有行情，不该算作增量闭环的一环。
+    no_new_data = False
+
     def __init__(self, orm = None):
         # 仅要求传入orm，其余字段在generate()时设置
         super().__init__(orm, task_type="", task_desc="", params=None, priority=0)
 
-    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
+    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False, fast_preview: bool = False) -> Dict[str, int]:
         """扫描全部股票，为存在增量区间的股票逐个入队，返回各跳过原因的计数。
 
         跳过规则：起止同区间（无新增）、区间全为非交易日、队列里已有同参数任务。
-        dry_run=True 时只统计不入队。注意：循环内会覆盖 self.task_* 字段，逐个
-        调用 super().generate()。
+        dry_run=True 时只统计不入队。``fast_preview=True`` 仅由「核心日线·一键生成」
+        的预览传入，改用 ClickHouse 聚合快照取最后交易日，避免逐个打开 5,667 个
+        CSV；正式生成与其他预览调用方保持原口径不变。
+        注意：循环内会覆盖 self.task_* 字段，逐个调用 super().generate()。
         """
         # 在生成前配置必要字段
         self.task_type = task_type
@@ -606,19 +786,24 @@ class IncrementalUpdateTask(BaseTask):
         if not known_stock_codes:
             raise RuntimeError('stock_info 股票主目录为空，拒绝生成增量更新任务')
 
-        if FileConfig.get('data_source') == 'csv':
-            last_dates = _get_all_stocks_last_date_cvs()
-            _include_listed_stocks_without_daily(last_dates, stocks)
-        else:
-            last_dates = _get_all_stocks_last_date(conn=conn)
-            # ClickHouse 模式同样必须以 stock_info 为主目录补全新代码；否则
-            # stock_daily 中没有首行时，这些股票永远不会进入生成队列。
-            _include_listed_stocks_without_daily(last_dates, stocks)
+        last_dates = _last_dates_for_generation(
+            conn, stocks, dry_run=dry_run, fast_preview=fast_preview,
+        )
 
         with _GENERATE_LOCK:
+            # 查重范围覆盖「待处理 / 处理中 / 失败」。
+            #
+            # 此前只查「待处理/处理中」，于是同一天里前一轮生成的任务失败后，
+            # 下一轮生成会为同一只股票、同一区间再造一条任务。失败任务不会
+            # 被队列消费，却会被「失败重试」批量拉回队列——两者叠加就是
+            # 2026-11-06 观察到的 78 条重复失败任务。
+            #
+            # 失败态也算「已存在」，代价是：某只股票失败后当天不会被重新
+            # 生成任务。这正是想要的行为——失败已经重试过一次（队列自动
+            # 重试），再生成一条只是重复劳动；真想再试，走「失败重试」。
             active_task_param_keys = set()
             if hasattr(self.orm, 'list_tasks'):
-                for task_status in ('待处理', '处理中'):
+                for task_status in ('待处理', '处理中', '失败'):
                     try:
                         for task in self.orm.list_tasks(status=task_status, task_type=task_type, limit=100000):
                             active_task_param_keys.add(_task_params_key(task.get('task_params')))
@@ -638,6 +823,14 @@ class IncrementalUpdateTask(BaseTask):
             # 让去重键每天都变，同一只股票在假期里天天被重新入队。
             end_date = latest_trading_day().strftime('%Y%m%d')
 
+            # 停牌代码全集只取一次（读本地名单表），而不是对 5600 多只
+            # 股票逐只查询。名单由 15:20 的定时计划从新浪实时行情采集。
+            suspended_codes = _suspended_codes_for_day(_suspension_day(end_date))
+            if suspended_codes:
+                logger.info("[增量任务生成] 当日停牌 %d 只: %s",
+                            len(suspended_codes),
+                            ','.join(sorted(suspended_codes)) or '(无)')
+
             # 循环生成每个股票的增量更新任务
             task_ids = []
             skip_no_range = 0
@@ -645,6 +838,7 @@ class IncrementalUpdateTask(BaseTask):
             skip_duplicate = 0
             skip_delisted = 0
             skip_non_stock = 0
+            skip_suspended = 0
             for code, last_date in last_dates.items():
 
                 # 已确认退市：跳过，不生成增量任务
@@ -694,6 +888,15 @@ class IncrementalUpdateTask(BaseTask):
                     logger.debug("股票 %s 的起止日期(%s~%s)均为非交易日，跳过生成任务", code, start_date, end_date)
                     continue
 
+                # 停牌股当天必然没有行情，生成任务只会失败、失败、再失败。
+                # 在生成阶段就跳过，避免每天为同一只停牌股新增一条注定
+                # 失败的任务（2026-11-06 实测 6 只停牌股产生了 78 条重复
+                # 失败任务）。
+                if code in suspended_codes:
+                    skip_suspended += 1
+                    logger.info("股票 %s 当日停牌，跳过增量任务生成", code)
+                    continue
+
                 # 构造任务参数
                 task_params = {
                     'code': code,
@@ -732,7 +935,8 @@ class IncrementalUpdateTask(BaseTask):
 
             logger.info(
                 "[增量任务生成] 完成%s generated=%d skipped_no_range=%d skipped_non_trading=%d "
-                "skipped_duplicate=%d skipped_delisted=%d skipped_non_stock=%d total=%d",
+                "skipped_duplicate=%d skipped_delisted=%d skipped_non_stock=%d "
+                "skipped_suspended=%d total=%d",
                 "(预览)" if dry_run else "",
                 len(task_ids),
                 skip_no_range,
@@ -740,6 +944,7 @@ class IncrementalUpdateTask(BaseTask):
                 skip_duplicate,
                 skip_delisted,
                 skip_non_stock,
+                skip_suspended,
                 len(last_dates),
             )
             return {
@@ -749,6 +954,7 @@ class IncrementalUpdateTask(BaseTask):
                 "skipped_duplicate": skip_duplicate,
                 "skipped_delisted": skip_delisted,
                 "skipped_non_stock": skip_non_stock,
+                "skipped_suspended": skip_suspended,
                 "total": len(last_dates),
                 "dry_run": dry_run,
             }
@@ -769,6 +975,10 @@ class IncrementalUpdateTask(BaseTask):
         统一只抓不复权（兼容旧任务里的 adjust 参数）；写入前做价格尺度校验
         （_reject_amplified_daily），尺度异常且无可用备用源时丢弃该批。
         """
+        # 队列通常为每条任务创建实例，但测试、手工调用和某些 worker 路径会
+        # 复用实例；停牌标记只属于当前这一次执行，不能泄漏到下一条任务。
+        self.no_new_data = False
+
         # 检查参数
         if params_str:
             self.params_str = params_str
@@ -780,8 +990,14 @@ class IncrementalUpdateTask(BaseTask):
         # stock_daily 没有复权类型维度，增量任务统一只抓取不复权行情。
         # 兼容已经入队的旧任务，避免 adjust=all 再展开为三次请求。
         adjust = ''
+        # 巡检生成的补数任务带 prefer_source：让东财排到降级链首位，补回
+        # 新浪源漏采的历史日线。正常 16:30 增量任务不带该字段，走默认多源降级。
+        # 旧任务（无此字段）也自然兼容，值为 None。
+        prefer_source = params.get('prefer_source') or None
 
-        logger.debug("[增量任务执行] 开始 code=%s range=%s~%s adjust=%s save_to=CSV文件", code, start_date, end_date, adjust)
+        logger.debug(
+            "[增量任务执行] 开始 code=%s range=%s~%s adjust=%s prefer=%s save_to=CSV文件",
+            code, start_date, end_date, adjust, prefer_source or '-')
 
         if not code or not start_date or not end_date:
             logger.error("增量更新任务缺少必要参数: %s", params)
@@ -794,6 +1010,18 @@ class IncrementalUpdateTask(BaseTask):
             logger.error("[增量任务执行] %s", message)
             self.record_error(message)
             return False
+
+        # 停牌股直接跳过：停牌当天行情源必然拿不到数据（新浪/腾讯返空、
+        # 东财报错），继续抓只会得到「所有数据源都返回空」的失败结论，
+        # 再被队列重试一次，最后反复失败把队列拖到熔断。
+        # 判定失败（拿不到停牌证据）时不跳过，保持原有失败路径——宁可多抓
+        # 一次，也不能因为证据缺失而静默漏数。
+        if _is_suspended_for_task(code, end_date):
+            logger.info("[增量任务执行] %s 停牌，跳过抓取", code)
+            # no_new_data：停牌不是「下载完成」，别把它算进「今日增量闭环」
+            # 的已完成数，否则闭环会显示成功而库里其实没有这一天的数据。
+            self.no_new_data = True
+            return True
 
         normalized_start_date = norm_date(start_date)
         normalized_end_date = norm_date(end_date)
@@ -828,7 +1056,8 @@ class IncrementalUpdateTask(BaseTask):
                         code=code,
                         start_date=start_date,
                         end_date=end_date,
-                        adjust=adj
+                        adjust=adj,
+                        prefer_source=prefer_source,
                     )
                     if df is None or df.empty:
                         # 空结果不等于「没数据」：数据源限流时同样会返回空表，

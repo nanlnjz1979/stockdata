@@ -93,7 +93,7 @@
     negative_volume: '成交量为负',
     negative_amount: '成交额为负',
     negative_turnover: '换手率为负',
-    price_jump: '疑似未复权跳变',
+    price_jump: '疑似价格跳变',
     amount_volume_mismatch: '成交额与量价不一致',
     zero_volume: '零成交量',
     file_missing: '文件不存在',

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from typing import Mapping, Optional, Sequence
 
@@ -152,7 +153,11 @@ def visible_date_for(
     """
     candidates: list[date] = []
     if update_time is not None:
-        if quarterly_series:
+        if update_time.date() == BATCH_IMPORT_TIMESTAMP:
+            # 批量导入时间戳必须原样保留，不能按报告期年份重写；否则会丢失
+            # unverifiable 标记，把它误当成一次正常披露。
+            candidates.append(update_time.date())
+        elif quarterly_series:
             quarter = _quarter_key(report_period)
             series = list(quarterly_series.get(quarter, []))
             series.append((report_period, update_time))
@@ -164,3 +169,27 @@ def visible_date_for(
         else:
             candidates.append(update_time.date())
     return compute_visible_date(report_period, candidates)
+
+
+def next_trading_day(
+    effective_date: date,
+    trading_days: Optional[Collection[date]] = None,
+) -> date:
+    """返回严格晚于有效披露日的第一个交易日。
+
+    披露更新通常发生在盘后；若直接用 update_time 的日期，最早会在当天收盘
+    信号里看到尚未公开的数据。生产抓取传入 ClickHouse 已发布交易日历；
+    日历不可用时退化为跳过周末，至少不会落到周末。
+    """
+    candidate = effective_date + timedelta(days=1)
+    if trading_days:
+        for _ in range(15):
+            if candidate in trading_days:
+                return candidate
+            candidate += timedelta(days=1)
+        # 交易日历从 1990-12-19 开始；更早的报告期不在覆盖范围内。
+        # 退化到跳过周末，避免因为无历史日历而拒绝整只股票。
+        candidate = effective_date + timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate

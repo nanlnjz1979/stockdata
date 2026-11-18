@@ -55,6 +55,8 @@ LOGICAL_SOURCE_TABLES = {
     "sw_industry_data_v": ("sw_industry_data",),
     "sw_industry_stocks": ("sw_industry_stocks",),
     "sw_industry_stocks_v": ("sw_industry_stocks",),
+    "sw_congestion": ("sw_congestion",),
+    "sw_congestion_v": ("sw_congestion",),
     "index_daily": ("index_daily",),
     "stock_index": ("stock_index",),
     "stock_index_v": ("stock_index",),
@@ -68,6 +70,8 @@ ROLE_LOGICAL_TABLES = {
     "industryClassification": "sw_industry_data_v",
     "industryConstituents": "sw_industry_stocks_v",
     "industryIndex": "sw_index_v",
+    # 行业拥挤度：等权换手率分位与成交额占比分位，按 (IndustryCode, date)。
+    "industryCongestion": "sw_congestion_v",
     "marketIndexDaily": "index_daily",
     "indexConstituents": "stock_index_v",
     # 财务指标：按报告可见日 as-of 合并，不进行情面板。
@@ -525,6 +529,7 @@ GROUP BY code, index_code"""
     argMax(raw_total_liabilities, _version) AS raw_total_liabilities,
     argMax(raw_equity_total, _version) AS raw_equity_total,
     argMax(raw_equity_parent, _version) AS raw_equity_parent,
+    argMax(total_shares, _version) AS total_shares,
     argMax(visible_date, _version) AS visible_date,
     argMax(pit_status, _version) AS pit_status
 FROM default.stock_fin

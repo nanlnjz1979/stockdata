@@ -5,6 +5,7 @@ from django.test import SimpleTestCase
 from stocks.financial_pit import (
     BATCH_IMPORT_TIMESTAMP,
     compute_visible_date,
+    next_trading_day,
     repair_year_offset,
     statutory_deadline,
     visible_date_for,
@@ -97,6 +98,15 @@ class VisibleDateForTests(SimpleTestCase):
         )
         self.assertEqual(status, "unverifiable")
 
+    def test_batch_import_timestamp_stays_unverifiable_with_quarter_series(self):
+        visible, status = visible_date_for(
+            report_period=date(2010, 6, 30),
+            update_time=datetime(2020, 3, 13, 0, 0),
+            quarterly_series={"2": [(date(2010, 6, 30), datetime(2020, 3, 13))]},
+        )
+        self.assertEqual(visible, BATCH_IMPORT_TIMESTAMP)
+        self.assertEqual(status, "unverifiable")
+
     def test_missing_update_time_uses_statutory_window(self):
         visible, status = visible_date_for(
             report_period=date(2026, 6, 30),
@@ -105,6 +115,31 @@ class VisibleDateForTests(SimpleTestCase):
         )
         self.assertEqual(visible, date(2026, 8, 31))
         self.assertEqual(status, "approx")
+
+
+class NextTradingDayTests(SimpleTestCase):
+    def test_skips_weekend_when_calendar_is_unavailable(self):
+        self.assertEqual(
+            next_trading_day(date(2026, 8, 14)),
+            date(2026, 8, 17),
+        )
+
+    def test_uses_published_calendar_and_skips_holiday(self):
+        trading_days = {
+            date(2026, 10, 30),
+            date(2026, 11, 2),
+            date(2026, 11, 3),
+        }
+        self.assertEqual(
+            next_trading_day(date(2026, 10, 30), trading_days),
+            date(2026, 11, 2),
+        )
+
+    def test_falls_back_to_weekday_outside_calendar_coverage(self):
+        self.assertEqual(
+            next_trading_day(date(1990, 6, 29), {date(2026, 11, 2)}),
+            date(1990, 7, 2),
+        )
 
 
 class StockFinSchemaTests(SimpleTestCase):

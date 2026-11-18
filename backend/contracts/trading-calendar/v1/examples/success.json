@@ -1,0 +1,56 @@
+{
+  "contractVersion": "1.0.0",
+  "success": true,
+  "market": "CN_A",
+  "snapshotId": "c58d5f0e6e6f4dd0a3e5c72d1d4f0b55",
+  "coverageStart": "1990-12-19",
+  "coverageEnd": "2026-12-31",
+  "publishedAt": "2026-11-10T08:00:00+08:00",
+  "days": [
+    {
+      "date": "2026-10-01",
+      "state": "closed",
+      "isOpen": false,
+      "reason": "official_holiday",
+      "holidayName": "国庆节",
+      "source": "official_override",
+      "projected": false
+    },
+    {
+      "date": "2026-10-02",
+      "state": "closed",
+      "isOpen": false,
+      "reason": "official_holiday",
+      "holidayName": "国庆节",
+      "source": "official_override",
+      "projected": false
+    },
+    {
+      "date": "2026-10-07",
+      "state": "closed",
+      "isOpen": false,
+      "reason": "official_holiday",
+      "holidayName": "国庆节",
+      "source": "official_override",
+      "projected": false
+    },
+    {
+      "date": "2026-10-08",
+      "state": "open",
+      "isOpen": true,
+      "reason": "",
+      "holidayName": "",
+      "source": "akshare",
+      "projected": false
+    },
+    {
+      "date": "2026-12-31",
+      "state": "unknown",
+      "isOpen": null,
+      "reason": "weekday_projection",
+      "holidayName": "",
+      "source": "weekday_projection",
+      "projected": true
+    }
+  ]
+}

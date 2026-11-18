@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 
 from django.utils import timezone
 
-from stocks.csv_inspection import inspect_csv_file
+from stocks.csv_inspection import clear_adjust_factor_cache, inspect_csv_file
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +249,34 @@ def _load_name_map() -> Dict[str, str]:
         return {}
 
 
+def _load_suspension_dates(codes: set) -> Dict[str, set]:
+    """预加载 2020 年后确认停牌的 ``{code: {YYYY-MM-DD}}``，供零成交量核验。
+
+    在主线程一次查完再分发给 worker：worker 线程不需要各自开数据库连接。
+    读取失败只降级为空映射（零成交量照常报），不能让体检中断。
+    """
+    try:
+        from stocks.models import StockSuspension
+
+        rows = (
+            StockSuspension.objects
+            .filter(
+                source__in=StockSuspension.CONFIRMED_SOURCES,
+                trade_date__gte='2020-01-01',
+            )
+            .values_list('code', 'trade_date')
+        )
+        result: Dict[str, set] = {}
+        for code, day in rows:
+            code = str(code)
+            if code in codes:
+                result.setdefault(code, set()).add(day.isoformat())
+        return result
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[CSV体检] 读取确认停牌事实失败，零成交量核验未生效: %s', exc)
+        return {}
+
+
 def _finding_from_result(code: str, name: str, result: dict) -> dict:
     status = result.get('status') or 'check_error'
     if status == 'failed':
@@ -297,6 +325,8 @@ def run_csv_inspection(data_dir=None, workers: int = DEFAULT_CSV_WORKERS,
     from stocks.models import IntegrityRun
 
     root = Path(data_dir) if data_dir else _default_data_dir()
+    # 每轮重置复权因子缓存：因子文件按日更新，长驻进程不能沿用上一轮的旧值。
+    clear_adjust_factor_cache()
     run = run or IntegrityRun.objects.create(
         kind=IntegrityRun.KIND_CSV,
         trigger=IntegrityRun.TRIGGER_MANUAL,
@@ -373,12 +403,16 @@ def run_csv_inspection(data_dir=None, workers: int = DEFAULT_CSV_WORKERS,
                 message=f'正在读取并检查 CSV（0/{len(files)}）',
             )
             name_map = _load_name_map() if data_dir is None else {}
+            suspension_dates = _load_suspension_dates({path.stem for path in files})
             max_workers = max(1, min(int(workers or DEFAULT_CSV_WORKERS), len(files)))
 
             def inspect_one(path: Path):
                 code = path.stem
                 try:
-                    return code, inspect_csv_file(path, expected_code=code)
+                    return code, inspect_csv_file(
+                        path, expected_code=code,
+                        suspension_dates=suspension_dates.get(code),
+                    )
                 except Exception as exc:
                     logger.exception('[CSV体检] 文件检查异常 %s', path)
                     return code, {

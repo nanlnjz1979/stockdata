@@ -6,6 +6,11 @@ import time
 import uuid
 from bisect import bisect_right
 from datetime import date, datetime, time as dtime, timedelta
+from types import SimpleNamespace
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +38,9 @@ EXPIRY_WARNING_DAYS = 90
 INSERT_BATCH_SIZE = 1000
 CALENDAR_CACHE_TTL_SECONDS = 300
 CALENDAR_ERROR_CACHE_TTL_SECONDS = 30
+AKSHARE_CALENDAR_TIMEOUT = (5, 20)
+AKSHARE_CALENDAR_RETRY_TOTAL = 2
+_akshare_calendar_request_lock = threading.Lock()
 
 CALENDAR_DDL = (
     f"""CREATE TABLE IF NOT EXISTS {CALENDAR_TABLE} (
@@ -96,6 +104,18 @@ _calendar_cache_lock = threading.Lock()
 
 class CalendarSyncError(RuntimeError):
     """Raised when a calendar snapshot cannot be safely built or published."""
+
+
+class CalendarArgumentError(ValueError):
+    """请求参数非法（市场不支持、日期格式错误、区间逆序、超出 366 日、snapshotId 格式错误）。"""
+
+
+class CalendarOutOfCoverage(RuntimeError):
+    """请求区间超出已发布快照覆盖范围；上游映射为 422。"""
+
+
+class CalendarSnapshotChanged(RuntimeError):
+    """请求的 snapshotId 与最新已发布快照不一致；上游映射为 409。"""
 
 
 def supported_calendar_end(source_end=None):
@@ -322,12 +342,50 @@ def publish_calendar_snapshot(conn, rows, market="CN_A", source="akshare+officia
 
 
 def fetch_akshare_open_dates():
+    """读取 AkShare 的新浪交易日历，并为其底层请求提供有限重试。
+
+    AkShare 当前版本的新浪实现没有暴露 timeout，也没有重试配置，直接使用
+    ``requests.get``。这里仅在本次调用期间替换该函数所见的 requests 模块，
+    不改 AkShare 的解析逻辑、不引入备用日期源，也不把网络失败伪装成成功。
+    """
     try:
         import akshare as ak
 
-        frame = ak.tool_trade_date_hist_sina()
+        func = ak.tool_trade_date_hist_sina
+        requests_globals = getattr(func, "__globals__", {}).get("requests")
+        if requests_globals is None or not hasattr(requests_globals, "get"):
+            frame = func()
+        else:
+            retry = Retry(
+                total=AKSHARE_CALENDAR_RETRY_TOTAL,
+                connect=AKSHARE_CALENDAR_RETRY_TOTAL,
+                read=AKSHARE_CALENDAR_RETRY_TOTAL,
+                status=AKSHARE_CALENDAR_RETRY_TOTAL,
+                backoff_factor=0.5,
+                status_forcelist=(429, 500, 502, 503, 504),
+                allowed_methods=frozenset({"GET"}),
+                raise_on_status=True,
+            )
+            with _akshare_calendar_request_lock:
+                session = requests.Session()
+                session.mount("https://", HTTPAdapter(max_retries=retry))
+                session.mount("http://", HTTPAdapter(max_retries=retry))
+                original_requests = func.__globals__["requests"]
+                func.__globals__["requests"] = SimpleNamespace(
+                    get=lambda *args, **kwargs: session.get(
+                        *args, timeout=AKSHARE_CALENDAR_TIMEOUT, **kwargs
+                    )
+                )
+                try:
+                    frame = func()
+                finally:
+                    func.__globals__["requests"] = original_requests
+                    session.close()
     except Exception as exc:
-        raise CalendarSyncError(f"获取AkShare交易日历失败: {exc}") from exc
+        raise CalendarSyncError(
+            "获取AkShare新浪交易日历失败（超时%s秒，最多重试%s次）: %s"
+            % (AKSHARE_CALENDAR_TIMEOUT[1], AKSHARE_CALENDAR_RETRY_TOTAL, exc)
+        ) from exc
     if frame is None or frame.empty:
         raise CalendarSyncError("AkShare交易日数据为空，拒绝同步")
     return {_as_date(value) for value in frame.iloc[:, 0].tolist()}
@@ -573,3 +631,138 @@ def get_projected_days(market="CN_A"):
     """
     with _calendar_cache_lock:
         return set(_calendar_projection_cache.get(market, ()))
+
+
+def _parse_calendar_date(value, field):
+    """严格解析 YYYY-MM-DD；非法格式直接抛 CalendarArgumentError。"""
+    if not isinstance(value, str) or not value.strip():
+        raise CalendarArgumentError(f"{field} 不能为空")
+    try:
+        return datetime.strptime(value.strip(), "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise CalendarArgumentError(f"{field} 格式必须为 YYYY-MM-DD，收到: {value!r}") from exc
+
+
+def _validate_calendar_days_request(market, start, end, snapshot_id):
+    """校验逐日查询入参；非法参数抛 CalendarArgumentError。"""
+    if market != "CN_A":
+        raise CalendarArgumentError(f"不支持的市场: {market!r}，仅接受 CN_A")
+    start_date = _parse_calendar_date(start, "start")
+    end_date = _parse_calendar_date(end, "end")
+    if end_date < start_date:
+        raise CalendarArgumentError(f"end({end_date}) 早于 start({start_date})")
+    if (end_date - start_date).days > 365:
+        raise CalendarArgumentError(
+            f"查询区间最多 366 个自然日，收到 {(end_date - start_date).days + 1} 天")
+    if snapshot_id is not None:
+        if not (1 <= len(snapshot_id) <= 64) or not all(
+            c.isalnum() or c in "_-" for c in snapshot_id
+        ):
+            raise CalendarArgumentError("snapshotId 必须为 1~64 位 [A-Za-z0-9_-] 字符")
+    return start_date, end_date
+
+
+def _map_calendar_day_row(date_value, is_open, reason, holiday_name, source):
+    """把 ClickHouse 逐日行映射为契约 day 对象；投影区强制 unknown/null。"""
+    current = _as_date(date_value)
+    source = str(source)
+    if source == "weekday_projection":
+        # 投影区不可判定：丢弃内部 is_open，返回 unknown。
+        return {
+            "date": current.isoformat(),
+            "state": "unknown",
+            "isOpen": None,
+            "reason": "weekday_projection",
+            "holidayName": "",
+            "source": "weekday_projection",
+            "projected": True,
+        }
+    is_open_bool = bool(is_open)
+    if source == "official_override":
+        state = "closed"
+        reason_text = str(reason) if reason else "official_holiday"
+        holiday = str(holiday_name) if holiday_name else ""
+    elif source == "calendar_rule":
+        state = "closed"
+        reason_text = "weekend"
+        holiday = ""
+    elif source == "akshare":
+        state = "open" if is_open_bool else "closed"
+        reason_text = "" if is_open_bool else "exchange_closed"
+        holiday = ""
+    else:
+        state = "unknown"
+        reason_text = str(reason) if reason else "unrecognized_source"
+        holiday = ""
+    return {
+        "date": current.isoformat(),
+        "state": state,
+        "isOpen": is_open_bool if state != "unknown" else None,
+        "reason": reason_text,
+        "holidayName": holiday,
+        "source": source,
+        "projected": False,
+    }
+
+
+def get_calendar_days(market="CN_A", start=None, end=None, snapshot_id=None, conn=None):
+    """返回 [start, end] 区间内逐日交易日历（含端点，按日期升序，无缺口无重复）。
+
+    成功响应由调用方装配；本函数只负责取数、校验和映射。参数非法抛
+    CalendarArgumentError（400）；区间超出快照覆盖抛 CalendarOutOfCoverage（422）；
+    snapshotId 与最新快照不一致抛 CalendarSnapshotChanged（409）；无快照或查询失败抛
+    CalendarSyncError（503）。
+    """
+    start_date, end_date = _validate_calendar_days_request(market, start, end, snapshot_id)
+
+    # 连接池按需局部导入，与 get_published_calendar() 保持一致：避免模块导入期
+    # 就初始化 Django 配置。调用方传入 conn 时只借用、不归还（owned=False）。
+    from db.db_pool import get_conn, put_conn
+
+    owned = conn is None
+    if owned:
+        conn = get_conn()
+    try:
+        snapshot = get_calendar_snapshot_info(conn, market)
+        if snapshot is None:
+            raise CalendarSyncError(f"ClickHouse 中没有已发布的{market}交易日历快照")
+        coverage_start = _as_date(snapshot["coverage_start"])
+        coverage_end = _as_date(snapshot["coverage_end"])
+        if start_date < coverage_start or end_date > coverage_end:
+            raise CalendarOutOfCoverage(
+                f"请求区间 [{start_date}, {end_date}] 超出已发布快照覆盖范围 "
+                f"[{coverage_start}, {coverage_end}]")
+        latest_snapshot_id = snapshot["snapshot_id"]
+        if snapshot_id is not None and snapshot_id != latest_snapshot_id:
+            raise CalendarSnapshotChanged(
+                f"snapshotId {snapshot_id} 与最新已发布快照 {latest_snapshot_id} 不一致")
+
+        rows = conn.execute(
+            f"""SELECT date, is_open, reason, holiday_name, source
+            FROM {CALENDAR_TABLE}
+            WHERE market = %(market)s AND snapshot_id = %(snapshot_id)s
+              AND date BETWEEN %(start)s AND %(end)s
+            ORDER BY date""",
+            {
+                "market": market,
+                "snapshot_id": latest_snapshot_id,
+                "start": start_date,
+                "end": end_date,
+            },
+        )
+        days = [_map_calendar_day_row(*row) for row in rows]
+        if len(days) != (end_date - start_date).days + 1:
+            # 快照元数据声称覆盖该区间，但查询缺日期：视为不可用，不返回部分数据。
+            raise CalendarSyncError(
+                f"交易日历快照日期不完整：期望 {(end_date - start_date).days + 1} 天，"
+                f"实际 {len(days)} 天")
+        return {
+            "snapshot_id": latest_snapshot_id,
+            "coverage_start": coverage_start.isoformat(),
+            "coverage_end": coverage_end.isoformat(),
+            "published_at": snapshot["published_at"],
+            "days": days,
+        }
+    finally:
+        if owned:
+            put_conn(conn)

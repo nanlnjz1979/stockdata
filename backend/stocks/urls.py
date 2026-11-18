@@ -32,6 +32,7 @@ from views.csv_inspection_views import (
 )
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
+from views.sw_congestion_api import SwCongestionRefreshView, SwCongestionView
 from views.etf_api import EtfListView, EtfDailyView, EtfGenerateView, EtfFactorSyncView
 from views.freshness_view import DataFreshnessView
 from .data.daily import DailyDataView
@@ -47,6 +48,8 @@ from views.analysis_views import (
 )
 from .data.basic import StocksSHView, StocksSZView, StocksBJView
 from views.heatmap import HeatmapDataView
+from views.suspension_api import SuspensionListView, SuspensionSyncView
+from views.core_incremental_api import CoreIncrementalGenerateView
 from views.delisted_api import (
     DelistedCandidatesView,
     DelistedConfirmView,
@@ -69,6 +72,7 @@ from views.adjust_factor_views import AdjustFactorGenerateView
 from views.financial_data_views import FinancialDataGenerateView, FinancialDataStatusView
 from views.index_components_views import IndexComponentsGenerateView
 from views.trading_calendar_views import TradingCalendarView
+from views.trading_calendar_views import TradingCalendarDaysView
 from views.dataset_manifest_views import (
     DatasetOverviewView,
     DatasetPublishView,
@@ -90,6 +94,7 @@ from views.data_archive_api import (
     ArchiveJobListCreateView,
     ArchiveJobManifestView,
     ArchiveJobRetryView,
+    ArchiveWorkspaceCleanupView,
 )
 # DefaultRouter 已移除：原注册的 stocks/basic、stocks/finance 随 StockBasic /
 # StockFinance 模型一并删除，路由器已无任何注册项。
@@ -101,6 +106,7 @@ urlpatterns = [
     # UpdateRunView已移除
     path('stocks/update/full', UpdateFullView.as_view()),
     path('stocks/update/incremental/generate', IncrementalTaskGenerateView.as_view()),
+    path('stocks/update/core-incremental/generate', CoreIncrementalGenerateView.as_view()),
     path('stocks/update/index/full', IndexFullGenerateView.as_view()),
     path('stocks/update/index/incremental', IndexIncrementalGenerateView.as_view()),
 
@@ -152,6 +158,9 @@ urlpatterns = [
     
     #股票数据相关API，用来给qweshare的接口调用
     path('stocks/data/daily', DailyDataView.as_view()),# 日线数据
+    # 逐日交易日历只读查询（Helix 模拟器消费）；必须排在 stocks/trading-calendar 之前，
+    # 避免被更长的 path 规则吞掉。两者都是静态 path，互不冲突。
+    path('stocks/trading-calendar/days', TradingCalendarDaysView.as_view()),
     path('stocks/trading-calendar', TradingCalendarView.as_view()),
     path('stocks/data/index/daily', IndexDailyDataView.as_view()),
     path('stocks/data/index/summary', IndexDailySummaryView.as_view()),
@@ -160,6 +169,9 @@ urlpatterns = [
     path('stocks/data/basic/bj', StocksBJView.as_view()),# 北京基础数据
     path('stocks/data/heatmap', HeatmapDataView.as_view()),# 热力图数据
     # 退市登记：静态路径必须放在 <str:code> 之前
+    # 停牌名单：查看当日停牌股票 / 手工重采
+    path('stocks/suspension/sync', SuspensionSyncView.as_view(), name='suspension-sync'),
+    path('stocks/suspension', SuspensionListView.as_view(), name='suspension-list'),
     path('stocks/delisted/summary', DelistedSummaryView.as_view(), name='delisted-summary'),
     path('stocks/delisted/candidates/<str:code>/ignore', DelistedIgnoreView.as_view(), name='delisted-candidate-ignore'),
     path('stocks/delisted/candidates', DelistedCandidatesView.as_view(), name='delisted-candidates'),
@@ -192,6 +204,9 @@ urlpatterns = [
     # 申万指数数据抓取（akshare）
     path('stocks/sw/index/update', SWIndexUpdateStartView.as_view()),
     path('stocks/sw/index/status', SWIndexUpdateStatusView.as_view()),
+    # 申万行业拥挤度只读查询（Helix 消费，私网访问）
+    path('stocks/sw/congestion', SwCongestionView.as_view()),
+    path('stocks/sw/congestion/refresh', SwCongestionRefreshView.as_view()),
     path('stocks/sw/index/stop', SWIndexUpdateStopView.as_view()),
     
       # 股票文件处理相关API
@@ -231,6 +246,7 @@ urlpatterns = [
     path('data-archives/datasets', ArchiveDatasetListView.as_view()),
     path('data-archives/jobs', ArchiveJobListCreateView.as_view()),
     path('data-archives/jobs/cleanup', ArchiveJobCleanupView.as_view()),# 清理已结束的任务记录
+    path('data-archives/workspaces/cleanup', ArchiveWorkspaceCleanupView.as_view()),# 预览/回收过期工作目录
     path('data-archives/jobs/<str:job_id>', ArchiveJobDetailView.as_view()),# GET 详情 / DELETE 删除
     path('data-archives/jobs/<str:job_id>/manifest', ArchiveJobManifestView.as_view()),
     path('data-archives/jobs/<str:job_id>/retry', ArchiveJobRetryView.as_view()),

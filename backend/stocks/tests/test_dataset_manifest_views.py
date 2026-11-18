@@ -147,7 +147,7 @@ class CompositeOverviewTests(ViewTestCase):
             if item["dataset_id"] == "cn-all-in-one"
         )
         self.assertEqual(composite["kind"], "composite")
-        self.assertEqual(len(composite["members"]), 6)
+        self.assertEqual(len(composite["members"]), 7)
         self.assertEqual(composite["bundleHash"], bundle["bundleHash"])
         self.assertEqual(composite["coverageEnd"], bundle["coverage"]["end"])
         self.assertEqual(composite["members"][0]["version"],
@@ -410,7 +410,7 @@ class DatasetOverviewTests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-    def test_overview_reports_seven_publish_and_eight_source_datasets(self):
+    def test_overview_reports_eight_publish_datasets(self):
         with patch("views.dataset_manifest_views.get_conn",
                    return_value=object()), \
              patch("views.dataset_manifest_views.put_conn"), \
@@ -419,9 +419,12 @@ class DatasetOverviewTests(TestCase):
             response = self.client.get("/api/datasets/overview")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["summary"]["publishDatasetCount"], 7)
+        # 发布目录：7 个叶子 + 1 个组合包 = 8。
+        # sourceDatasetCount 只统计有 CSV 归档目录的数据集，拥挤度不经 CSV 装载，
+        # 因此仍是 8 个。
+        self.assertEqual(response.data["summary"]["publishDatasetCount"], 8)
         self.assertEqual(response.data["summary"]["sourceDatasetCount"], 8)
-        self.assertEqual(len(response.data["datasets"]), 7)
+        self.assertEqual(len(response.data["datasets"]), 8)
 
     def test_overview_composite_row_exposes_kind_and_details(self):
         with patch("views.dataset_manifest_views.get_conn",
@@ -436,7 +439,7 @@ class DatasetOverviewTests(TestCase):
         self.assertEqual(composite["kind"], "composite")
         self.assertEqual(composite["capability"], "backtest_composite")
         self.assertIn("purpose", composite["details"])
-        self.assertEqual(len(composite["componentDatasetIds"]), 6)
+        self.assertEqual(len(composite["componentDatasetIds"]), 7)
         self.assertTrue(all("details" in item for item in response.data["datasets"]))
 
     def test_version_read_failure_keeps_catalog_visible(self):
@@ -448,7 +451,7 @@ class DatasetOverviewTests(TestCase):
             response = self.client.get("/api/datasets/overview")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["datasets"]), 7)
+        self.assertEqual(len(response.data["datasets"]), 8)
         self.assertTrue(response.data["warnings"])
 
 

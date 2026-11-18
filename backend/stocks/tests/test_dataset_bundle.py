@@ -39,6 +39,7 @@ def member_manifests():
         member("cn-etf-daily", "2026-11-03", "2016-10-31", "2026-11-03"),
         member("cn-stock-dimensions", "2026-11-03", "2010-01-01", "2026-11-03"),
         member("cn-sw-industry", "2026-11-03", "2010-01-01", "2026-11-03"),
+        member("cn-sw-congestion", "2026-11-04", "2010-01-01", "2026-11-04"),
         member("cn-index-daily", "2026-11-04", "2010-01-01", "2026-11-04"),
         member("cn-stock-financials", "2026-09-30", "2010-01-01", "2026-09-30"),
     ]
@@ -202,13 +203,14 @@ class DatasetBundleContractTests(unittest.TestCase):
             sha256_excluding({"nested": {}}, "bundleHash"),
         )
 
-    def test_required_members_cover_exactly_six_datasets(self):
-        """契约固定为六个叶数据集。"""
+    def test_required_members_cover_exactly_seven_datasets(self):
+        """契约固定为七个叶数据集。"""
         self.assertEqual(set(REQUIRED_BUNDLE_MEMBERS), {
             "cn-stock-daily",
             "cn-etf-daily",
             "cn-stock-dimensions",
             "cn-sw-industry",
+            "cn-sw-congestion",
             "cn-index-daily",
             "cn-stock-financials",
         })

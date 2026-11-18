@@ -39,3 +39,5 @@ backend/[a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_]
 
 # 本地备份文件（改写前留的副本，不入库）
 *.bak
+# 数据订正前的整库在线备份（sqlite3 backup API 产出，几百 MB）
+backend/db.sqlite3.bak-*

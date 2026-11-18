@@ -32,16 +32,26 @@ def components_csv_path(index_code):
 
 
 def fetch_index_components_csv(index_code, index_name):
-    """抓单个指数的成份股并写 CSV，返回 (成功, 行数, 错误信息)。
+    """抓单个指数的成份股并写 CSV。
 
-    成份股是整份快照，没有增量接口：每次重抓覆盖同名 CSV。
+    返回 ``(成功, 行数, 错误信息, 失败分类, 元数据)``；兼容历史调用方的三元组
+    mock 由任务层处理。成份股是整份快照，每次重抓覆盖同名 CSV。
     """
     os.makedirs(os.path.join(settings.BASE_DIR, INDEX_COMPONENTS_DIR), exist_ok=True)
+    metadata = {'retryable': True, 'counts_toward_circuit': True}
     try:
         fetcher = AkshareFetcher()
-        index_stocks = fetcher.fetch_index_stock_cons(symbol=index_code)
+        index_stocks, failure_kind, fetch_error = (
+            fetcher.fetch_index_stock_cons_with_status(symbol=index_code)
+        )
         if not index_stocks:
-            return (False, 0, "没有获取到有效成份股数据")
+            no_components = failure_kind == 'NO_COMPONENTS'
+            metadata = {
+                'retryable': not no_components,
+                'counts_toward_circuit': not no_components,
+            }
+            error = fetch_error or f"指数 {index_code} 没有获取到有效成份股数据"
+            return (False, 0, error, failure_kind or 'SOURCE_ERROR', metadata)
 
         import pandas as pd
 
@@ -51,10 +61,11 @@ def fetch_index_components_csv(index_code, index_name):
         df['index_name'] = index_name
         df.to_csv(components_csv_path(index_code), index=False, encoding='utf-8')
         logger.info("成功处理指数%s(%s)成份股，共%d条记录", index_code, index_name, len(df))
-        return (True, len(df), None)
+        return (True, len(df), None, None, metadata)
     except Exception as e:
         logger.exception("处理指数%s的成份股数据失败", index_code)
-        return (False, 0, str(e))
+        return (False, 0, f"指数 {index_code} 成份股处理失败: {e}",
+                'SOURCE_ERROR', metadata)
 
 
 class IndexComponentsGenerateView(APIView):

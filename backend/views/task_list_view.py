@@ -210,9 +210,15 @@ class TaskItemView(APIView):
     def post(self, request, task_id):
         try:
             orm = QtasksOrm()
-            _, err = self._load_or_404(orm, task_id)
+            task, err = self._load_or_404(orm, task_id)
             if err:
                 return err
+            from stocks.tasks.QueueUpdateTask import explainable_no_data
+            if explainable_no_data(task):
+                return Response({
+                    'success': False,
+                    'error': '双源均无成份数据，无需重试',
+                }, status=status.HTTP_409_CONFLICT)
             orm.update_task_status(task_id, '待处理')
             return Response({'success': True, 'task_id': task_id, 'status': '待处理'})
         except Exception as e:

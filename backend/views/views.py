@@ -27,7 +27,13 @@ import time
 logger = logging.getLogger(__name__)
 
 # 导入队列更新相关功能
-from stocks.tasks.QueueUpdateTask import get_queue_ctrl, get_queue_performance, reconcile_queue_state, request_queue_stop
+from stocks.tasks.QueueUpdateTask import (
+    explainable_no_data,
+    get_queue_ctrl,
+    get_queue_performance,
+    reconcile_queue_state,
+    request_queue_stop,
+)
 
 # 全量任务生成线程的进程内状态；worker 线程写、视图读，读写需持有 _update_ctrl_lock
 _update_ctrl = {
@@ -292,6 +298,7 @@ class UpdateStatusView(APIView):
             'stock_basic_count': stock_basic_count,
             'controller': ctrl,
             'queue_controller': queue_ctrl,
+            'suspension': _suspension_status_summary(),
             'load_pipeline': latest_load_job(),
             'load_pending': pending_load_summary(),
             'questdb': {
@@ -300,6 +307,42 @@ class UpdateStatusView(APIView):
             },
             'connection_pool': pool_stats
         })
+
+
+def _suspension_status_summary():
+    """把最近交易日的**确认停牌**事实随更新状态返回，供网页展示与下载跳过核验。
+
+    2026-11-08 起 ``stock_suspension`` 只放权威事实，行情缺口已迁到
+    ``stock_daily_gap``；这里显式按 ``CONFIRMED_SOURCES`` 过滤，避免弱证据
+    被展示成「下载任务将跳过」的停牌股。
+    """
+    from stocks.trading_calendar import latest_trading_day as resolve_latest_trading_day
+    from stocks.models import StockSuspension
+
+    try:
+        day = resolve_latest_trading_day()
+        rows = list(
+            StockSuspension.objects
+            .filter(trade_date=day,
+                    source__in=StockSuspension.CONFIRMED_SOURCES)
+            .order_by('code')
+            .values_list('code', 'source')
+        )
+        codes = [code for code, _source in rows]
+        sources = sorted({source for _code, source in rows})
+        return {
+            'tradeDate': day.isoformat(),
+            'count': len(codes),
+            'codes': codes,
+            'source': ','.join(sources) or 'sina_spot',
+            'sources': sources,
+        }
+    except Exception:
+        logger.exception("读取停牌状态失败")
+        return {
+            'tradeDate': '', 'count': 0, 'codes': [],
+            'source': 'sina_spot', 'sources': [],
+        }
 
 
 # 日常增量闭环只认这些「下载 → CSV → ClickHouse」任务。全量下载、
@@ -374,6 +417,8 @@ def _incremental_task_dates(params):
 
 
 def _incremental_download_state(task):
+    if explainable_no_data(task):
+        return '无数据'
     return {
         '待处理': '待下载',
         '处理中': '下载中',
@@ -386,6 +431,8 @@ def _incremental_download_state(task):
 def _incremental_csv_state(task):
     # 成功但没有新数据：抓取时发现本地已是最新，不写 CSV。以前这里统一显示
     # 「已产出」，明细里看不出这类任务其实没有文件。
+    if explainable_no_data(task):
+        return '无数据'
     if task.load_status == 'no_data':
         return '无数据'
     if task.status == '成功':
@@ -400,6 +447,8 @@ def _incremental_csv_state(task):
 
 
 def _incremental_load_state(task):
+    if explainable_no_data(task):
+        return '无需入库'
     if task.load_status == 'completed':
         return '已入库'
     if task.load_status == 'no_data':
@@ -420,7 +469,10 @@ def _incremental_item_payload(task, dataset_id, label, job_by_id):
     code = _incremental_param_code(params)
     # 退市股的任务已取消，不是失败：留着「下载失败 + 报错原文」会让人以为
     # 数据源又出问题了。退市股不再交易，本来就抓不到，报错没有参考价值。
-    if task.status == '已取消':
+    if explainable_no_data(task):
+        error = ''
+        download_status = '无数据'
+    elif task.status == '已取消':
         error = ''
         download_status = '已退市'
     else:
@@ -444,7 +496,8 @@ def _incremental_item_payload(task, dataset_id, label, job_by_id):
 
 
 def _incremental_dataset_status(*, generated, download_pending, download_running,
-                                download_completed, download_failed, pending_files,
+                                download_completed, download_failed, download_no_data,
+                                pending_files,
                                 loaded_codes, active_job, load_failed,
                                 pending_to_load=None, coverage_available=True):
     """按当前动作优先、今日完成结果兜底，给出数据集闭环状态。
@@ -477,6 +530,8 @@ def _incremental_dataset_status(*, generated, download_pending, download_running
         return ('待入库', 'warning')
     if download_completed > 0:
         return ('已完成', 'success')
+    if download_no_data > 0:
+        return ('无数据', 'neutral')
     if generated > 0:
         return ('待处理', 'neutral')
     return ('无今日任务', 'neutral')
@@ -629,7 +684,13 @@ def _incremental_task_aggregates(day, task_types, load_job_ids=None):
     sql = f"""
         WITH scope AS MATERIALIZED (
             SELECT task_type, status, load_status, created_at, ended_at,
-                   loaded_at, task_params
+                   loaded_at, task_params,
+                   CASE WHEN task_type = 'INDEX_COMPONENTS_Update'
+                                  AND status = '失败'
+                                  AND (load_status = 'no_data'
+                                       OR (instr(error_message, %s) > 0
+                                           AND instr(error_message, %s) > 0))
+                        THEN 1 ELSE 0 END AS explainable_no_data
             FROM tasks
             WHERE (created_at >= %s AND created_at < %s)
                OR (ended_at >= %s AND ended_at < %s)
@@ -641,11 +702,15 @@ def _incremental_task_aggregates(day, task_types, load_job_ids=None):
                SUM(CASE WHEN created_at >= %s AND created_at < %s THEN 1 ELSE 0 END) AS generated,
                SUM(CASE WHEN status = '待处理' THEN 1 ELSE 0 END) AS pending,
                SUM(CASE WHEN status = '处理中' THEN 1 ELSE 0 END) AS running,
-               SUM(CASE WHEN status = '成功' AND load_status = 'no_data'
+               SUM(CASE WHEN (
+                             (status = '成功' AND load_status = 'no_data')
+                             OR explainable_no_data = 1
+                         )
                          AND ended_at >= %s AND ended_at < %s THEN 1 ELSE 0 END) AS no_data,
                SUM(CASE WHEN status = '成功' AND ended_at >= %s AND ended_at < %s
                          AND load_status <> 'no_data' THEN 1 ELSE 0 END) AS completed,
-               SUM(CASE WHEN status = '失败' AND ended_at >= %s AND ended_at < %s THEN 1 ELSE 0 END) AS failed,
+               SUM(CASE WHEN status = '失败' AND explainable_no_data = 0
+                         AND ended_at >= %s AND ended_at < %s THEN 1 ELSE 0 END) AS failed,
                SUM(CASE WHEN load_status = 'completed' AND loaded_at >= %s AND loaded_at < %s
                          THEN 1 ELSE 0 END) AS loaded,
                GROUP_CONCAT(
@@ -663,15 +728,18 @@ def _incremental_task_aggregates(day, task_types, load_job_ids=None):
         WHERE task_type IN ({type_placeholders})
         GROUP BY task_type
     """
-    # 占位符顺序必须与 SQL 里出现顺序一致：CTE 的三段时间范围 ->
-    # job_filter -> 外层各 CASE 的时间范围 -> task_type 列表。
+    # 占位符顺序必须与 SQL 里出现顺序一致：CTE 的两个无数据标记 ->
+    # 三段时间范围 -> job_filter -> 外层各 CASE 的时间范围 -> task_type 列表。
     # 占位符顺序必须与 SQL 里出现顺序一致：
-    #   1) CTE 的三段时间范围（created_at / ended_at / loaded_at）  -> 6 个
-    #   2) job_filter 的装载任务号                                  -> N 个
-    #   3) 外层 6 个 CASE 各自的时间范围（generated/no_data/completed/
+    #   1) CTE 的两个无数据标记                                    -> 2 个
+    #   2) CTE 的三段时间范围（created_at / ended_at / loaded_at）  -> 6 个
+    #   3) job_filter 的装载任务号                                  -> N 个
+    #   4) 外层 6 个 CASE 各自的时间范围（generated/no_data/completed/
     #      failed/loaded/codes）                                     -> 12 个
-    #   4) task_type IN 列表                                         -> M 个
+    #   5) task_type IN 列表                                         -> M 个
     params = [
+        'Excel file format cannot be determined',
+        "'NoneType' object has no attribute 'find'",
         start, end, start, end, start, end,
         *job_params,
         start, end,
@@ -858,6 +926,7 @@ def _incremental_closure_snapshot(day):
             download_running=download_running,
             download_completed=completed,
             download_failed=failed,
+            download_no_data=no_data,
             pending_files=pending_files,
             loaded_codes=loaded_codes,
             active_job=active_by_dataset.get(dataset_id),
@@ -1162,6 +1231,7 @@ class IncrementalTaskGenerateView(APIView):
                 "skipped_non_trading": result.get("skipped_non_trading", 0),
                 "skipped_duplicate": result.get("skipped_duplicate", 0),
                 "skipped_delisted": result.get("skipped_delisted", 0),
+                "skipped_suspended": result.get("skipped_suspended", 0),
                 "total": result.get("total", 0),
                 "pending_before": before_pending,
                 "pending_after": after_pending,

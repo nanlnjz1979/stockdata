@@ -260,7 +260,7 @@ class BundleRegistrationTests(SimpleTestCase):
         bundle = make_test_bundle()
         request = build_registration_request(bundle)
         self.assertEqual(request["manifestJson"], bundle)
-        self.assertEqual(len(request["manifestJson"]["members"]), 6)
+        self.assertEqual(len(request["manifestJson"]["members"]), 7)
 
     def test_bundle_declares_financial_point_in_time(self):
         bundle = make_test_bundle()

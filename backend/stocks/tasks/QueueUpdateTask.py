@@ -23,10 +23,13 @@ from db.db_pool import get_conn, put_conn
 # 配置日志
 logger = logging.getLogger(__name__)
 
-# 队列消费默认并发；默认不额外限速（请求前延迟区间为 0）
-DEFAULT_QUEUE_MAX_WORKERS = 10
-DEFAULT_REQUEST_DELAY_MIN = 0.0
-DEFAULT_REQUEST_DELAY_MAX = 0.0
+# 队列消费默认并发与请求前随机延迟。2026-11-07 的两批 refresh（3267 条）以
+# 10 线程零延迟并发打中证/新浪，触发 SSL 断连与限流；默认收到 6 线程并加
+# 0.05~0.25 秒错峰。仍可用 QUEUE_UPDATE_MAX_WORKERS / QUEUE_UPDATE_DELAY_*
+# 覆盖，压测确认数据源扛得住时再调回去。
+DEFAULT_QUEUE_MAX_WORKERS = 6
+DEFAULT_REQUEST_DELAY_MIN = 0.05
+DEFAULT_REQUEST_DELAY_MAX = 0.25
 # 计算实时消费速度所用的滑动窗口（秒）
 QUEUE_SPEED_WINDOW_SECONDS = 300
 
@@ -119,22 +122,27 @@ _queue_ctrl = {
 }
 
 
-def _last_failure_error_locked() -> str:
-    """取最近一条失败任务的错误信息。
+def _last_failure_error_locked(task_type: str = None, task_id: str = None) -> str:
+    """取当前熔断任务（或指定类型）的最近失败原因。
 
-    熔断时界面上要能说清「到底错在哪」——只说「疑似数据源故障」没有用，
-    让人看到具体报错才知道是接口挂了、限流了还是代码有问题。
+    旧实现查全表最近失败，可能把别的任务类型的错误显示成熔断原因；优先当前
+    任务、再按任务类型查，仅在历史调用没有上下文时才退回全表最近失败。
     """
     try:
         from stocks.models import Task
 
-        task = (
-            Task.objects.filter(status="失败")
-            .exclude(error_message="")
-            .order_by("-ended_at")
-            .values("error_message")
-            .first()
-        )
+        queryset = Task.objects.filter(status="失败").exclude(error_message="")
+        queries = []
+        if task_id:
+            queries.append(queryset.filter(task_id=task_id))
+        if task_type:
+            queries.append(queryset.filter(task_type=task_type))
+        queries.append(queryset)
+        task = None
+        for candidate in queries:
+            task = candidate.order_by("-ended_at").values("error_message").first()
+            if task:
+                break
     except Exception as exc:  # noqa: BLE001
         logger.warning("[队列熔断] 读取最近失败原因失败: %s", exc)
         return ""
@@ -163,7 +171,36 @@ def _is_environment_broken_error(error_text: str) -> bool:
     )
 
 
-def _record_task_outcome(task_type: str, ok: bool) -> bool:
+def explainable_no_data(task) -> bool:
+    """识别旧版指数成份任务留下的「双源确定无成份」失败记录。
+
+    判定以 ``load_status='no_data'`` 为单一真源：新版采集代码对
+    ``NO_COMPONENTS`` 直接落「成功 + no_data」，迁移 0023/0024 也把历史失败
+    规范化成这个终态。错误文本字符串只作遗留兼容 —— 0023 之前还有一版代码
+    连 ``error_message`` 都没写（2026-11-07 那 427 条），只靠 marker 匹配会
+    命中 0 行，界面继续显示「下载失败」且「失败重试」会反复重跑永久无数据
+    的指数。
+    """
+    def value(key):
+        if hasattr(task, 'get'):
+            return task.get(key)
+        return getattr(task, key, None)
+
+    if value('task_type') != 'INDEX_COMPONENTS_Update':
+        return False
+    if value('status') != '失败':
+        return False
+    if str(value('load_status') or '').strip() == 'no_data':
+        return True
+    error_text = str(value('error_message') or '')
+    return (
+        'Excel file format cannot be determined' in error_text
+        and "'NoneType' object has no attribute 'find'" in error_text
+    )
+
+
+def _record_task_outcome(task_type: str, ok: bool,
+                         counts_toward_circuit: bool = True) -> bool:
     """记录一次任务成败，返回是否已达到熔断条件。
 
     连续失败按任务类型分别计数：东财挂了不该连累新浪源的申万任务；
@@ -176,6 +213,10 @@ def _record_task_outcome(task_type: str, ok: bool) -> bool:
     counters = _queue_ctrl.setdefault('consecutive_failures', {})
     if ok:
         counters.pop(task_type, None)
+        return False
+    # 永久无成份、停牌等可解释的「无数据」不是数据源故障，不计入熔断，
+    # 也不清掉此前真实故障的连续计数。
+    if not counts_toward_circuit:
         return False
     count = counters.get(task_type, 0) + 1
     counters[task_type] = count
@@ -282,16 +323,44 @@ def _should_retry(item) -> bool:
     return attempt + 1 < MAX_TASK_ATTEMPTS
 
 
-def enqueue_retry(orm, item):
+def enqueue_retry(orm, item, retryable: bool = None):
     """把失败任务按原参数重新入队，返回新 task_id；不该重试时返回 None。
 
     原任务保留「失败」记录，新任务是一条干净记录（attempt+1），这样：
     - 失败次数统计不会被重试抹掉；
     - 任务列表里能看出「这条是第几次尝试」；
     - 重试任务同样进 active_codes 去重，避免期间又被生成一遍。
+
+    **同参数只允许存在一条待处理的重试任务**。2026-11-06 之前的实现会
+    无条件插入，于是同一个失败任务每被重置一次就多出一条重试任务：
+    队列消费失败 → 插入重试 → 前端「失败重试」把失败任务批量改回待处理
+    → 原始任务再次失败 → 再插入重试 → 重复任务不断增生。实测 6 只停牌
+    股产生了 78 条重复失败任务。
+
+    这里在插入前查一次「待处理/处理中」里是否已有同参数任务：有就复用
+    那条，不再插入新的。
     """
-    if not _should_retry(item):
+    if retryable is False or not _should_retry(item):
         return None
+
+    task_type = item.get('task_type') or ''
+    task_params = item.get('task_params') or '{}'
+
+    duplicate_id = None
+    finder = getattr(orm, 'find_pending_duplicate', None)
+    if callable(finder):
+        try:
+            duplicate_id = finder(task_type, task_params)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[队列重试] 查重失败 task_id=%s: %s",
+                           item.get('task_id'), exc)
+    if duplicate_id:
+        logger.info(
+            "[队列重试] 同参数任务已存在，跳过重复入队 task_id=%s type=%s "
+            "existing=%s",
+            item.get('task_id'), task_type, duplicate_id,
+        )
+        return duplicate_id
 
     attempt = int(item.get('attempt') or 0) + 1
     new_id = uuid.uuid4().hex
@@ -300,9 +369,9 @@ def enqueue_retry(orm, item):
     priority = int(item.get('priority') or 0) - 1
     orm.insert_task(
         new_id,
-        item.get('task_type') or '',
+        task_type,
         desc,
-        item.get('task_params') or '{}',
+        task_params,
         priority,
         '待处理',
         attempt=attempt,
@@ -540,6 +609,10 @@ def _worker_thread():
                 except Exception as e:
                     logger.error("[队列任务] thread=%s task_id=%s type=%s code=%s 执行失败: %s", thread_id, task.task_id, task.task_type, log_code, str(e))
                     ok = False
+                    task.record_error(str(e))
+                retryable = bool(getattr(task, 'retryable', True))
+                counts_toward_circuit = bool(
+                    getattr(task, 'counts_toward_circuit', True))
                 # 成功但没产出 CSV（抓取时发现本地已是最新）：没有可装载的东西。
                 # 单独记成 no_data，避免它算进「下载完成」把数据集顶成「待入库」。
                 no_new_data = bool(ok and getattr(task, 'no_new_data', False))
@@ -551,8 +624,17 @@ def _worker_thread():
                     # 「队列已停止」，没人知道是接口挂了还是代码错了。
                     if not ok:
                         error_text = str(getattr(task, 'last_error', '') or '').strip()
-                        if error_text:
-                            orm.update_task_error(task.task_id, error_text)
+                        if not error_text:
+                            # 旧版任务只打日志、不写 last_error，失败记录就会变成
+                            # 「无原因」，事后既无法归因也无法区分「确定无数据」与
+                            # 真实故障（2026-11-07 那 427 条空错误失败即由此而来）。
+                            # 兜底写一条带任务参数的文本，保证失败一定可追溯。
+                            params_str = getattr(task, 'params_str', '') or '{}'
+                            error_text = (
+                                f'{task.task_type or taskType} 返回失败但未记录原因；'
+                                f'params={params_str}'
+                            )
+                        orm.update_task_error(task.task_id, error_text)
                     if no_new_data:
                         orm.update_task_load_state([task.task_id], load_status='no_data')
                     status_finalized = True
@@ -585,15 +667,25 @@ def _worker_thread():
                         # 记下成功过的类型，队列跑空后据此执行收尾（CSV 装载）。
                         # setdefault：测试会整体替换 _queue_ctrl，别假设键一定在。
                         _queue_ctrl.setdefault('completed_types', set()).add(taskType)
-                        _queue_ctrl.setdefault('completed_task_ids', {}).setdefault(
-                            taskType, set()
-                        ).add(task.task_id)
+                        # no_data（本次抓取无产出、没生成 CSV）不能进回填清单：
+                        # finalize 会把 completed_task_ids 当作 source_task_ids
+                        # 无差别回填成 completed，覆盖掉上面刚写的 no_data，
+                        # 这些任务就会被算进「下载完成」却永远不被 ClickHouse
+                        # 覆盖，数据集一直显示「待入库」（2026-11-18 ETF
+                        # 530080 实测：下载完成 1668 / 已入库 1667）。
+                        if not no_new_data:
+                            _queue_ctrl.setdefault('completed_task_ids', {}).setdefault(
+                                taskType, set()
+                            ).add(task.task_id)
                     else:
                         _queue_ctrl['state']['failed_count'] += 1
                     _refresh_failure_rate_locked()
                     # 连续失败熔断：同一类型一口气失败太多条且零成功，说明数据源
                     # 或环境出了持续性故障；早停能把剩余任务保在待处理，不白跑。
-                    circuit_broken = _record_task_outcome(taskType, ok)
+                    circuit_broken = _record_task_outcome(
+                        taskType, ok,
+                        counts_toward_circuit=counts_toward_circuit,
+                    )
                     if current_task_code in _queue_ctrl['state']['current_codes']:
                         _queue_ctrl['state']['current_codes'].remove(current_task_code)
                     _queue_ctrl['state']['processing_count'] = len(_queue_ctrl['state']['current_codes'])
@@ -602,7 +694,7 @@ def _worker_thread():
                 # 队列正在结束时不重试，否则「结束」后又会冒出新任务。
                 if not ok and not _queue_ctrl['stop_event'].is_set():
                     try:
-                        retry_id = enqueue_retry(orm, item)
+                        retry_id = enqueue_retry(orm, item, retryable=retryable)
                         if retry_id:
                             attempt = int(item.get('attempt') or 0) + 1
                             logger.warning(
@@ -623,7 +715,8 @@ def _worker_thread():
                     # 熔断文案误报「数据源故障」，排查方向被带偏）；其余才按
                     # 数据源故障提示。
                     with _queue_ctrl['thread_lock']:
-                        last_failure_error = _last_failure_error_locked()
+                        last_failure_error = _last_failure_error_locked(
+                            task_type=taskType, task_id=tid)
                     if _is_environment_broken_error(last_failure_error):
                         failure_kind = '疑似进程环境异常（递归爆栈）'
                         recovery_hint = '重启后端进程后才能恢复，仅重启队列无效'
@@ -673,6 +766,13 @@ def _worker_thread():
                 if not status_finalized and tid:
                     try:
                         orm.update_task_status(tid, "失败")
+                        # 这条路径同样会产生「失败但错误为空」的记录，补上原因。
+                        error_writer = getattr(orm, 'update_task_error', None)
+                        if callable(error_writer):
+                            error_writer(
+                                tid,
+                                "队列未能落终态（执行体异常或状态写回失败），已兜底置为失败",
+                            )
                         logger.error("[队列任务] thread=%s task_id=%s 未落终态，已兜底置为失败", thread_id, tid)
                     except Exception as e:
                         logger.error("[队列任务] thread=%s task_id=%s 兜底置失败仍异常: %s", thread_id, tid, str(e))

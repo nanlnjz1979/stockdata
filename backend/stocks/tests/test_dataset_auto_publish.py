@@ -991,7 +991,7 @@ class JobWrapperTests(SimpleTestCase):
                 return_value={"database": "default", "objects": []},
             ),
             # 组合发布有自己的测试类；这里隔离它，避免 object() 假连接
-            # 让六个叶子的结果被派生步骤改判为失败。
+            # 让叶子数据集的结果被派生步骤改判为失败。
             patch(
                 "stocks.dataset_auto_publish.publish_composite_dataset",
                 return_value={"status": "skipped", "reason": "组合测试桩"},
@@ -1052,7 +1052,8 @@ class MultiDatasetTests(SimpleTestCase):
         ids = [item["dataset_id"] for item in AUTO_PUBLISH_DATASETS]
         self.assertEqual(ids, [
             "cn-stock-daily", "cn-etf-daily", "cn-stock-dimensions",
-            "cn-sw-industry", "cn-index-daily", "cn-stock-financials",
+            "cn-sw-industry", "cn-sw-congestion", "cn-index-daily",
+            "cn-stock-financials",
         ])
         etf = next(item for item in AUTO_PUBLISH_DATASETS if item["dataset_id"] == "cn-etf-daily")
         # ETF 有独立的复权因子表，qfq/hfq 指向各自的视图
@@ -1061,7 +1062,9 @@ class MultiDatasetTests(SimpleTestCase):
             "qfq": "etf_daily_qfq_v",
             "hfq": "etf_daily_hfq_v",
         })
-        self.assertEqual(etf["coverage_start"], date(2016, 10, 31))
+        # 与真实 etf_daily min(date)=2016-11-10 对齐（7 天容差内），
+        # 旧值 2016-10-31 比真实数据早 10 天，会被 coverage_start_gap 阻断。
+        self.assertEqual(etf["coverage_start"], date(2016, 11, 9))
         self.assertTrue(etf["skip_when_empty"])
         self.assertEqual(ETF_TABLES, etf["tables"])
         execution_ids = {
@@ -1089,6 +1092,10 @@ class MultiDatasetTests(SimpleTestCase):
                 "indexConstituents": False,
             },
             "cn-sw-industry": {
+                "financials": False,
+                "indexConstituents": False,
+            },
+            "cn-sw-congestion": {
                 "financials": False,
                 "indexConstituents": False,
             },
@@ -1503,14 +1510,14 @@ class CompositePublicationTests(SimpleTestCase):
                    side_effect=fake):
             results = auto_publish_all()
 
-        self.assertEqual(len(results), 7)
+        self.assertEqual(len(results), 8)
         self.assertIn("cn-all-in-one", results)
         self.assertEqual(results["cn-all-in-one"]["status"], "published")
 
     def test_catalog_starts_with_detailed_composite(self):
         catalog = published_dataset_catalog()
 
-        self.assertEqual(len(catalog), 7)
+        self.assertEqual(len(catalog), 8)
         composite = catalog[0]
         self.assertEqual(composite["dataset_id"], "cn-all-in-one")
         self.assertEqual(composite["kind"], "composite")
@@ -1540,5 +1547,5 @@ class CompositePublicationTests(SimpleTestCase):
     def test_composite_is_not_a_leaf_publish_dataset(self):
         leaf_ids = {spec["dataset_id"] for spec in AUTO_PUBLISH_DATASETS}
 
-        self.assertEqual(len(leaf_ids), 6)
+        self.assertEqual(len(leaf_ids), 7)
         self.assertNotIn("cn-all-in-one", leaf_ids)

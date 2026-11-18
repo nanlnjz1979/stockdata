@@ -278,6 +278,66 @@ class IndexComponentsTaskTests(SimpleTestCase):
             result = self._generate(orm, params={"mode": "refresh"}, existing_csv=("000300",))
         self.assertEqual(result["generated"], 2)
 
+    def test_refresh_is_skipped_when_already_generated_today(self):
+        """重启补跑 + 正点计划不能在同一天生成两批 refresh。"""
+        class _Orm(_FakeOrm):
+            def generated_tasks_today(self, task_type):
+                return True
+
+            def known_no_data_codes(self, task_type):
+                return set()
+
+        with patch("stocks.tasks.index_components_update.datetime", _Saturday):
+            result = self._generate(_Orm(), params={"mode": "refresh"})
+
+        self.assertEqual(result["generated"], 0)
+        self.assertIn("今天已生成过", result["skipped_reason"])
+
+    def test_force_bypasses_same_day_guard_and_whitelist(self):
+        """手工 force 是运维强制重查入口，不能被去重和白名单挡住。"""
+        class _Orm(_FakeOrm):
+            def generated_tasks_today(self, task_type):
+                return True
+
+            def known_no_data_codes(self, task_type):
+                return {"000300"}
+
+        with patch("stocks.tasks.index_components_update.datetime", _Saturday):
+            result = self._generate(_Orm(), params={"mode": "refresh", "force": True})
+
+        self.assertEqual(result["generated"], 2)
+        self.assertEqual(result["skipped_known_no_data"], 0)
+
+    def test_known_no_data_codes_are_not_enqueued(self):
+        """双源确定无成份的指数不再白等约 18 秒/个。"""
+        class _Orm(_FakeOrm):
+            def generated_tasks_today(self, task_type):
+                return False
+
+            def known_no_data_codes(self, task_type):
+                return {"000300"}
+
+        orm = _Orm()
+        with patch("stocks.tasks.index_components_update.datetime", _Saturday):
+            result = self._generate(orm, params={"mode": "refresh"})
+
+        self.assertEqual(result["generated"], 1)
+        self.assertEqual(result["skipped_known_no_data"], 1)
+        self.assertEqual([item["code"] for item in orm.params()], ["000905"])
+
+    def test_dry_run_is_not_blocked_by_same_day_guard(self):
+        class _Orm(_FakeOrm):
+            def generated_tasks_today(self, task_type):
+                return True
+
+            def known_no_data_codes(self, task_type):
+                return set()
+
+        with patch("stocks.tasks.index_components_update.datetime", _Saturday):
+            result = self._generate(_Orm(), params={"mode": "refresh"}, dry_run=True)
+
+        self.assertEqual(result["generated"], 2)
+
     def test_empty_index_list_raises(self):
         with patch("stocks.tasks.index_components_update.datetime", _Saturday):
             with self.assertRaises(RuntimeError):
@@ -297,8 +357,61 @@ class IndexComponentsTaskTests(SimpleTestCase):
         self.assertTrue(ok)
         fetch.assert_called_once_with("000300", "沪深300")
 
+    def test_run_without_components_is_successful_no_data(self):
+        task = IndexComponentsTask(_FakeOrm())
+        result = (False, 0, '指数 480003 无成份股',
+                  'NO_COMPONENTS', {'retryable': False, 'counts_toward_circuit': False})
+        with patch("views.index_components_views.fetch_index_components_csv",
+                   return_value=result):
+            ok = task.run(params_str='{"code":"480003","name":"湾区综指R"}')
+
+        self.assertTrue(ok)
+        self.assertTrue(task.no_new_data)
+        self.assertFalse(task.retryable)
+        self.assertFalse(task.counts_toward_circuit)
+        self.assertIn('480003', task.last_error)
+
+    def test_run_source_error_records_error_for_retry(self):
+        task = IndexComponentsTask(_FakeOrm())
+        result = (False, 0, '指数 000300 数据源故障',
+                  'SOURCE_ERROR', {'retryable': True, 'counts_toward_circuit': True})
+        with patch("views.index_components_views.fetch_index_components_csv",
+                   return_value=result):
+            ok = task.run(params_str='{"code":"000300","name":"沪深300"}')
+
+        self.assertFalse(ok)
+        self.assertTrue(task.retryable)
+        self.assertTrue(task.counts_toward_circuit)
+        self.assertIn('000300', task.last_error)
+
     def test_run_without_code_fails(self):
         self.assertFalse(IndexComponentsTask(_FakeOrm()).run(params_str="{}"))
+
+    def test_legacy_three_tuple_failure_still_runs(self):
+        task = IndexComponentsTask(_FakeOrm())
+        with patch("views.index_components_views.fetch_index_components_csv",
+                   return_value=(False, 0, '旧调用方')):
+            ok = task.run(params_str='{"code":"000300","name":"沪深300"}')
+
+        self.assertFalse(ok)
+        self.assertEqual(task.last_error, '旧调用方')
+        self.assertTrue(task.retryable)
+
+
+class IndexComponentsCsvStatusTests(SimpleTestCase):
+    def test_no_components_metadata_is_not_retryable(self):
+        from views.index_components_views import fetch_index_components_csv
+
+        with patch("views.index_components_views.AkshareFetcher") as fetcher_class, \
+                patch("views.index_components_views.os.makedirs"):
+            fetcher_class.return_value.fetch_index_stock_cons_with_status.return_value = (
+                [], 'NO_COMPONENTS', '指数 480003 无成份股')
+            result = fetch_index_components_csv('480003', '湾区综指R')
+
+        self.assertEqual(result[0], False)
+        self.assertEqual(result[3], 'NO_COMPONENTS')
+        self.assertFalse(result[4]['retryable'])
+        self.assertFalse(result[4]['counts_toward_circuit'])
 
     def test_finalize_loads_stock_index(self):
         def fake_load(data, main_path, append_path, table_name, *args, **kwargs):

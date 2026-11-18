@@ -1,0 +1,44 @@
+{
+  "contractVersion": "1.0.0",
+  "success": true,
+  "market": "CN_A",
+  "coverageStart": "2010-01-04",
+  "coverageEnd": "2026-11-13",
+  "dates": ["2026-11-12", "2026-11-13"],
+  "levels": {
+    "1": [
+      {
+        "code": "L1:传媒",
+        "name": "传媒",
+        "level": "1",
+        "parent": "",
+        "constituentCount": 129,
+        "latestTurnoverRate": 0.0736358892,
+        "latestAmountRatio": 5.0572447228,
+        "latestTurnoverRateFQuantile": 97.35,
+        "latestAmountCongestionQuantile": 89.09,
+        "series": {
+          "turnoverRateFQuantile": [[0, 91.42], [1, 97.35]],
+          "amountCongestionQuantile": [[0, 84.17], [1, 89.09]]
+        }
+      }
+    ],
+    "2": [
+      {
+        "code": "L2:801766.SI",
+        "name": "影视院线",
+        "level": "2",
+        "parent": "传媒",
+        "constituentCount": 19,
+        "latestTurnoverRate": 0.1192807151,
+        "latestAmountRatio": 1.2040013462,
+        "latestTurnoverRateFQuantile": 99.74,
+        "latestAmountCongestionQuantile": 94.96,
+        "series": {
+          "turnoverRateFQuantile": [[0, 97.11], [1, 99.74]],
+          "amountCongestionQuantile": [[0, 92.38], [1, 94.96]]
+        }
+      }
+    ]
+  }
+}

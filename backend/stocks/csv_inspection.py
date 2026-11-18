@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+# 复权因子目录：每个文件 <code>.csv 含 code,date,hfq,qfq 四列。hfq 为累计
+# 后复权因子，后复权价 = close * hfq。2026-11-09 引入：用复权价
+# 计算相邻收盘价涨跌幅，消除除权除息造成的 price_jump 假阳性。
+ADJUST_FACTOR_DIR = Path(__file__).resolve().parents[1] / 'data' / 'adjust_factors'
+_ADJUST_FACTOR_CACHE: Dict[str, Optional[pd.Series]] = {}
 
 CANONICAL_COLUMNS = (
     'code',
@@ -39,6 +46,49 @@ PRICE_COLUMNS = ('open', 'close', 'high', 'low')
 PRICE_MAX = 10000.0
 MAX_SAMPLES_PER_ISSUE = 20
 PRICE_JUMP_WARNING_RATIO = 0.5
+
+# 异常值检查只覆盖 2020-01-01 之后：更早的行情（无涨跌停、未规范化报价）对
+# 回测没有意义，继续报异常只会淹没真正需要处理的问题。格式类检查不受影响。
+ANOMALY_START_DATE = date(2020, 1, 1)
+
+def _load_adjust_factor_hfq(code: str) -> Optional[pd.Series]:
+    """读取指定代码的后复权因子 ``hfq``，返回 {date: factor}；无文件返回 None。
+
+    后复权价 = 原始价 × hfq，因此相邻两日的复权价比值等于真实收益率，能消除
+    送转/分红造成的价格断层。注意该数据集里的 ``qfq`` 列实际是
+    ``hfq_latest / hfq_d``（倒数关系），直接相乘会放大跳变，不能当复权因子用。
+
+    结果按 code 缓存，一次体检只加载一次。因子缺失时调用方退回未复权比较。
+    """
+    if code in _ADJUST_FACTOR_CACHE:
+        return _ADJUST_FACTOR_CACHE[code]
+    factor: Optional[pd.Series] = None
+    try:
+        path = ADJUST_FACTOR_DIR / f'{code}.csv'
+        if path.exists():
+            af = pd.read_csv(path, dtype=str, keep_default_na=False, encoding='utf-8-sig')
+            if 'date' in af.columns and 'hfq' in af.columns:
+                dates = pd.to_datetime(
+                    af['date'].astype(str).str.slice(0, 10), errors='coerce',
+                )
+                vals = pd.to_numeric(af['hfq'], errors='coerce')
+                keep = dates.notna() & vals.notna()
+                s = pd.Series(vals[keep].values, index=dates[keep].values)
+                s = s.sort_index()
+                s = s[~s.index.duplicated(keep='last')]
+                if len(s):
+                    factor = s
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[CSV体检] 读取复权因子失败 %s: %s', code, exc)
+        factor = None
+    _ADJUST_FACTOR_CACHE[code] = factor
+    return factor
+
+
+def clear_adjust_factor_cache() -> None:
+    """测试或离线复用时清空缓存。"""
+    _ADJUST_FACTOR_CACHE.clear()
+
 
 COLUMN_ALIASES = {
     '股票代码': 'code',
@@ -152,11 +202,15 @@ def _check_error(path: Path, exc: Exception) -> dict:
     }
 
 
-def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
+def inspect_csv_file(path: Path, expected_code: Optional[str] = None,
+                     suspension_dates: Optional[Iterable[str]] = None) -> dict:
     """检查一个日线 CSV，返回可直接落库的结构化结果。
 
     文件读取或程序异常统一返回 ``check_error``，不会混进数据失败计数。文件不存在
     返回 ``skipped``。规则不修改源文件，标准化只用于本次检查。
+
+    ``suspension_dates`` 是该股票已确认停牌的交易日（``YYYY-MM-DD``）。停牌日
+    成交量本就为零，命中时不再报 ``zero_volume``，避免把正常停牌当成数据异常。
     """
     path = Path(path)
     if not path.exists():
@@ -321,6 +375,12 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
                     _sample_rows(df, bad_indices, 'date', '按日期升序排列'),
                 ))
 
+    # 异常值只检查 2020-01-01 之后的记录；更早行情不参与回测，报出来没有价值。
+    if parsed_date is not None:
+        anomaly_scope = parsed_date.ge(pd.Timestamp(ANOMALY_START_DATE)).fillna(False)
+    else:
+        anomaly_scope = pd.Series(True, index=df.index)
+
     # 数值标准化
     numeric_values: Dict[str, pd.Series] = {}
     numeric_invalid_masks: Dict[str, pd.Series] = {}
@@ -356,8 +416,8 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
         if values is None:
             continue
         invalid = numeric_invalid_masks.get(field, pd.Series(False, index=df.index))
-        non_positive_mask |= ~invalid & values.le(0)
-        price_too_large_mask |= ~invalid & values.gt(PRICE_MAX)
+        non_positive_mask |= ~invalid & values.le(0) & anomaly_scope
+        price_too_large_mask |= ~invalid & values.gt(PRICE_MAX) & anomaly_scope
     if non_positive_mask.any():
         bad_indices = _mask_rows(non_positive_mask)
         issues.append(_issue(
@@ -383,7 +443,7 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
         if values is None:
             continue
         invalid = numeric_invalid_masks.get(field, pd.Series(False, index=df.index))
-        negative_mask = ~invalid & values.lt(0)
+        negative_mask = ~invalid & values.lt(0) & anomaly_scope
         if negative_mask.any():
             bad_indices = _mask_rows(negative_mask)
             issues.append(_issue(
@@ -396,7 +456,7 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
     if all(field in numeric_values for field in ('high', 'low')):
         high, low = numeric_values['high'], numeric_values['low']
         valid = ~numeric_invalid_masks['high'] & ~numeric_invalid_masks['low']
-        high_below_low = valid & high.lt(low)
+        high_below_low = valid & high.lt(low) & anomaly_scope
         if high_below_low.any():
             bad_indices = _mask_rows(high_below_low)
             issues.append(_issue(
@@ -410,7 +470,7 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
             if values is None:
                 continue
             valid_field = valid & ~numeric_invalid_masks[field]
-            outside = valid_field & (values.lt(low) | values.gt(high))
+            outside = valid_field & (values.lt(low) | values.gt(high)) & anomaly_scope
             if outside.any():
                 bad_indices = _mask_rows(outside)
                 issues.append(_issue(
@@ -420,18 +480,36 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
                     _sample_rows(df, bad_indices, field, 'low <= value <= high', parsed_date),
                 ))
 
-    # 未复权除权会造成大跳变，只能提示，不能判失败
+    # 除权除息会造成未复权价格断层，只能提示，不能判失败
     close = numeric_values.get('close')
     if close is not None and parsed_date is not None:
+        # 优先用后复权价算相邻涨跌幅：除权除息会让未复权 close 出现人为断层，
+        # 那是复权事件不是数据错误。复权因子缺失时退回未复权比较。
+        code_for_factor = expected_code or (
+            normalized_code.iloc[0] if normalized_code is not None and len(normalized_code)
+            else (df['code'].iloc[0] if 'code' in df.columns else None)
+        )
+        hfq = _load_adjust_factor_hfq(code_for_factor) if code_for_factor else None
+        compare_close = close
+        if hfq is not None:
+            # 因子只在除权日有记录，必须按日期间隔前向填充，否则中间日期全是
+            # NaN、序列断裂，反而会造出新的假跳变。
+            targets = pd.DatetimeIndex(parsed_date.dropna().unique()).sort_values()
+            aligned = hfq.reindex(hfq.index.union(targets)).ffill().bfill()
+            factor = parsed_date.map(aligned)
+            adjusted = close * factor
+            if adjusted.notna().any():
+                compare_close = adjusted
         valid_close = (
             ~numeric_invalid_masks['close']
             & parsed_date.notna()
-            & close.gt(0)
+            & compare_close.gt(0)
+            & anomaly_scope
         )
         prices = pd.DataFrame({
             'index': df.index,
             'date': parsed_date,
-            'close': close,
+            'close': compare_close,
         }).loc[valid_close].sort_values('date')
         previous = prices['close'].shift(1)
         jump = (prices['close'] / previous - 1).abs()
@@ -439,9 +517,10 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
         if jump_mask.any():
             jump_rows = prices.loc[jump_mask, 'index'].tolist()
             max_jump = float(jump.loc[jump_mask].max() * 100)
+            basis = '后复权' if hfq is not None else '未复权'
             issues.append(_issue(
                 'price_jump', 'warning', 'accuracy',
-                f'疑似未复权价格跳变 {len(jump_rows)} 处，最大 {max_jump:.1f}%',
+                f'疑似价格跳变（{basis}价）{len(jump_rows)} 处，最大 {max_jump:.1f}%',
                 len(jump_rows),
                 _sample_rows(df, jump_rows, 'close', '相邻收盘价变化 <= 50%', parsed_date),
             ))
@@ -463,7 +542,7 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
             plausible = valid_amount & low.notna() & high.notna()
             mismatch = plausible & (
                 implied_price.lt(low * 0.2) | implied_price.gt(high * 5)
-            )
+            ) & anomaly_scope
             if mismatch.any():
                 bad_indices = _mask_rows(mismatch)
                 issues.append(_issue(
@@ -475,7 +554,11 @@ def inspect_csv_file(path: Path, expected_code: Optional[str] = None) -> dict:
 
     # 零成交记录可能是停牌，只做提示
     if volume is not None:
-        zero_volume = ~numeric_invalid_masks['volume'] & volume.eq(0)
+        zero_volume = ~numeric_invalid_masks['volume'] & volume.eq(0) & anomaly_scope
+        # 已确认停牌的交易日零成交量属预期，不再报异常。
+        if zero_volume.any() and suspension_dates and parsed_date is not None:
+            suspended = parsed_date.dt.strftime('%Y-%m-%d').isin(set(suspension_dates))
+            zero_volume &= ~suspended
         if zero_volume.any():
             bad_indices = _mask_rows(zero_volume)
             issues.append(_issue(

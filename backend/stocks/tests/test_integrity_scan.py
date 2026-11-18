@@ -254,7 +254,7 @@ class ScanBatchRuntimeTests(TestCase):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
         batches = []
 
-        def check_batch(conn, codes, name_map, calendar, latest_open):
+        def check_batch(conn, codes, name_map, calendar, latest_open, *args, **kwargs):
             batches.append(tuple(codes))
             if codes[0] == '600000':
                 return [{
@@ -295,7 +295,7 @@ class ScanRunPersistenceTests(TestCase):
     def test_persist_summary_and_findings(self):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
 
-        def check_batch(conn, codes, name_map, calendar, latest_open):
+        def check_batch(conn, codes, name_map, calendar, latest_open, *args, **kwargs):
             if '600000' not in codes:
                 return []
             return [{
@@ -353,7 +353,7 @@ class ScanProgressRuntimeTests(TestCase):
             observed.append(IntegrityScanTask._ctrl['state']['stage'])
             return None
 
-        def check_batch(conn, codes, name_map, calendar, latest_open):
+        def check_batch(conn, codes, name_map, calendar, latest_open, *args, **kwargs):
             observed.append(IntegrityScanTask._ctrl['state']['stage'])
             return []
 
@@ -855,7 +855,7 @@ class ScanErrorCountingTests(TestCase):
     def test_exception_counted_as_error(self):
         run = IntegrityRun.objects.create(trigger='manual', status=IntegrityRun.STATUS_QUEUED)
 
-        def boom(conn, codes, name_map, calendar, latest_open):
+        def boom(conn, codes, name_map, calendar, latest_open, *args, **kwargs):
             raise RuntimeError("clickhouse down")
 
         with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
@@ -868,6 +868,78 @@ class ScanErrorCountingTests(TestCase):
         self.assertEqual(run.checked, 2)
         self.assertEqual(run.errors, 2)
         self.assertEqual(run.passed, 0)   # 异常不再被算成通过
+
+
+class SilentFailureTests(TestCase):
+    """批次异常必须带回错误原因，不能把「没查成」静默记成一次空结果的失败。
+
+    回归自 run#54：ClickHouse 未启动时 5579 项检查全部抛异常，summary 里
+    ``failure_message`` 却是 null，明细表 0 条，界面显示「本次巡检没有发现问题」。
+    """
+
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state'].update({
+            'running': False,
+            'run_id': None,
+            'status': IntegrityRun.STATUS_SUCCESS,
+            'stage': 'done',
+        })
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def _run_with_batch_error(self, codes, message):
+        run = IntegrityRun.objects.create(
+            trigger='manual', status=IntegrityRun.STATUS_QUEUED
+        )
+
+        def boom(conn, batch, name_map, calendar, latest_open, *args, **kwargs):
+            raise RuntimeError(message)
+
+        with patch.object(IntegrityScanTask, 'get_conn', lambda: object()), \
+             patch.object(IntegrityScanTask, 'put_conn', lambda c: None), \
+             patch.object(IntegrityScanTask, '_load_calendar_dates', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_cross_table', return_value=None), \
+             patch.object(IntegrityScanTask, '_check_batch', side_effect=boom):
+            IntegrityScanTask.run_scan(
+                run.id, codes, {code: code for code in codes}
+            )
+        run.refresh_from_db()
+        return run, json.loads(run.summary or '{}')
+
+    def test_all_batches_failed_writes_reason_with_first_error(self):
+        run, summary = self._run_with_batch_error(
+            ['600000', '600001', '600002'],
+            'Code: 210. Connection refused (localhost:9000)',
+        )
+
+        self.assertEqual(run.status, IntegrityRun.STATUS_FAILED)
+        self.assertEqual(run.errors, 3)
+        reason = summary.get('failure_message')
+        self.assertTrue(reason, 'failed 运行必须写入 failure_message')
+        self.assertIn('3/3', reason)
+        self.assertIn('Connection refused', reason)
+        self.assertIn('RuntimeError', reason)
+
+    def test_snapshot_message_exposes_failure_reason(self):
+        from stocks.integrity_scan_progress import snapshot_from_run
+
+        run, _summary = self._run_with_batch_error(
+            ['600000'], 'Code: 210. Connection refused (localhost:9000)'
+        )
+        snapshot = snapshot_from_run(run)
+        self.assertEqual(snapshot['errors'], 1)
+        self.assertIn('Connection refused', snapshot['message'])
+
+    def test_scan_failure_reason_without_errors_is_explicit(self):
+        reason = IntegrityScanTask.scan_failure_reason(0, 0, [])
+        self.assertIn('未产生任何检查结果', reason)
+
+    def test_scan_failure_reason_skips_blank_samples(self):
+        reason = IntegrityScanTask.scan_failure_reason(
+            2, 10, ['', 'NetworkError: connection reset']
+        )
+        self.assertIn('2/10', reason)
+        self.assertIn('NetworkError: connection reset', reason)
 
 
 class AlertErrorTests(TestCase):
@@ -928,3 +1000,30 @@ class FinalStatusTests(SimpleTestCase):
 
     def test_interrupted_fails(self):
         self.assertEqual(final_status(False, False, 4800, 100, 0), 'failed')
+
+
+class EmptyStockListRunTests(TestCase):
+    """股票基准列表为空时，任务必须失败并说明没有实际执行巡检。"""
+
+    def tearDown(self):
+        IntegrityScanTask._ctrl['state'].update({
+            'running': False,
+            'run_id': None,
+            'status': IntegrityRun.STATUS_SUCCESS,
+            'stage': 'done',
+        })
+        IntegrityScanTask._ctrl['thread'] = None
+        IntegrityScanTask._ctrl['stop_event'].clear()
+
+    def test_empty_stock_list_has_failure_message(self):
+        with patch(
+            'global_config.stock_info.StockInfo.get_all_stocks',
+            return_value=[],
+        ):
+            result = IntegrityScanTask.integrity_scan_job()
+
+        run = IntegrityRun.objects.latest('id')
+        summary = json.loads(run.summary)
+        self.assertEqual(run.status, IntegrityRun.STATUS_FAILED)
+        self.assertEqual(summary['failure_message'], '股票列表为空，未执行巡检')
+        self.assertIn('股票列表为空，未执行巡检', result)

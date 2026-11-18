@@ -1,6 +1,6 @@
 """组合数据集测试共用夹具。
 
-六个成员 Manifest 只保留 Bundle 构建所需的最小字段；Bundle 本体一律通过
+七个成员 Manifest 只保留 Bundle 构建所需的最小字段；Bundle 本体一律通过
 ``build_dataset_bundle`` 生成，保证测试产物始终满足 ``verify_dataset_bundle``。
 成员 hash 用 datasetId 的稳定摘要，避免测试里出现伪造的短 hash。
 """
@@ -19,6 +19,7 @@ MEMBER_COVERAGE = {
     "cn-etf-daily": ("2016-10-31", "2026-11-04"),
     "cn-stock-dimensions": ("2010-01-01", "2026-11-04"),
     "cn-sw-industry": ("2010-01-01", "2026-11-04"),
+    "cn-sw-congestion": ("2010-01-01", "2026-11-04"),
     "cn-index-daily": ("2010-01-01", "2026-11-04"),
     "cn-stock-financials": ("2010-01-01", "2026-09-30"),
 }

@@ -349,3 +349,15 @@ class SchedulerRegistrationTests(SimpleTestCase):
         entry = next(item for item in BUILTIN_SCHEDULES if item[0] == "SYNC_STOCK_NO_TRADE")
         self.assertEqual(entry[1], "stocks.tasks.stock_no_trade:sync_stock_no_trade_job")
         self.assertEqual(entry[2], "15:10:00")
+
+    def test_suspension_schedule_is_registered_at_1520(self):
+        from stocks.tasks.scheduler import BUILTIN_SCHEDULES
+
+        entries = {name: (func, time) for name, func, time in BUILTIN_SCHEDULES}
+        self.assertEqual(
+            entries['SYNC_STOCK_SUSPENSION'],
+            (
+                'stocks.tasks.stock_suspension:sync_stock_suspension_job',
+                '15:20:00',
+            ),
+        )

@@ -10,11 +10,15 @@ from types import SimpleNamespace
 from types import ModuleType
 from unittest.mock import patch
 
+import pandas as pd
+import requests
+
 from stocks.trading_calendar import (
     CalendarSyncError,
     DATA_UPDATE_TIME,
     build_calendar_rows,
     calendar_error_message,
+    fetch_akshare_open_dates,
     get_published_calendar,
     get_calendar_snapshot_info,
     get_projected_days,
@@ -25,6 +29,40 @@ from stocks.trading_calendar import (
     serialize_calendar_task,
     _clear_calendar_cache,
 )
+
+
+class AkShareCalendarFetchTests(unittest.TestCase):
+    def test_fetch_uses_bounded_session_timeout_and_retries(self):
+        calls = []
+
+        class Session:
+            def mount(self, prefix, adapter):
+                calls.append(("mount", prefix, adapter))
+
+            def get(self, url, **kwargs):
+                calls.append(("get", url, kwargs))
+                return pd.DataFrame({"trade_date": [date(2026, 11, 6)]})
+
+            def close(self):
+                calls.append(("close",))
+
+        fake_akshare = ModuleType("akshare")
+
+        def tool_trade_date_hist_sina():
+            return tool_trade_date_hist_sina.__globals__["requests"].get(
+                "https://finance.sina.com.cn/realstock/company/klc_td_sh.txt"
+            )
+
+        fake_akshare.tool_trade_date_hist_sina = tool_trade_date_hist_sina
+        with patch.dict(sys.modules, {"akshare": fake_akshare}), \
+             patch("stocks.trading_calendar.requests.Session", return_value=Session()):
+            self.assertEqual(fetch_akshare_open_dates(), {date(2026, 11, 6)})
+
+        get_call = next(call for call in calls if call[0] == "get")
+        self.assertEqual(get_call[1], "https://finance.sina.com.cn/realstock/company/klc_td_sh.txt")
+        self.assertEqual(get_call[2]["timeout"], (5, 20))
+        self.assertTrue(any(call[0] == "mount" and call[1] == "https://" for call in calls))
+        self.assertIn(("close",), calls)
 
 
 class BuildCalendarRowsTests(unittest.TestCase):

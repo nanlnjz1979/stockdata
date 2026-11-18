@@ -36,6 +36,7 @@ run_config_job 只是往 SQLite 写一条待处理记录）。为一个定时器
 import json
 import logging
 import os
+import sys
 import threading
 import traceback
 from datetime import timedelta
@@ -65,6 +66,7 @@ _stop_event = threading.Event()
 _executor = None
 _lock = threading.Lock()
 _started = False
+_starting = False
 
 # 跨进程调度锁的文件句柄。持有时表示本进程是唯一在调度的进程；非 None 即已持有。
 # 由 start_scheduler 获取、stop_scheduler 释放。见 _acquire_process_lock。
@@ -436,6 +438,25 @@ STALE_RUN_HOURS = 12
 STALE_RUN_MESSAGE = "任务被中断（进程重启或崩溃），可重新触发"
 
 
+def close_interrupted_runs(now=None):
+    """关闭上一进程留下的所有已开始、未结束运行记录。
+
+    新调度进程拿到跨进程锁后，旧调度进程已经不可能继续写回结果。此时不能再
+    使用 12 小时阈值等待：否则短任务会长时间显示“运行中”，并可能阻塞同名的
+    手动触发。尚未开始的记录不在这里处理，由 ``_resume_queued_task_runs`` 恢复。
+    """
+    from stocks.models import TaskRun
+
+    now = now or timezone.now()
+    count = TaskRun.objects.filter(
+        started__isnull=False,
+        stopped__isnull=True,
+    ).update(stopped=now, success=False, result=STALE_RUN_MESSAGE)
+    if count:
+        logger.warning("[调度器] 启动时清理了 %d 条中断执行记录", count)
+    return count
+
+
 def close_stale_runs(older_than_hours=STALE_RUN_HOURS, now=None):
     """把「运行中」但早已死掉的 TaskRun 标成失败，返回清理条数。
 
@@ -452,7 +473,9 @@ def close_stale_runs(older_than_hours=STALE_RUN_HOURS, now=None):
     now = now or timezone.now()
     cutoff = now - timedelta(hours=older_than_hours)
     count = TaskRun.objects.filter(
-        stopped__isnull=True, created_at__lt=cutoff
+        started__isnull=False,
+        stopped__isnull=True,
+        created_at__lt=cutoff,
     ).update(stopped=now, success=False, result=STALE_RUN_MESSAGE)
     if count:
         logger.warning("[调度器] 清理了 %d 条僵尸执行记录（超过 %s 小时未结束）",
@@ -539,11 +562,62 @@ def _claim_task_run(job_id, started_at=None):
     )
 
 
-def _execute_job(job_id):
-    """在后台线程中执行任务并回写结果。"""
+def _mark_submission_failed(job_id, exc):
+    """记录线程池提交失败，避免任务永久停在 queued。"""
     from stocks.models import TaskRun
 
-    close_old_connections()
+    result = f"scheduler submit failed: {type(exc).__name__}: {exc}"
+    updated = TaskRun.objects.filter(
+        id=job_id,
+        started__isnull=True,
+        stopped__isnull=True,
+    ).update(
+        stopped=timezone.now(),
+        success=False,
+        result=result[:_MAX_RESULT_TEXT],
+    )
+    if updated:
+        logger.error("任务提交到调度线程池失败 id=%s: %s", job_id, result)
+
+
+def _submit_task_run(job_id):
+    """在调度器锁内提交任务，返回 True/False；无线程池时返回 None。
+
+    读取 executor、检查停止状态和调用 submit 必须处于同一个临界区，
+    否则 stop_scheduler() 可能在读取 executor 后先关闭线程池，再让 submit
+    抛出 ``cannot schedule new futures``。
+    """
+    global _executor
+
+    submit_error = None
+    with _lock:
+        executor = _executor
+        if executor is None:
+            return None
+        if _stop_event.is_set():
+            submit_error = RuntimeError("scheduler is stopping")
+        else:
+            try:
+                executor.submit(_execute_job, job_id)
+                return True
+            except Exception as exc:
+                submit_error = exc
+
+    _mark_submission_failed(job_id, submit_error)
+    return False
+
+
+def _execute_job(job_id, manage_connection=True):
+    """执行任务并回写结果。
+
+    ``manage_connection`` 只适用于独立后台线程。``trigger_now`` 在调度器未启动
+    时会同步降级到调用方线程，此时不能关闭或丢弃调用方（通常是 Web 请求）的
+    数据库连接，否则后续 ORM 操作会落在已经关闭的连接上。
+    """
+    from stocks.models import TaskRun
+
+    if manage_connection:
+        close_old_connections()
     if not _claim_task_run(job_id):
         logger.info("任务已被其他执行线程领取，跳过重复提交 id=%s", job_id)
         return
@@ -572,7 +646,8 @@ def _execute_job(job_id):
         result_text = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-800:]}"
         # 任务失败可能就是因为连接坏了；先丢掉再回写结果，否则下面这条 update
         # 会跟着一起失败，记录永远停在「处理中」。
-        _discard_connections()
+        if manage_connection:
+            _discard_connections()
 
     TaskRun.objects.filter(id=job_id).update(
         stopped=timezone.now(), success=success, result=result_text[:4000]
@@ -593,8 +668,11 @@ def _tick():
             args = json.loads(job.args) if job.args else []
             kwargs = {}
             run = _record_run(job.name, job.func, args, kwargs)
-            if _executor is not None:
-                _executor.submit(_execute_job, run.id)
+            submitted = _submit_task_run(run.id)
+            if submitted is None:
+                _mark_submission_failed(
+                    run.id, RuntimeError("scheduler executor is unavailable")
+                )
 
             # 先推进 next_run 再执行，避免长任务导致同一调度被反复触发。
             # 用计划时刻推算（而不是 now+1天），补跑/延迟不会改变后续的执行时间。
@@ -674,8 +752,9 @@ def _resume_queued_task_runs():
     """重新提交旧进程留下的排队记录，返回提交条数。"""
     from stocks.models import TaskRun
 
-    if _executor is None:
-        return 0
+    with _lock:
+        if _executor is None:
+            return 0
 
     queued_ids = list(
         TaskRun.objects.filter(
@@ -685,15 +764,16 @@ def _resume_queued_task_runs():
     )
     submitted = 0
     for run_id in queued_ids:
-        try:
-            _executor.submit(_execute_job, run_id)
+        result = _submit_task_run(run_id)
+        if result:
             submitted += 1
-        except Exception:
-            logger.exception("[调度器] 恢复排队任务失败 id=%s", run_id)
+        elif result is None:
+            # stop_scheduler() 只会在同一进程主动关闭调度器时出现；此时不再
+            # 继续扫描，避免在关闭窗口内反复处理排队记录。
+            break
     if submitted:
         logger.warning("[调度器] 已恢复排队任务 %d 条", submitted)
     return submitted
-
 
 def start_scheduler():
     """启动调度线程（幂等）。由 AppConfig.ready() 调用。
@@ -701,10 +781,12 @@ def start_scheduler():
     多 worker 部署时只有拿到跨进程文件锁的进程会真正启动调度线程，其余进程记一条
     info 日志后安静退出，避免重复触发同一批定时任务。
     """
-    global _scheduler_thread, _executor, _started, _last_stale_cleanup_at
+    global _scheduler_thread, _executor, _started, _starting, _last_stale_cleanup_at
 
     with _lock:
         if _started and _scheduler_thread and _scheduler_thread.is_alive():
+            return False
+        if _starting:
             return False
         # 跨进程互斥：拿不到锁说明另一进程已在调度，本进程不启动
         if not _acquire_process_lock():
@@ -716,8 +798,18 @@ def start_scheduler():
         _stop_event.clear()
         _reset_health()
         _last_stale_cleanup_at = None
-        # 只由持锁进程清理：别的进程可能正在跑手动任务，不该由它来判断谁死了
-        _maybe_close_stale_runs(now=timezone.now())
+        _starting = True
+        executor = _executor
+
+    # 启动恢复会访问数据库并提交线程池任务，不能在 _lock 内执行：恢复路径本身
+    # 需要获取 _lock，且 stop_scheduler() 也必须能在恢复期间关闭线程池。
+    try:
+        # 只由持锁进程清理。拿到锁即说明旧调度进程已经退出；上一进程留下的
+        # started-only 记录应立即收口，不能等 12 小时阈值。
+        try:
+            close_interrupted_runs(now=timezone.now())
+        except Exception:
+            logger.exception("[调度器] 启动时清理中断执行记录失败")
         # 上一次进程可能在写入 TaskRun 后、线程开始执行前退出。只有持锁进程
         # 可以恢复这些记录，否则多 worker 部署会重复执行同一任务。
         try:
@@ -729,10 +821,20 @@ def start_scheduler():
             _resume_pending_queue()
         except Exception:
             logger.exception("[调度器] 恢复未完成的队列失败")
-        _scheduler_thread = threading.Thread(target=_loop, daemon=True, name="scheduler-light")
-        _scheduler_thread.start()
-        _started = True
-        return True
+
+        with _lock:
+            # stop_scheduler() 可能在恢复期间已经接管并关闭了 executor。
+            if _executor is not executor or _stop_event.is_set():
+                return False
+            _scheduler_thread = threading.Thread(
+                target=_loop, daemon=True, name="scheduler-light"
+            )
+            _scheduler_thread.start()
+            _started = True
+            return True
+    finally:
+        with _lock:
+            _starting = False
 
 
 def stop_scheduler(timeout=5):
@@ -749,6 +851,11 @@ def stop_scheduler(timeout=5):
             _executor = None
     if thread and thread.is_alive():
         thread.join(timeout=timeout)
+        if thread.is_alive():
+            logger.warning("[调度器] 停止等待超时，调度线程仍未退出")
+            frame = sys._current_frames().get(thread.ident)
+            if frame is not None:
+                traceback.print_stack(frame)
     with _lock:
         # 线程已停止后复位句柄，否则 is_running() 会一直看到这个已结束的线程。
         # 仅在句柄未被 start_scheduler 换成新线程时才清空，避免误清新线程。
@@ -811,17 +918,14 @@ def trigger_now(name, func, args=None, kwargs=None):
 
     调用方需自行判断是否已有同类任务在跑（见 has_active_run）。
     """
-    global _executor
-
     run = _record_run(name, func, args or [], kwargs or {})
 
     # 调度器未启动时（例如仅跑单元测试）退化为同步执行，避免任务被静默丢弃
-    if _executor is None:
+    submitted = _submit_task_run(run.id)
+    if submitted is None:
         logger.warning("调度器未启动，任务 %s 改为同步执行", name)
-        _execute_job(run.id)
-        return run
+        _execute_job(run.id, manage_connection=False)
 
-    _executor.submit(_execute_job, run.id)
     return run
 
 

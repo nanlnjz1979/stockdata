@@ -7,7 +7,8 @@
 - 字段齐备：日线必须含 QWe 执行协议固定的字段投影
 - 无未来数据泄漏：max(date) 不得超过 coverage.end
 - 复权覆盖一致：qfq/hfq 的日期范围不得短于 none，且 raw 的每个
-  ``(code, date)`` 键都必须在两个复权视图中存在
+  ``(code, date)`` 键都必须在两个复权视图中存在；**确认停牌日除外**
+  （只认 ``CONFIRMED_SOURCES``，弱证据 ``StockDailyGap`` 不算停牌）
 - 覆盖范围一致：各表的 min(date) 不得晚于 coverage.start
 
 判定分三级（内部值）：
@@ -25,7 +26,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Dict, List, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from stocks.ddl_introspection import SAFE_IDENTIFIER, DdlIntrospectionError
 
@@ -47,6 +48,10 @@ _START_PROBE_DAYS = 31
 _END_PROBE_DAYS = 31
 _START_TOLERANCE_DAYS = 7
 _RECENT_KEY_PROBE_DAYS = 31
+# 复权键缺口先多取一些样本，再在 Python 里剔除确认停牌日；否则 SQL 的
+# LIMIT 5 可能全被停牌日占满，把后面真实的缺口藏起来。
+_ADJUSTMENT_KEY_SAMPLE_FETCH_LIMIT = 200
+_ADJUSTMENT_KEY_SAMPLE_REPORT_LIMIT = 5
 
 _OBJECT_REFERENCE_RE = re.compile(
     r"\b(?:FROM|JOIN)\s+("
@@ -350,6 +355,36 @@ def _fetch_columns(conn, database: str, table: str) -> List[str]:
     return [str(row[0]) for row in rows or []]
 
 
+def load_confirmed_suspension_pairs(start: date, end: date) -> Set[Tuple[str, str]]:
+    """读取发布窗口内的**确认停牌事实**，供「按交易日判缺口」时解释。
+
+    判定集合只用 ``StockSuspension.CONFIRMED_SOURCES``（新浪实时观测 /
+    东财停复牌公告 / 人工登记）。``StockDailyGap`` 是弱证据，只给巡检做
+    「疑似停牌」解释，**绝不能**在这里当成停牌事实，否则真实的数据缺口会被
+    静默放行。SQLite 不可用只是降级：记日志、返回空集合，不能让发布中断。
+    """
+    try:
+        from stocks.models import StockSuspension
+
+        return {
+            (str(code), day.isoformat() if hasattr(day, "isoformat") else str(day)[:10])
+            for code, day in (
+                StockSuspension.objects
+                .filter(
+                    source__in=StockSuspension.CONFIRMED_SOURCES,
+                    trade_date__gte=start,
+                    trade_date__lte=end,
+                )
+                .values_list("code", "trade_date")
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        # SimpleTestCase 会禁止任何 SQLite 查询；那是测试隔离噪音，不是业务故障。
+        if exc.__class__.__name__ != "DatabaseOperationForbidden":
+            logger.warning("[数据集质量] 读取确认停牌事实失败，停牌解释未生效: %s", exc)
+        return set()
+
+
 def _fetch_recent_missing_adjustment_key_samples(
     conn,
     database: str,
@@ -357,8 +392,14 @@ def _fetch_recent_missing_adjustment_key_samples(
     adjusted_table: str,
     start: date,
     end: date,
+    *,
+    excluded_pairs: Optional[Set[Tuple[str, str]]] = None,
 ) -> List[tuple]:
-    """在最近一段日期内取缺失键样例，避免全历史 join 造成高内存占用。"""
+    """在最近一段日期内取缺失键样例，避免全历史 join 造成高内存占用。
+
+    ``excluded_pairs`` 是窗口内的确认停牌日：全天停牌本就不该有成交/复权
+    行，把它算成「缺数据」会让整批数据集发布被误阻断。
+    """
     rows = conn.execute(
         "SELECT r.code, r.date "
         f"FROM (SELECT code, date FROM {database}.{raw_table} "
@@ -368,9 +409,21 @@ def _fetch_recent_missing_adjustment_key_samples(
         f"WHERE date >= toDate('{start.isoformat()}') "
         f"AND date <= toDate('{end.isoformat()}')) AS a "
         "ON r.code = a.code AND r.date = a.date "
-        "ORDER BY r.date DESC, r.code ASC LIMIT 5"
+        "ORDER BY r.date DESC, r.code ASC "
+        f"LIMIT {_ADJUSTMENT_KEY_SAMPLE_FETCH_LIMIT}"
     )
-    return list(rows or [])
+    samples: List[tuple] = []
+    for row in rows or []:
+        code = str(row[0])
+        raw_day = row[1]
+        parsed = _as_date(raw_day)
+        key = (code, parsed.isoformat() if parsed else str(raw_day)[:10])
+        if excluded_pairs and key in excluded_pairs:
+            continue
+        samples.append((code, raw_day))
+        if len(samples) >= _ADJUSTMENT_KEY_SAMPLE_REPORT_LIMIT:
+            break
+    return samples
 
 
 def _as_date(value) -> Optional[date]:
@@ -399,6 +452,7 @@ def check_dataset_quality(
     database: str = "default",
     *,
     require_columns: bool = True,
+    suspension_pairs: Optional[Set[Tuple[str, str]]] = None,
 ) -> QualityReport:
     """对一组复权表做质量检查。
 
@@ -408,6 +462,9 @@ def check_dataset_quality(
         coverage_start / coverage_end: 该数据集声明的覆盖范围
         database: 库名，固定 default
         require_columns: 是否校验日线字段投影（非日线组件可关闭）
+        suspension_pairs: 可选的确认停牌 ``(code, 'YYYY-MM-DD')`` 集合；默认
+            从 SQLite 的 ``StockSuspension`` 按 ``CONFIRMED_SOURCES`` 自动载入。
+            显式传入仅供离线测试注入，生产路径不要手传。
 
     Returns:
         QualityReport
@@ -534,6 +591,25 @@ def check_dataset_quality(
     base = date_ranges.get(tables.get("none", ""), {})
     base_end = base.get("end")
     base_start = base.get("start")
+    if base_end and ("qfq" in tables or "hfq" in tables):
+        # 按交易日判定「复权键缺口」时，确认停牌日必须先被解释掉：全天停牌
+        # 本就没有成交/复权行，把它算成缺数据会误阻断整批发布。只认
+        # CONFIRMED_SOURCES，StockDailyGap 弱证据不参与。窗口用 base_end 推导，
+        # 与下面真正的检查窗口完全一致。
+        probe_end = _as_date(base_end) or coverage_end
+        probe_start = probe_end - timedelta(days=_RECENT_KEY_PROBE_DAYS - 1)
+        excluded_pairs = (
+            set(suspension_pairs)
+            if suspension_pairs is not None
+            else load_confirmed_suspension_pairs(probe_start, probe_end)
+        )
+        if excluded_pairs:
+            logger.info(
+                "[数据集质量] 复权键检查窗口 %s~%s 已排除 %d 个确认停牌日",
+                probe_start, probe_end, len(excluded_pairs),
+            )
+    else:
+        excluded_pairs = set()
     if base_end:
         for mode in ("qfq", "hfq"):
             table = tables.get(mode)
@@ -551,6 +627,7 @@ def check_dataset_quality(
                         table,
                         sample_start,
                         sample_end,
+                        excluded_pairs=excluded_pairs,
                     )
                 except Exception as exc:
                     raise QualityCheckError(

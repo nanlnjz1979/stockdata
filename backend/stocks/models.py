@@ -251,6 +251,9 @@ class IntegrityRun(models.Model):
     passed = models.IntegerField(default=0)
     warning = models.IntegerField(default=0)
     failed = models.IntegerField(default=0)
+    # 停牌 / 退市等「预期内无数据」的解释计数：单独一列，避免混进 warning/failed，
+    # 让列表页一眼看出「问题数里有 N 条其实有正当理由」。
+    explained = models.IntegerField(default=0)
     # 检查本身失败（查询异常等），与「检查通过」区分开，避免异常被当成通过
     errors = models.IntegerField(default=0)
     # 各检查项计数、阈值、耗时等，JSON 文本，结构随检查项演进，不建固定列
@@ -279,6 +282,8 @@ class IntegrityFinding(models.Model):
 
     SEVERITY_WARNING = 'warning'
     SEVERITY_FAILED = 'failed'
+    # 已解释（停牌 / 退市）：不进 warning / failed 计数，单独累计 explained
+    SEVERITY_INFO = 'info'
 
     run = models.ForeignKey(
         IntegrityRun, on_delete=models.CASCADE, related_name='findings'
@@ -587,6 +592,181 @@ class StockNoTradeSyncRun(models.Model):
 
     def __str__(self):
         return f'{self.trade_date} {self.market} #{self.attempt_no} [{self.status}]'
+
+
+class StockSuspension(models.Model):
+    """交易日维度的**确认停牌事实**（一行 = 一只股票某一天停牌）。
+
+    2026-11-08 改造：本表只放有权威证据的停牌事实，来源收敛为
+    ``sina_spot``（15:20 新浪实时零成交观测）、``eastmoney_tfp``
+    （东方财富数据中心停复牌公告）、``manual``（人工登记）。
+    原来的 48 万行「行情缺口推断」已迁到 ``StockDailyGap``，
+    那种弱证据不能让下载链路把正常股票当成停牌跳过。
+
+    与 ``StockNoTradeDaily`` 的区别：那张表记的是早盘 09:05 前的全零报价
+    （采集自腾讯、只在收盘后跑），本表记的是确认的停牌事实。
+
+    两个用途：下载链路跳过停牌股；巡检/闭环把「今天停牌」当成已解释。
+    """
+
+    SOURCE_SINA = 'sina_spot'
+    SOURCE_EASTMONEY_TFP = 'eastmoney_tfp'
+    SOURCE_MANUAL = 'manual'
+    # 以下两个常量仅作历史兼容保留，新代码不应再写入主表；
+    # 对应数据已在 0027 迁移搬到 StockDailyGap。
+    SOURCE_INFERRED_GAP = 'inferred_gap'
+    SOURCE_INFERRED_NO_TRADE = 'inferred_no_trade'
+    SOURCE_CHOICES = (
+        (SOURCE_SINA, '新浪实时行情'),
+        (SOURCE_EASTMONEY_TFP, '东方财富停复牌公告'),
+        (SOURCE_MANUAL, '人工登记'),
+    )
+    CONFIRMED_SOURCES = (SOURCE_SINA, SOURCE_EASTMONEY_TFP, SOURCE_MANUAL)
+
+    trade_date = models.DateField()
+    market = models.CharField(max_length=16)
+    code = models.CharField(max_length=16)
+    name = models.CharField(max_length=64, blank=True)
+    prev_close = models.FloatField(null=True, blank=True)
+    quote_time = models.CharField(max_length=32, blank=True)
+    source = models.CharField(max_length=24, choices=SOURCE_CHOICES, default=SOURCE_SINA)
+    evidence = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    # 东财事件级信息：日粒度行冗余携带所属事件，便于直接回答「为什么停牌」
+    suspend_start = models.DateField(null=True, blank=True)
+    suspend_end = models.DateField(null=True, blank=True)
+    suspend_kind = models.CharField(max_length=32, blank=True)
+    suspend_reason = models.CharField(max_length=128, blank=True)
+    expected_resume = models.DateField(null=True, blank=True)
+    evidence_source = models.CharField(max_length=32, blank=True)
+    collected_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'stock_suspension'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trade_date', 'code'],
+                name='uniq_suspension_date_code',
+            ),
+            models.CheckConstraint(
+                check=models.Q(market__in=['sh', 'sz', 'bj']),
+                name='suspension_valid_market',
+            ),
+            models.CheckConstraint(
+                check=models.Q(source__in=['sina_spot', 'eastmoney_tfp', 'manual']),
+                name='suspension_valid_source',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['code', 'trade_date']),
+            models.Index(fields=['trade_date', 'market']),
+        ]
+
+    def __str__(self):
+        return f'{self.trade_date} {self.market}{self.code} 停牌'
+
+
+class StockDailyGap(models.Model):
+    """历史日线缺口登记（由 ``stock_suspension.inferred_gap`` 搬迁而来）。
+
+    **这不是停牌事实**：只是「前后交易日有日线、中间缺一天」的弱证据，
+    真数据缺口和停牌在日线上长得一模一样。它只供巡检解释行情缺口，
+    绝不能被下载链路当成停牌用来跳过抓取。
+    """
+
+    trade_date = models.DateField()
+    market = models.CharField(max_length=16)
+    code = models.CharField(max_length=16)
+    evidence = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'stock_daily_gap'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trade_date', 'code'],
+                name='uniq_daily_gap_date_code',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['code', 'trade_date']),
+            models.Index(fields=['trade_date', 'market']),
+        ]
+
+    def __str__(self):
+        return f'{self.trade_date} {self.code} 行情缺口'
+
+
+class StockSuspensionSyncRun(models.Model):
+    """一次停牌事实采集/回填的覆盖记录。
+
+    用来区分「这天确实没有停牌」和「这天根本没采过」：增量回填只处理没有
+    ``success`` 记录的日期，失败或跳过的日期下一轮自动重试。
+
+    ``source`` 是覆盖来源（观测 / 推断 / 人工），与 ``StockSuspension.source``
+    的证据来源区分：后者区分「观测」还是「哪种推断」，这里只区分哪条链路覆盖了该日期。
+    """
+
+    SOURCE_SINA = 'sina_spot'
+    SOURCE_EASTMONEY_TFP = 'eastmoney_tfp'
+    SOURCE_INFERRED = 'inferred'  # 历史值，库内 8757 行存量，保留兼容
+    SOURCE_MANUAL = 'manual'
+    SOURCE_CHOICES = (
+        (SOURCE_SINA, '新浪实时行情'),
+        (SOURCE_EASTMONEY_TFP, '东方财富停复牌公告'),
+        (SOURCE_INFERRED, '离线推断（历史）'),
+        (SOURCE_MANUAL, '人工登记'),
+    )
+
+    STATUS_SUCCESS = 'success'
+    STATUS_PARTIAL = 'partial'
+    STATUS_FAILED = 'failed'
+    STATUS_SKIPPED = 'skipped'
+    STATUS_CHOICES = (
+        (STATUS_SUCCESS, '成功'),
+        (STATUS_PARTIAL, '部分成功'),
+        (STATUS_FAILED, '失败'),
+        (STATUS_SKIPPED, '跳过'),
+    )
+
+    trade_date = models.DateField()
+    source = models.CharField(max_length=16, choices=SOURCE_CHOICES)
+    attempt_no = models.IntegerField()
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES)
+    suspended_count = models.IntegerField(default=0)
+    inferred_gap_count = models.IntegerField(default=0)
+    inferred_no_trade_count = models.IntegerField(default=0)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'stock_suspension_sync_run'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trade_date', 'source', 'attempt_no'],
+                name='uniq_suspension_run_date_source_attempt',
+            ),
+            models.CheckConstraint(
+                check=models.Q(source__in=[
+                    'sina_spot', 'eastmoney_tfp', 'inferred', 'manual',
+                ]),
+                name='suspension_run_valid_source',
+            ),
+            models.CheckConstraint(
+                check=models.Q(status__in=['success', 'partial', 'failed', 'skipped']),
+                name='suspension_run_valid_status',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['trade_date', 'source']),
+            models.Index(fields=['status', 'trade_date']),
+        ]
+
+    def __str__(self):
+        return f'{self.trade_date} {self.source} #{self.attempt_no} [{self.status}]'
 
 
 class StockReviewDismissal(models.Model):

@@ -35,6 +35,7 @@ DATASET_DISPLAY_NAMES = {
     "cn-index-daily": "指数日线",
     "cn-stock-dimensions": "股票维度",
     "cn-sw-industry": "申万行业",
+    "cn-sw-congestion": "申万行业拥挤度",
     "cn-stock-financials": "股票财务",
 }
 

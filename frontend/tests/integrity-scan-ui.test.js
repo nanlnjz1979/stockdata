@@ -74,6 +74,24 @@ test('maps the dataset finding to user-facing copy', () => {
   );
 });
 
+test('labels explained findings as suspension or delisting', () => {
+  const base = { name: 'A', total_records: 0 };
+  assert.deepEqual(
+    ui.findingView({ ...base, code: '600000', status: 'suspended', severity: 'info' }),
+    {
+      code: '600000',
+      name: 'A',
+      status: '停牌已解释',
+      severity: '已解释',
+      recordCount: '0',
+    },
+  );
+  assert.equal(
+    ui.findingView({ ...base, code: '600001', status: 'delisted', severity: 'info' }).status,
+    '退市已解释',
+  );
+});
+
 test('protects a selected historical view from live snapshots', () => {
   assert.equal(ui.shouldRenderSummary(18, { run_id: 20 }), false);
   assert.equal(ui.shouldRenderSummary(20, { run_id: 20 }), true);
@@ -85,6 +103,60 @@ test('detects active queued and running snapshots', () => {
   assert.equal(ui.isActiveRun({ display_status: 'queued' }), true);
   assert.equal(ui.isActiveRun({ display_status: 'interrupted' }), false);
   assert.equal(ui.isActiveRun({ display_status: 'success' }), false);
+});
+
+test('explains empty findings when the scan failed', () => {
+  const message = ui.findingsEmptyMessage({
+    display_status: 'failed',
+    errors: 5579,
+    checked: 5579,
+    message: '本次巡检有 5579/5579 项检查执行失败；首个错误：RuntimeError: Code: 210. Connection refused (localhost:9000)',
+  }, false);
+  assert.match(message, /检查执行失败/);
+  assert.match(message, /问题明细不可用/);
+  assert.match(message, /Connection refused/);
+  assert.doesNotMatch(message, /本次巡检没有发现问题/);
+});
+
+test('does not claim a clean scan for failed runs without errors', () => {
+  const message = ui.findingsEmptyMessage({
+    display_status: 'failed', errors: 0, checked: 100, message: '',
+  }, false);
+  assert.match(message, /巡检未完成/);
+  assert.doesNotMatch(message, /本次巡检没有发现问题/);
+});
+
+test('keeps the clean copy for a successful empty run', () => {
+  assert.equal(
+    ui.findingsEmptyMessage({ display_status: 'success', errors: 0, checked: 100 }, false),
+    '本次巡检没有发现问题',
+  );
+});
+
+test('filter copy wins over the failure explanation', () => {
+  assert.equal(
+    ui.findingsEmptyMessage({ display_status: 'failed', errors: 10 }, true),
+    '当前筛选下没有问题记录',
+  );
+});
+
+test('explains runs that produced no checks', () => {
+  assert.equal(
+    ui.findingsEmptyMessage({ display_status: 'success', errors: 0, checked: 0 }, false),
+    '该次运行尚未产生巡检结果',
+  );
+});
+
+test('explains an unusable pass rate after failed checks', () => {
+  assert.equal(
+    ui.passRateHintText({ pass_rate: null, errors: 5579 }),
+    '检查未成功执行，通过率不可计算',
+  );
+  assert.equal(
+    ui.passRateHintText({ pass_rate: null, errors: 0 }),
+    '暂无可计入通过率的检查',
+  );
+  assert.equal(ui.passRateHintText({ pass_rate: 98.5, errors: 0 }), '');
 });
 
 test('keeps ordinary finding labels and record counts', () => {

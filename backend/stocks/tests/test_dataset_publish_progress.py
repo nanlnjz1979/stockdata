@@ -15,9 +15,9 @@ class PublishProgressReporterTests(SimpleTestCase):
 
         snapshot = reporter.snapshot()
 
-        self.assertEqual(len(snapshot["datasets"]), 6)
-        self.assertEqual(snapshot["overall"]["totalDatasets"], 6)
-        self.assertEqual(snapshot["overall"]["totalSteps"], 38)
+        self.assertEqual(len(snapshot["datasets"]), 7)
+        self.assertEqual(snapshot["overall"]["totalDatasets"], 7)
+        self.assertEqual(snapshot["overall"]["totalSteps"], 44)
         self.assertEqual(set(snapshot["steps"]), {"prepare", "structure_snapshot"})
         self.assertTrue(all(
             set(item["steps"]) == {
@@ -81,7 +81,7 @@ class PublishProgressReporterTests(SimpleTestCase):
 
 
 class CompositeProgressTests(SimpleTestCase):
-    """组合数据包是本轮发布的第七个逻辑进度项，但不属于叶子发布配置。"""
+    """组合数据包是本轮发布的最后一个逻辑进度项，但不属于叶子发布配置。"""
 
     def test_composite_progress_spec_carries_catalog_identity(self):
         from stocks import dataset_publish_progress as progress_module
@@ -96,7 +96,7 @@ class CompositeProgressTests(SimpleTestCase):
             {item["dataset_id"] for item in AUTO_PUBLISH_DATASETS},
         )
 
-    def test_reporter_with_composite_counts_seven_datasets(self):
+    def test_reporter_with_composite_counts_eight_datasets(self):
         from stocks import dataset_publish_progress as progress_module
 
         specs = list(AUTO_PUBLISH_DATASETS) + [
@@ -105,11 +105,11 @@ class CompositeProgressTests(SimpleTestCase):
         reporter = PublishProgressReporter(None, specs, persist=False)
         snapshot = reporter.snapshot()
 
-        self.assertEqual(snapshot["overall"]["totalDatasets"], 7)
-        self.assertEqual(snapshot["overall"]["totalSteps"], 44)
+        self.assertEqual(snapshot["overall"]["totalDatasets"], 8)
+        self.assertEqual(snapshot["overall"]["totalSteps"], 50)
         self.assertEqual(snapshot["datasets"][-1]["label"], "全部数据集")
 
-    def test_job_initializes_reporter_with_seventh_composite_dataset(self):
+    def test_job_initializes_reporter_with_final_composite_dataset(self):
         from stocks import dataset_auto_publish as auto_publish_module
 
         seen = []
@@ -125,6 +125,6 @@ class CompositeProgressTests(SimpleTestCase):
                    return_value={}):
             auto_publish_module.auto_publish_job()
 
-        self.assertEqual(len(seen), 7)
+        self.assertEqual(len(seen), 8)
         self.assertEqual(seen[-1]["dataset_id"], "cn-all-in-one")
         self.assertEqual(seen[-1]["label"], "全部数据集")

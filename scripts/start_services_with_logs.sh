@@ -98,7 +98,14 @@ start_backend() {
     
     cd "$BACKEND_DIR" || exit 1
     
-    python manage.py runserver --noreload "${STOCKDATA_BIND:-127.0.0.1}:${STOCKDATA_PORT:-8000}"
+    # 默认 --noreload：调度器内嵌在 Django 进程里，autoreload 会打断正在跑的
+    # 任务。开发时可用 STOCKDATA_RELOAD=1 开启自动重载，
+    # 与 scripts/start_backend.sh 的开关保持一致。
+    if [ "${STOCKDATA_RELOAD:-0}" = "1" ]; then
+        python manage.py runserver "${STOCKDATA_BIND:-127.0.0.1}:${STOCKDATA_PORT:-8000}"
+    else
+        python manage.py runserver --noreload "${STOCKDATA_BIND:-127.0.0.1}:${STOCKDATA_PORT:-8000}"
+    fi
 }
 
 # 启动前端服务

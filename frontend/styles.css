@@ -2109,6 +2109,11 @@ small.muted { color: var(--muted); }
   background: var(--danger-bg, rgba(220, 53, 69, 0.16));
   color: var(--danger-fg, #b02a37);
 }
+/* 已解释（停牌 / 退市）：不是缺陷，用中性色，别和警告抢注意力 */
+.scan-sev-info {
+  background: var(--panel-stock, rgba(120, 120, 120, 0.12));
+  color: var(--muted, #6c757d);
+}
 
 
 /* 巡检进度面板：单一快照驱动，所有视觉状态均走主题变量 */
@@ -2301,7 +2306,7 @@ small.muted { color: var(--muted); }
   gap: 8px;
 }
 .scan-metric-grid-progress { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.scan-metric-grid-results { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.scan-metric-grid-results { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .scan-metric {
   min-width: 0;
   padding: 9px;
@@ -2320,6 +2325,18 @@ small.muted { color: var(--muted); }
 .scan-metric.is-warning strong { color: var(--warn-fg); }
 .scan-metric.is-danger strong { color: var(--danger-fg); }
 .scan-findings-header { margin-top: 18px; }
+/* 问题明细表：表头吸顶。背景必须不透明——暗色主题的 --panel-stock 只有 4% 不透明度，
+   滚动时数据行会透过表头显示出来，看起来像表头和列表数据重叠 */
+.scan-findings-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f8f9fa;
+  padding: 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+:root[data-theme="dark"] .scan-findings-table thead th { background: var(--surface); }
 .scan-filter-label { color: var(--muted); font-size: 12px; }
 .scan-issue { min-width: 0; }
 .scan-issue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -2853,11 +2870,15 @@ small.muted { color: var(--muted); }
 .csv-scan-table th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   padding: 9px 10px;
   color: var(--muted);
-  background: var(--panel);
+  /* 吸顶表头必须不透明：暗色主题 --panel 是 rgba(255,255,255,0.04)，
+     滚动时 tbody 文字会透过半透明底色，看起来像数据和表头叠在一起。 */
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
+  /* border-collapse: collapse 下吸顶边框可能随滚动丢失，用 inset 阴影兜底。 */
+  box-shadow: inset 0 -1px 0 var(--border);
   text-align: left;
   font-weight: 650;
 }
@@ -3609,6 +3630,16 @@ button.stock-constituent-row:hover { background: var(--inset); }
 }
 .queue-group-head .subhint { font-weight: 400; }
 /* 待装载总数：有文件时才显眼 */
+.suspension-status-card { margin-top: 14px; }
+.suspension-status-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.suspension-status-head h3 { margin: 0 0 6px; font-size: 16px; }
+.suspension-status-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.suspension-status-summary { display: flex; flex-wrap: wrap; gap: 18px; margin: 14px 0 8px; }
+.suspension-status-summary dt { color: var(--muted); font-size: 12px; }
+.suspension-status-summary dd { margin: 2px 0 0; font-weight: 600; }
+.suspension-status-codes,
+.suspension-status-message { margin: 6px 0 0; font-size: 13px; color: var(--text); }
+.suspension-status-message { color: var(--success-fg); }
 .pending-total { margin-top: 6px; font-size: 12px; color: var(--muted); min-height: 0; }
 .pending-total:empty { display: none; }
 .pending-total.has-pending { color: var(--warn-fg); }
@@ -3789,6 +3820,338 @@ button.stock-constituent-row:hover { background: var(--inset); }
 
 /* 今日增量闭环：把「生成 → 下载 → CSV → ClickHouse」作为一条可核对的流程。
    视觉重点是四阶段轨道；指标和表格保持紧凑，避免堆叠多层卡片。 */
+/* 数据更新页：核心增量一键入口。顺序和状态必须比普通卡片更醒目，
+   但任务生成与下载执行仍由既有队列承担。 */
+.core-increment-card {
+  margin-bottom: 16px;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--success-solid) 36%, var(--border));
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--success-bg) 68%, transparent), transparent 48%),
+    var(--surface);
+}
+.core-increment-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+.core-increment-card-copy { min-width: 0; }
+.core-increment-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--success-fg);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.core-increment-icon {
+  display: inline-grid;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--success-bg);
+  font-size: 15px;
+}
+.core-increment-card h3 { margin: 0 0 7px; font-size: 19px; }
+.core-increment-card-copy > p {
+  max-width: 76ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+/*
+ * 范围说明：说明哪些数据集不在一键更新范围内。
+ * 比正文更弱一号，避免和主标题抢注意力——它是边界注解，不是主信息。
+ */
+.core-increment-scope-note {
+  margin-top: 6px !important;
+  color: var(--muted);
+  font-size: 12px !important;
+  opacity: .82;
+}
+.core-increment-generate {
+  flex: 0 0 auto;
+  min-height: 40px;
+  white-space: nowrap;
+}
+.core-increment-flow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.core-increment-flow span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.core-increment-flow b {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--success-bg);
+  color: var(--success-fg);
+  font-size: 10px;
+}
+.core-increment-flow > i { color: var(--border); font-size: 16px; }
+.core-increment-status {
+  margin: 10px 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.core-increment-status.is-running { color: var(--primary); }
+.core-increment-status.is-success { color: var(--success-fg); }
+.core-increment-status.is-partial { color: var(--warn-fg); }
+.core-increment-status.is-error { color: var(--danger-fg); }
+
+.core-increment-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 2300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(3, 8, 18, .72);
+  backdrop-filter: blur(5px);
+}
+.core-increment-dialog[hidden] { display: none; }
+.core-increment-dialog-panel {
+  display: flex;
+  width: min(720px, 100%);
+  max-height: min(820px, calc(100vh - 40px));
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .42);
+}
+.core-increment-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.core-increment-dialog-kicker {
+  color: var(--success-fg);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .08em;
+}
+.core-increment-dialog-head h3 { margin: 4px 0 0; font-size: 19px; }
+.core-increment-dialog-close {
+  display: inline-grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.core-increment-dialog-close:hover { background: var(--inset); color: var(--text); }
+.core-increment-dialog-close:disabled { cursor: not-allowed; opacity: .4; }
+.core-increment-dialog-body {
+  min-height: 0;
+  padding: 18px 22px 20px;
+  overflow-y: auto;
+}
+.core-increment-trade-date {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: baseline;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--inset);
+  font-size: 12px;
+}
+.core-increment-trade-date > span { color: var(--muted); }
+.core-increment-trade-date > strong { font-size: 14px; }
+.core-increment-trade-date > small { color: var(--muted); }
+.core-increment-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.core-increment-stage {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 11px;
+  background: var(--panel);
+}
+.core-increment-stage-icon {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--inset);
+  color: var(--muted);
+}
+.core-increment-stage-copy { min-width: 0; }
+.core-increment-stage-copy strong { display: block; font-size: 13px; }
+.core-increment-stage-copy small {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.core-increment-stage-state {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.core-increment-stage.is-success { border-color: color-mix(in srgb, var(--success-solid) 32%, var(--border)); }
+.core-increment-stage.is-success .core-increment-stage-icon,
+.core-increment-stage.is-success .core-increment-stage-state {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+.core-increment-stage.is-running { border-color: color-mix(in srgb, var(--primary) 38%, var(--border)); }
+.core-increment-stage.is-running .core-increment-stage-icon,
+.core-increment-stage.is-running .core-increment-stage-state {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+.core-increment-stage.is-running .core-increment-stage-icon i { animation: core-increment-spin 1s linear infinite; }
+.core-increment-stage.is-preview { border-color: color-mix(in srgb, var(--primary) 22%, var(--border)); }
+.core-increment-stage.is-preview .core-increment-stage-icon,
+.core-increment-stage.is-preview .core-increment-stage-state {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+.core-increment-stage.is-failed { border-color: color-mix(in srgb, var(--danger-solid) 45%, var(--border)); }
+.core-increment-stage.is-failed .core-increment-stage-icon,
+.core-increment-stage.is-failed .core-increment-stage-state {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+.core-increment-stage.is-blocked { border-color: color-mix(in srgb, var(--warn-fg) 38%, var(--border)); }
+.core-increment-stage.is-blocked .core-increment-stage-icon,
+.core-increment-stage.is-blocked .core-increment-stage-state {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.core-increment-result {
+  margin-top: 15px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--inset);
+}
+.core-increment-result[hidden] { display: none; }
+.core-increment-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.core-increment-result-head strong { font-size: 15px; }
+.core-increment-result-head span {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+.core-increment-result.is-success .core-increment-result-head span {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+.core-increment-result.is-partial .core-increment-result-head span {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.core-increment-result.is-error {
+  border-color: color-mix(in srgb, var(--danger-solid) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger-bg) 46%, var(--inset));
+}
+.core-increment-result.is-error .core-increment-result-head span {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+.core-increment-result-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.core-increment-result-metric {
+  padding: 9px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.core-increment-result-metric span { display: block; color: var(--muted); font-size: 10px; }
+.core-increment-result-metric strong { display: block; margin-top: 3px; font-size: 16px; }
+.core-increment-result-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.core-increment-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--border-soft);
+}
+.core-increment-dialog-actions .btn { min-width: 96px; }
+@keyframes core-increment-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 720px) {
+  .core-increment-card-head { flex-direction: column; gap: 13px; }
+  .core-increment-generate { width: 100%; justify-content: center; }
+  .core-increment-flow { align-items: flex-start; flex-wrap: wrap; white-space: normal; }
+  .core-increment-flow > i { display: none; }
+  .core-increment-dialog { align-items: flex-end; padding: 0; }
+  .core-increment-dialog-panel {
+    max-height: 94vh;
+    border-radius: 16px 16px 0 0;
+  }
+  .core-increment-dialog-head,
+  .core-increment-dialog-body,
+  .core-increment-dialog-actions { padding-right: 15px; padding-left: 15px; }
+  .core-increment-trade-date { grid-template-columns: auto 1fr; }
+  .core-increment-trade-date > small { grid-column: 1 / -1; }
+  .core-increment-stage { grid-template-columns: 30px minmax(0, 1fr); }
+  .core-increment-stage-state { grid-column: 2; justify-self: start; }
+  .core-increment-result-metrics { grid-template-columns: 1fr; }
+  .core-increment-dialog-actions .btn { flex: 1; }
+}
+
 .incremental-closure {
   margin-bottom: 16px;
   padding: 0;
@@ -4174,7 +4537,8 @@ button.incremental-status-link {
   z-index: 2;
   padding: 9px 11px;
   border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  /* 同 .csv-scan-table th：吸顶表头用不透明底色，避免正文文字透出。 */
+  background: var(--surface);
   color: var(--muted);
   font-size: 11px;
   font-weight: 600;
@@ -4952,7 +5316,8 @@ button.incremental-status-link {
   z-index: 2;
   padding: 9px 11px;
   border-bottom: 1px solid var(--registry-rule);
-  background: var(--panel);
+  /* 同 .csv-scan-table th：吸顶表头用不透明底色，避免正文文字透出。 */
+  background: var(--surface);
   color: var(--muted);
   font-size: 10px;
   font-weight: 700;
@@ -6934,4 +7299,396 @@ body.dataset-center-drawer-open { overflow: hidden; }
     animation: none;
     transition: none;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * 数据更新页 · 卡片重排
+ *
+ * 原先每张卡只是「标题 + 几行状态文字 + 按钮」平铺在网格里，三列高度不等、
+ * 状态行挤在按钮下面（还带着 16px 的字号和 margin-bottom，看起来像正文），
+ * 扫一眼分不出「哪个数据落后了」和「点了会发生什么」。这里改成固定结构：
+ *
+ *   标题条（图标 + 名称 + 口径说明）
+ *   数据区（标签 : 值的定长两列，不再是一句「数据最新：xxx」）
+ *   动作区（按钮 + 状态行贴在卡片底部）
+ *
+ * 所有颜色走主题变量，暗色模式自动适配。
+ * --------------------------------------------------------------------------- */
+
+/* 分组标题：名称 + 口径说明 + 条数，做成一行小标题 */
+.update-subhead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 26px 0 14px;
+}
+.update-subhead-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0;
+}
+.update-subhead .subhint {
+  margin-left: 0;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+.update-subhead-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片：统一内边距，三列卡片等高、底部动作区对齐。
+   原先 #update .grid.grid-3 用 align-items:start（ETF 卡内容多，会把同排
+   其它卡撑出大片空白），这里提高优先级改回 stretch，配合卡内 .update-card-foot
+   的 margin-top:auto，按钮与状态行统一贴住卡片底部。 */
+#update .grid.update-grid {
+  align-items: stretch;
+  gap: 16px;
+}
+.update-grid .update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 16px 18px 14px;
+  border-radius: 12px;
+}
+.update-card {
+  position: relative;
+  overflow: hidden;
+}
+/* 一次性更新的卡顶部加一条蓝色标记，和增量（绿）区分 */
+.update-card.is-once::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--btn-once-solid);
+  opacity: .85;
+}
+
+/* 标题条 */
+.update-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.update-card-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.update-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--primary-light);
+  color: var(--chip-fg);
+  font-size: 15px;
+}
+.update-card.is-once .update-card-icon {
+  background: var(--mode-full-bg);
+  color: var(--mode-full-fg);
+}
+
+/* 数据区：标签 : 值的两列网格，值左对齐，跨卡对齐 */
+.update-meta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 复权因子卡有两个数据集，用紧凑三列表格比两组「标签:值」省一半高度 */
+.update-meta-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.update-meta-tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, .8fr);
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  align-items: baseline;
+}
+.update-meta-tr + .update-meta-tr {
+  border-top: 1px solid var(--border-soft);
+}
+.update-meta-tr.is-head {
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.update-meta-td {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.update-meta-tr.is-head .update-meta-td {
+  color: var(--muted);
+}
+#update .update-meta-td.freshness,
+#update .update-meta-td.pending-load {
+  font-size: 12px;
+  font-weight: 500;
+}
+.update-meta-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  min-height: 18px;
+}
+.update-meta-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.update-meta-value {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片内的状态值：沿用新鲜度配色，但不再自带前缀文字 */
+#update .update-meta-value.freshness,
+#update .update-meta-value.pending-load,
+#update .update-meta-value.financial-last-run,
+#update .update-meta-value.status {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+#update .update-meta-value.pending-load:empty,
+#update .update-meta-value.freshness:empty {
+  font-weight: 400;
+}
+
+/* 卡片底部的动作区：按钮在上、状态行在下，贴住卡片底部。
+   margin-top:auto 让按钮始终贴底，同排卡片按钮高度一致；
+   数据少时中间会空出一段，用一条分隔线把它标成「动作区」，
+   空白读起来就是有意的留白，而不是内容没加载出来。 */
+.update-card-foot {
+  margin-top: auto;
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-card-foot::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin-bottom: 6px;
+  background: var(--border);
+  opacity: .8;
+}
+.update-card-foot .task-actions {
+  margin-top: 0;
+}
+/* 状态行：页面内联的 .status 规则是 16px 正文（给别的页面的长说明用），
+   这里要用 #update 提高优先级压回 12px 的辅助信息字号。 */
+#update .status.update-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#update .status.update-status.update-status-sub {
+  font-size: 11.5px;
+}
+#update .status.update-status[data-state="error"] {
+  color: var(--danger-fg);
+  font-weight: 600;
+}
+#update .status.update-status[data-state="ok"] {
+  color: var(--success-fg);
+}
+
+/* 源数据检查失败时，把后端返回的 issues 直接展开在卡片正文。
+   状态行只适合放一句结论；具体差多少、还缺什么必须始终可见。 */
+.sw-congestion-check-result {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 2px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--danger-fg) 34%, var(--border));
+  border-radius: 8px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sw-congestion-check-result[hidden] {
+  display: none;
+}
+.sw-congestion-check-result-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sw-congestion-check-result-head strong {
+  font-size: 12.5px;
+}
+.sw-congestion-check-count {
+  flex: none;
+  color: var(--danger-fg);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.sw-congestion-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding-left: 17px;
+}
+.sw-congestion-issues li {
+  padding-left: 1px;
+}
+.sw-congestion-issues strong {
+  display: block;
+  color: var(--danger-fg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sw-congestion-issue-detail {
+  display: block;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.sw-congestion-check-hint {
+  margin: 0;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--danger-fg) 22%, transparent);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* 卡片内的次级动作块（ETF 全量回填） */
+.update-subaction {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-subaction-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-subaction-date {
+  margin-left: auto;
+}
+.update-subaction-date .input {
+  width: 132px;
+}
+.update-subaction-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-subaction-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.update-subaction-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-subaction-controls .manual-job-field .input {
+  width: 140px;
+}
+
+/* 财务卡的两个动作：说明在左、按钮在右，横向一行放得下 */
+.update-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--inset);
+}
+.update-action-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-action-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-action-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.update-action .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 卡片内的小型状态行（迷你装载提示、任务进度）不再占额外空白 */
+.update-card .mini-load,
+.update-card .manual-job-progress {
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+
+/* 同排卡片的按钮高度一致：描边按钮多一圈 1px 边框会比实心按钮高 2px，
+   这里用固定 height + border-box 让两者严格等高。 */
+.update-card .btn,
+.update-action .btn {
+  box-sizing: border-box;
+  height: 38px;
+  padding-top: 0;
+  padding-bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 断点沿用本页既有约定：1100px 以下两列，900px 以下单列
+   （更新页一直就是这个阈值，窄屏时单列避免卡片被压窄）。 */
+@media (max-width: 1100px) {
+  #update .grid.update-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  #update .grid.update-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .update-subhead { flex-wrap: wrap; }
+  .update-subhead-count { margin-left: 0; }
+  /* 单列时回填的日期输入不再靠右挤，改为独占一行 */
+  .update-subaction-date { margin-left: 0; }
 }

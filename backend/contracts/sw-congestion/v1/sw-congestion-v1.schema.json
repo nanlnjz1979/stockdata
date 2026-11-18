@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helix.local/contracts/sw-congestion/v1/sw-congestion-v1.schema.json",
+  "title": "SwCongestionV1",
+  "description": "申万行业拥挤度只读契约。指标1 等权换手率分位、指标2 成交额占比分位，均为 0-100 的历史百分位。Helix 只消费本契约，不解析 ClickHouse 表结构。",
+  "oneOf": [
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "success",
+        "market",
+        "coverageStart",
+        "coverageEnd",
+        "dates",
+        "levels"
+      ],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": true },
+        "market": { "type": "string", "const": "CN_A" },
+        "coverageStart": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "coverageEnd": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+        },
+        "levels": {
+          "type": "object",
+          "description": "按层级分组：一级行业 31 个，二级行业 131 个。",
+          "additionalProperties": false,
+          "properties": {
+            "1": { "$ref": "#/$defs/industryList" },
+            "2": { "$ref": "#/$defs/industryList" }
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "success", "code", "message"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": false },
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_ARGUMENT",
+            "SW_CONGESTION_NOT_FOUND",
+            "SW_CONGESTION_UNAVAILABLE"
+          ]
+        },
+        "message": { "type": "string" }
+      }
+    },
+    "industryList": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/industry" }
+    },
+    "industry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "name",
+        "level",
+        "parent",
+        "constituentCount",
+        "latestTurnoverRate",
+        "latestAmountRatio",
+        "latestTurnoverRateFQuantile",
+        "latestAmountCongestionQuantile",
+        "series"
+      ],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "level": { "type": "string", "enum": ["1", "2"] },
+        "parent": { "type": "string" },
+        "constituentCount": { "type": "integer", "minimum": 0 },
+        "latestTurnoverRate": { "type": "number", "description": "等权换手率，小数比，0.01 表示 1%" },
+        "latestAmountRatio": { "type": "number", "description": "成交额占全市场比重（%）" },
+        "latestTurnoverRateFQuantile": { "type": "number", "minimum": 0, "maximum": 100 },
+        "latestAmountCongestionQuantile": { "type": "number", "minimum": 0, "maximum": 100 },
+        "series": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["turnoverRateFQuantile", "amountCongestionQuantile"],
+          "properties": {
+            "turnoverRateFQuantile": { "$ref": "#/$defs/series" },
+            "amountCongestionQuantile": { "$ref": "#/$defs/series" }
+          }
+        }
+      }
+    },
+    "series": {
+      "type": "array",
+      "description": "[dates 下标, 分位值] 对，按下标升序。",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "number" }
+      }
+    }
+  }
+}

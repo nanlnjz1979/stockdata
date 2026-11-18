@@ -82,6 +82,49 @@ class BuildFinancialRowsTests(SimpleTestCase):
         # CM_GW 在 gjzb 口径里是「商誉」，绝不能被权益合计覆盖
         self.assertIsNone(row["CM_GW"])
 
+    def test_financial_industry_balance_sheet_aliases(self):
+        """银行/保险/券商使用不同科目名，也必须映射股本和归母权益。"""
+        balance = _report(
+            "20260930", "20261031", "2026-10-30 10:40:05",
+            {
+                "股本": 1_940_600_000.0,
+                "归属于母公司的股东权益合计": 556_701_000_000.0,
+                "所有者权益": 600_000_000_000.0,
+            },
+        )
+        rows = build_financial_rows("000001", {"fzb": balance})
+        row = rows[0]
+        self.assertEqual(row["total_shares"], 1_940_600_000.0)
+        self.assertEqual(row["raw_equity_parent"], 556_701_000_000.0)
+        self.assertEqual(row["raw_equity_total"], 600_000_000_000.0)
+
+    def test_visible_date_uses_latest_statement_update(self):
+        """三张表的更新时间不同时，必须等最后一张表可见后才能暴露整行。"""
+        income = _report(
+            "20260930", "20261020", "2026-10-20 10:00:00",
+            {"营业总收入": 133.0},
+        )
+        balance = _report(
+            "20260930", "20261026", "2026-10-26 18:00:00",
+            {"股本": 1_940_600_000.0},
+        )
+        rows = build_financial_rows("000001", {
+            "lrb": income, "fzb": balance,
+        })
+        row = rows[0]
+        self.assertEqual(row["visible_date"], "2026-10-27")
+        self.assertEqual(row["source_updated_at"], "2026-10-26 18:00:00")
+        self.assertEqual(row["source_publish_date"], "2026-10-26")
+
+    def test_visible_date_repairs_sina_year_offset(self):
+        """新浪 update_time 的年份会错位，可见日须按报告期季度还原年份。"""
+        income = _report(
+            "20260930", "20271028", "2027-10-27 19:00:00",
+            {"营业总收入": 133.0},
+        )
+        rows = build_financial_rows("600519", {"lrb": income})
+        self.assertEqual(rows[0]["visible_date"], "2026-10-28")
+
 
 class FetchWithBackoffTests(SimpleTestCase):
     """抓取重试与限流的退避行为。"""

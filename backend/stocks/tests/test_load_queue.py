@@ -10,7 +10,7 @@
 import json
 import os
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.conf import settings
@@ -774,55 +774,125 @@ class LoadableTablesTests(SimpleTestCase):
 
 
 class FreshnessTests(SimpleTestCase):
-    """数据新鲜度：按各表 SLA 分档，取不到数据不抛异常。"""
+    """数据新鲜度：日线类按交易日、低频表按日历天分档，取不到数据不抛异常。
+
+    回归重点：2026-11-09 周一凌晨，数据到周五 11-06 其实是完全最新的；
+    旧口径 ``(today - latest).days`` 会算出「滞后 3 天 / stale」把卡片染红。
+    """
+
+    # 周五 11-06 是「数据本应更新到」的最近交易日；11-07/08 是周末。
+    REFERENCE = date(2026, 11, 6)
+    CALENDAR = {
+        date(2026, 11, 2): True,
+        date(2026, 11, 3): True,
+        date(2026, 11, 4): True,
+        date(2026, 11, 5): True,
+        date(2026, 11, 6): True,
+        date(2026, 11, 7): False,
+        date(2026, 11, 8): False,
+        date(2026, 11, 9): True,
+        date(2026, 11, 10): True,
+    }
 
     def setUp(self):
         # 结果带 60 秒缓存，测试之间要清掉，否则第二个用例读到上一个的快照
         from views import freshness_view
         freshness_view._reset_cache()
 
-    def _collect(self, latest):
+    def _collect(self, latest, *, reference=None, calendar=None,
+                 calendar_error=None, force=False):
         class Conn:
             def execute(self, sql, params=None):
                 return [(latest,)]
 
+        calendar = self.CALENDAR if calendar is None else calendar
+        published = patch(
+            'views.freshness_view.get_published_calendar',
+            side_effect=RuntimeError(calendar_error) if calendar_error else None,
+            return_value=None if calendar_error else calendar,
+        )
         with patch('db.db_pool.get_conn', return_value=Conn()), \
-             patch('db.db_pool.put_conn'):
+             patch('db.db_pool.put_conn'), \
+             patch('views.freshness_view.latest_trading_day',
+                   return_value=reference or self.REFERENCE), \
+             published, \
+             patch('views.freshness_view.get_projected_days', return_value=set()):
             from views.freshness_view import collect_freshness
-            return collect_freshness()
+            return collect_freshness(force=force)
 
-    def test_recent_date_is_ok(self):
-        from datetime import date, timedelta
-        items = self._collect(date.today() - timedelta(days=1))
-        self.assertEqual(items['stock_daily']['state'], 'ok')
+    def test_data_at_latest_trading_day_is_fresh_even_on_monday(self):
+        # 截屏场景：日历天差 3 天，但中间全是周末，一个交易日都没缺。
+        items = self._collect(self.REFERENCE)
+        entry = items['stock_daily']
+        self.assertEqual(entry['lag_days'], 0)
+        self.assertEqual(entry['state'], 'ok')
+        self.assertEqual(entry['lag_unit'], 'trading_day')
+        self.assertEqual(entry['reference'], '2026-11-06')
+        for table in ('index_daily', 'etf_daily', 'sw_index'):
+            self.assertEqual(items[table]['lag_days'], 0)
+            self.assertEqual(items[table]['state'], 'ok')
+
+    def test_holiday_does_not_count_as_lag(self):
+        holiday_calendar = dict(self.CALENDAR)
+        holiday_calendar[date(2026, 11, 5)] = False  # 法定休市
+        # 11-04 → 11-06 之间只差 11-06 一个开市日
+        items = self._collect(date(2026, 11, 4), calendar=holiday_calendar)
         self.assertEqual(items['stock_daily']['lag_days'], 1)
+        self.assertEqual(items['stock_daily']['state'], 'ok')
 
-    def test_lag_beyond_double_sla_is_stale(self):
-        from datetime import date, timedelta
+    def test_multiple_trading_days_behind_is_stale(self):
+        # 11-02 → 11-06 差 4 个交易日，超过 SLA 两倍（2）
+        items = self._collect(date(2026, 11, 2))
+        entry = items['stock_daily']
+        self.assertEqual(entry['lag_days'], 4)
+        self.assertEqual(entry['state'], 'stale')
+
+    def test_one_trading_day_behind_stays_within_sla(self):
+        items = self._collect(date(2026, 11, 5))
+        self.assertEqual(items['stock_daily']['lag_days'], 1)
+        self.assertEqual(items['stock_daily']['state'], 'ok')
+
+    def test_low_frequency_tables_keep_calendar_day_semantics(self):
         items = self._collect(date.today() - timedelta(days=5))
-        # 日线 SLA 1 天，超两倍即 stale；复权因子 SLA 7 天仍算 ok
-        self.assertEqual(items['stock_daily']['state'], 'stale')
-        self.assertEqual(items['fq_factor']['state'], 'ok')
+        entry = items['fq_factor']
+        self.assertEqual(entry['lag_days'], 5)  # 日历天，不是交易日
+        self.assertEqual(entry['lag_unit'], 'calendar_day')
+        self.assertEqual(entry['state'], 'ok')  # SLA 7 天
+
+    def test_calendar_unavailable_falls_back_to_weekdays(self):
+        # 基准日设为周一 11-09、数据停在周五 11-06：只数工作日 → 1 天，
+        # 不会把周六周日算进去（日历天数会是 3）。
+        items = self._collect(
+            date(2026, 11, 6), reference=date(2026, 11, 9),
+            calendar_error='clickhouse down',
+        )
+        self.assertEqual(items['stock_daily']['lag_days'], 1)
 
     def test_empty_table_reports_empty(self):
         items = self._collect(None)
         self.assertEqual(items['stock_daily']['state'], 'empty')
 
     def test_result_is_cached_for_a_minute(self):
-        from datetime import date, timedelta
-        first = self._collect(date.today() - timedelta(days=1))
+        first = self._collect(date(2026, 11, 6))
         # 数据变了但缓存未过期：仍然返回上一份快照，避免每 3 秒查 7 张表
-        second = self._collect(date.today() - timedelta(days=5))
+        second = self._collect(date(2026, 11, 2))
         self.assertEqual(first['stock_daily']['latest'], second['stock_daily']['latest'])
 
     def test_endpoint_returns_items(self):
-        from datetime import date
         class Conn:
             def execute(self, sql, params=None):
-                return [(date.today(),)]
+                return [(date(2026, 11, 6),)]
 
         with patch('db.db_pool.get_conn', return_value=Conn()), \
-             patch('db.db_pool.put_conn'):
+             patch('db.db_pool.put_conn'), \
+             patch('views.freshness_view.latest_trading_day',
+                   return_value=self.REFERENCE), \
+             patch('views.freshness_view.get_published_calendar',
+                   return_value=self.CALENDAR), \
+             patch('views.freshness_view.get_projected_days', return_value=set()), \
+             patch('views.freshness_view.cached_listing_dates',
+                   return_value={}), \
+             patch('views.freshness_view.start_collection', return_value=False):
             response = APIClient().get('/api/stocks/data/freshness')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['success'])
@@ -860,12 +930,37 @@ class EtfCoverageTests(SimpleTestCase):
             return collect_etf_coverage()
 
     def test_missing_history_is_stale(self):
-        # 上市日 2013-01-01，库里起点 2016-10-10：中间那段历史是空的
+        # 上市日 2013-01-01，库里起点 2021-03-01：2020 后的回测区间缺了一段
         coverage = self._collect(
-            [('510300', date(2016, 10, 10), date(2026, 10, 26))],
+            [('510300', date(2021, 3, 1), date(2026, 10, 26))],
             listing={'510300': '2013-01-01'},
         )
         self.assertEqual(coverage['total'], 1)
+        self.assertEqual(coverage['covered'], 0)
+        self.assertEqual(coverage['missing'], 1)
+        self.assertEqual(coverage['state'], 'stale')
+
+    def test_history_gap_before_2020_is_not_missing(self):
+        """早期全量回填批次起点 2016-11-14 造成的历史缺口不影响 2020 后回测。
+
+        实测有 112 只 2010~2016 上市的老 ETF 都是这种形态，页面报「缺历史」
+        会让人误以为回测数据有问题。
+        """
+        coverage = self._collect(
+            [('510300', date(2016, 11, 14), date(2026, 11, 12))],
+            listing={'510300': '2013-01-01'},
+        )
+        self.assertEqual(coverage['total'], 1)
+        self.assertEqual(coverage['covered'], 1)
+        self.assertEqual(coverage['missing'], 0)
+        self.assertEqual(coverage['state'], 'ok')
+
+    def test_gap_starting_after_2020_is_missing(self):
+        """库里起点晚于 2020-01-01 且不是新上市，回测区间确实缺一段。"""
+        coverage = self._collect(
+            [('510300', date(2022, 5, 6), date(2026, 10, 26))],
+            listing={'510300': '2013-01-01'},
+        )
         self.assertEqual(coverage['covered'], 0)
         self.assertEqual(coverage['missing'], 1)
         self.assertEqual(coverage['state'], 'stale')
@@ -921,13 +1016,14 @@ class EtfCoverageTests(SimpleTestCase):
     def test_result_is_cached(self):
         first = [('510300', date(2016, 10, 10), date(2026, 10, 26))]
         listing = {'510300': '2013-01-01'}
-        self._collect(first, listing=listing)
+        first_result = self._collect(first, listing=listing)
         # 第二次查询换数据，缓存期内仍返回第一份
         coverage = self._collect(
             [('510300', date(2026, 1, 1), date(2026, 10, 26))],
             listing={'510300': '2026-01-01'},
         )
-        self.assertEqual(coverage['covered'], 0)
+        self.assertEqual(coverage['covered'], first_result['covered'])
+        self.assertEqual(coverage['missing'], first_result['missing'])
 
 
 class LoadJobRecoveryTests(TestCase):

@@ -768,3 +768,24 @@ class ArchiveJobRetryView(APIView):
         )
         _launch_archive_job(new_id)
         return JsonResponse({"success": True, "job": _job_payload(job)}, status=202)
+
+
+class ArchiveWorkspaceCleanupView(APIView):
+    """预览或执行 backup_exports 工作目录的保留期清理。
+
+    GET 只给计划（dry_run），POST 才真正删除。删除不可逆，因此默认预览，
+    且只删明确处于终态并超过保留期的目录；活跃/待恢复/未知状态一律保留。
+    """
+
+    def get(self, request):
+        from stocks.archive_workspace_cleanup import cleanup_workspaces
+
+        return JsonResponse({"success": True, "dry_run": True,
+                             "stats": cleanup_workspaces(dry_run=True)})
+
+    def post(self, request):
+        from stocks.archive_workspace_cleanup import cleanup_workspaces
+
+        stats = cleanup_workspaces(dry_run=False)
+        return JsonResponse({"success": stats.get('errors', 0) == 0,
+                             "dry_run": False, "stats": stats})

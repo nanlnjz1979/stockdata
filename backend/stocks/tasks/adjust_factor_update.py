@@ -75,6 +75,19 @@ def _normalize_requested_codes(value) -> list[str]:
 
 
 
+def _is_suspended_today(code: str) -> bool:
+    """判断该股票今天是否停牌；判定失败时返回 False（不跳过）。"""
+    from datetime import date as _date
+
+    try:
+        from stocks import suspension
+
+        return suspension.is_suspended(str(code or '').strip(), trade_date=_date.today())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[复权因子] 停牌判定失败 code=%s: %s", code, exc)
+        return False
+
+
 class AdjustFactorTask(BaseTask):
     """复权因子刷新（队列任务，与 INDEX_Update 同一套模式）。
 
@@ -160,6 +173,15 @@ class AdjustFactorTask(BaseTask):
             logger.error("[复权因子任务] 缺少 code: %s", params)
             self.record_error(f"缺少 code 参数: {params}")
             return False
+
+        # 停牌股当天没有成交，复权因子也没有新变化可抓。跳过它，避免
+        # 「所有数据源都返回空」被判成失败后反复重试（2026-11-06 实测
+        # 688121/688146/688147/002588 等停牌股在复权因子链路上失败）。
+        if _is_suspended_today(code):
+            logger.info("[复权因子] %s 停牌，跳过抓取", code)
+            self.no_new_data = True
+            return True
+
         from views.adjust_factor_views import fetch_adjust_factor_csv
 
         success, _count, error = fetch_adjust_factor_csv(code)

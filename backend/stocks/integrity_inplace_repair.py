@@ -27,8 +27,14 @@ logger = logging.getLogger(__name__)
 _TABLE = 'stock_daily'
 _CODE_RE = re.compile(r'^\d{6}(\.SI)?$')
 
-# 明确越界、可安全删除的条件
-BAD_PRICE_CONDITION = "(open <= 0 OR close <= 0 OR high <= 0 OR low <= 0 OR high < low)"
+# 明确越界、可安全删除的条件。
+# 与 IntegrityScanTask 的 bad_open / bad_close 判定保持一致：巡检会报
+# open/close 落在 [low, high] 之外的行，原地修复必须能删掉同类脏行，
+# 否则「巡检报警 → 点修复」会出现「报了却删不掉」的死循环。
+BAD_PRICE_CONDITION = (
+    "(open <= 0 OR close <= 0 OR high <= 0 OR low <= 0 OR high < low "
+    "OR open < low OR open > high OR close < low OR close > high)"
+)
 
 
 def _valid_codes(codes: Iterable[str]) -> List[str]:

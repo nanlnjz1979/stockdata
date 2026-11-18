@@ -31,6 +31,7 @@ BASELINE_API_ROUTES = {
     "api/stocks/update/incremental/generate": "IncrementalTaskGenerateView",
     "api/stocks/update/index/full": "IndexFullGenerateView",
     "api/stocks/update/index/incremental": "IndexIncrementalGenerateView",
+    "api/stocks/update/core-incremental/generate": "CoreIncrementalGenerateView",
     "api/stocks/update/queue/pause": "QueueUpdatePauseView",
     "api/stocks/update/queue/resume": "QueueUpdateResumeView",
     "api/stocks/update/queue/stop": "QueueUpdateStopView",
@@ -71,6 +72,7 @@ BASELINE_API_ROUTES = {
     "api/stocks/integrity/runs/<int:run_id>/repair": "IntegrityRunRepairView",
     "api/stocks/integrity/trend": "IntegrityTrendView",
     "api/stocks/data/daily": "DailyDataView",
+    "api/stocks/trading-calendar/days": "TradingCalendarDaysView",
     "api/stocks/trading-calendar": "TradingCalendarView",
     "api/stocks/data/index/daily": "IndexDailyDataView",
     "api/stocks/data/index/summary": "IndexDailySummaryView",
@@ -78,6 +80,10 @@ BASELINE_API_ROUTES = {
     "api/stocks/data/basic/sz": "StocksSZView",
     "api/stocks/data/basic/bj": "StocksBJView",
     "api/stocks/data/heatmap": "HeatmapDataView",
+    # 2026-11-06 新增：停牌名单（新浪实时行情识别「当天零成交」的股票），
+    # 供下载链路跳过停牌股，并支持手工重采。
+    "api/stocks/suspension": "SuspensionListView",
+    "api/stocks/suspension/sync": "SuspensionSyncView",
     "api/stocks/delisted": "DelistedListView",
     "api/stocks/delisted/summary": "DelistedSummaryView",
     "api/stocks/delisted/candidates": "DelistedCandidatesView",
@@ -105,6 +111,9 @@ BASELINE_API_ROUTES = {
     "api/stocks/sw/index/update": "SWIndexUpdateStartView",
     "api/stocks/sw/index/status": "SWIndexUpdateStatusView",
     "api/stocks/sw/index/stop": "SWIndexUpdateStopView",
+    # 2026-11-15 新增：申万行业拥挤度只读查询（Helix 消费，私网访问）。
+    "api/stocks/sw/congestion": "SwCongestionView",
+    "api/stocks/sw/congestion/refresh": "SwCongestionRefreshView",
     "api/restore/get_stock_files/": "GetRestoreStockFiles",
     "api/restore/process/": "RestoreStockData",
     "api/restore/process_all/": "RestoreStockAllData",
@@ -112,6 +121,11 @@ BASELINE_API_ROUTES = {
     "api/restore/run_pipeline/": "RunDailyLoadPipeline",
     "api/restore/load_pending/": "PendingLoadView",
     "api/restore/pipeline/status": "MergeStockMergeStatus",
+    # 2026-11-06 新增：停牌名单查询与手工重采。
+    # 停牌股永远抓不到行情，停牌名单让增量生成阶段直接跳过它们，
+    # 避免同一只停牌股反复失败、反复重试产生重复任务。
+    "api/stocks/suspension": "SuspensionListView",
+    "api/stocks/suspension/sync": "SuspensionSyncView",
     "api/stocks/update/adjust_factor/generate": "AdjustFactorGenerateView",
     "api/stocks/update/financial_data/generate": "FinancialDataGenerateView",
     "api/stocks/update/financial_data/status": "FinancialDataStatusView",
@@ -131,6 +145,7 @@ BASELINE_API_ROUTES = {
     "api/data-archives/datasets": "ArchiveDatasetListView",
     "api/data-archives/jobs": "ArchiveJobListCreateView",
     "api/data-archives/jobs/cleanup": "ArchiveJobCleanupView",
+    "api/data-archives/workspaces/cleanup": "ArchiveWorkspaceCleanupView",
     "api/data-archives/jobs/<str:job_id>": "ArchiveJobDetailView",
     "api/data-archives/jobs/<str:job_id>/manifest": "ArchiveJobManifestView",
     "api/data-archives/jobs/<str:job_id>/retry": "ArchiveJobRetryView",

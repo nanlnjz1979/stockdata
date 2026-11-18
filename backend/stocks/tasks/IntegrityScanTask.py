@@ -50,12 +50,49 @@ MAX_DATE_GAP_DAYS = 3
 # 最新数据日期落后最近交易日超过该天数记为"更新不及时"
 STALE_DAYS_THRESHOLD = 10
 
+# 巡检只覆盖 2020-01-01 之后的行情：更早的日线既不复权规范化、也无涨跌停，
+# 对回测没有价值，纳入检查只会产生大量「历史形态」告警。格式类检查不受影响。
+MIN_SCAN_DATE = date(2020, 1, 1)
+
 STATUS_COMPLETE = 'complete'
 STATUS_PARTIAL = 'partial'
 STATUS_MISSING = 'missing'
+# 已解释：停牌 / 退市导致的「预期内没有数据」，不算缺陷
+STATUS_SUSPENDED = 'suspended'
+STATUS_DELISTED = 'delisted'
 
 SEVERITY_WARNING = 'warning'
 SEVERITY_FAILED = 'failed'
+# 已解释项的严重度：不进 warning / failed 计数，单独累计到 explained
+SEVERITY_INFO = 'info'
+
+# 停牌证据回看窗口：巡检只看最近 3 年的停牌事实。更早的停牌对「现在缺不缺
+# 数据」没有解释力，却会把一次巡检的预加载撑到几十万行。
+SUSPENSION_LOOKBACK_DAYS = 365 * 3
+
+# 只解释「没数据 / 缺口 / 滞后」，值域类问题不受停牌影响
+EXPLAINED_ISSUE_CODES = {
+    'suspended_no_data',
+    'suspended_gap',
+    'suspended_stale',
+    'delisted_no_data',
+    'delisted_stale',
+}
+
+# 证据来源的中文名，直接拼进 finding 消息，前端不必再维护一份映射
+SOURCE_LABELS = {
+    'sina_spot': '实时快照',
+    'eastmoney_tfp': '东财停复牌公告',
+    'manual': '人工登记',
+    'inferred_no_trade': '无成交名单',
+    # 弱证据来自独立的 stock_daily_gap 表，不是停牌事实
+    'inferred_gap': '行情缺口（弱证据）',
+}
+
+# 确认停牌事实（强证据）。其余来源一律按弱证据处理，逐日判定不得混组。
+STRONG_SOURCES = frozenset({
+    'sina_spot', 'eastmoney_tfp', 'manual', 'inferred_no_trade',
+})
 
 # 单例控制器：同一时刻只允许一次巡检在跑
 _ctrl = {
@@ -286,13 +323,76 @@ def _missing_codes(conn, source_table: str, limit: int = _MISSING_CODES_LIMIT) -
     return codes
 
 
+# 一次 IN 查询里最多放多少 (code, date) 对，避免 SQL 过长
+_SUSPENSION_CONFLICT_BATCH = 1500
+# 冲突样本里最多回传多少个「代码 日期」，供前端定位
+_SUSPENSION_CONFLICT_SAMPLE_LIMIT = 20
+
+
+def _suspension_conflict_summary(
+    conn, window_start: date, latest_open: date,
+) -> tuple:
+    """反向校验：登记为「确认停牌」的交易日，日线里不该有成交。
+
+    2026-11-08 实测：东财停复牌事件的「停牌截止时间 / 预计复牌时间」是申报
+    值，实际提前复牌时按区间展开会多出几天（2020 年以来 6,972 行事实里有
+    14 行日线仍有成交）。这类行若被当成停牌，会把真实有成交的日子解释成
+    「没数据属预期」。巡检原本只会「用停牌解释日线缺口」，缺少这个反向视角。
+
+    只做**数据集级报告**，不改个股 finding 判定：单条数据口径差异不足以推翻
+    整只股票的巡检结论，但必须让运维看得见。失败向上抛，由调用方兜底降级。
+
+    Returns:
+        ``(冲突行数, 冲突代码样本, ['代码 日期', ...] 样本)``
+    """
+    from stocks.models import StockSuspension
+
+    pairs = [
+        (str(code), day.isoformat() if hasattr(day, 'isoformat') else str(day))
+        for code, day in (
+            StockSuspension.objects
+            .filter(
+                source__in=StockSuspension.CONFIRMED_SOURCES,
+                trade_date__gte=window_start,
+                trade_date__lte=latest_open,
+            )
+            .values_list('code', 'trade_date')
+        )
+    ]
+    if not pairs:
+        return 0, [], []
+
+    sql = """SELECT code, toString(toDate(date)) AS d
+             FROM stock_daily FINAL
+             WHERE date >= %(start)s
+               AND (code, toDate(date)) IN %(pairs)s
+             GROUP BY code, d
+             HAVING sum(volume) > 0"""
+    conflicts: List[tuple] = []
+    for offset in range(0, len(pairs), _SUSPENSION_CONFLICT_BATCH):
+        rows = conn.execute(sql, {
+            'start': window_start.isoformat(),
+            'pairs': pairs[offset:offset + _SUSPENSION_CONFLICT_BATCH],
+        }) or []
+        conflicts.extend((str(row[0]), str(row[1])) for row in rows)
+
+    codes = sorted({code for code, _day in conflicts})
+    examples = sorted(f'{code} {day}' for code, day in conflicts)
+    return (
+        len(conflicts),
+        codes[:_SUSPENSION_CONFLICT_SAMPLE_LIMIT],
+        examples[:_SUSPENSION_CONFLICT_SAMPLE_LIMIT],
+    )
+
+
 def _check_cross_table(conn, calendar: Optional[Dict],
                        latest_open: Optional[date]) -> Optional[dict]:
     """跨表一致性检查（数据集级，一次巡检跑一次）。
 
-    检查项：未来数据泄漏 / 复权覆盖不足 / 行业归属缺失 / 成份股缺失。
+    检查项：未来数据泄漏 / 复权覆盖不足 / 复权因子时效 / ETF 与指数日线时效 /
+    行业归属缺失 / 成份股缺失 / **停牌事实与日线成交冲突**。
     返回单条 finding（代码为 DATASET_CODE）；全部通过时返回 None。
-    判定严重度对齐 dataset_quality：未来数据为阻断（failed），覆盖/归属为警告。
+    判定严重度对齐 dataset_quality：未来数据为阻断（failed），其余为警告。
     """
     issues = []
 
@@ -392,6 +492,32 @@ def _check_cross_table(conn, calendar: Optional[Dict],
     except Exception as exc:
         logger.warning("[巡检] 成份股检查失败: %s", exc)
 
+    # 5. 停牌事实与日线成交冲突：确认停牌的交易日不该在 stock_daily 中有成交。
+    # 与上面几项一样是「只报告、不阻断」的数据集级检查；SQLite / ClickHouse
+    # 任一不可用都只记日志，不能让整轮巡检失败。
+    if latest_open:
+        try:
+            conflict_count, conflict_codes, conflict_examples = (
+                _suspension_conflict_summary(
+                    conn,
+                    latest_open - timedelta(days=SUSPENSION_LOOKBACK_DAYS),
+                    latest_open,
+                )
+            )
+            if conflict_count:
+                issues.append({
+                    'code': 'suspension_daily_conflict',
+                    'message': (
+                        f'{conflict_count} 个「确认停牌」交易日在 stock_daily 中'
+                        f'仍有成交，停牌事件截止时间可能过度展开'
+                    ),
+                    'count': conflict_count,
+                    'codes': conflict_codes,
+                    'examples': conflict_examples,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[巡检] 停牌事实与日线成交冲突检查失败: %s", exc)
+
     if not issues:
         return None
 
@@ -446,8 +572,294 @@ def _normalize_days(rows) -> List[date]:
     return sorted(set(days))
 
 
+def _load_delisted_codes() -> set:
+    """已确认退市的代码集合。
+
+    退市股永远没有行情，停牌解释会把「本该报」的问题洗成「已解释」，因此退市
+    判断优先于停牌。读不出来时返回空集：宁可多报，不可漏报。
+    """
+    try:
+        from stocks.models import DelistedStock
+
+        return {
+            item.code
+            for item in DelistedStock.objects.filter(
+                status=DelistedStock.STATUS_CONFIRMED
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[巡检] 读取退市登记表失败，退市解释未生效: %s", exc)
+        return set()
+
+
+def _load_suspension_map(
+    window_start: Optional[date],
+    latest_open: Optional[date],
+    codes: Optional[List[str]] = None,
+) -> Dict[str, Dict[date, str]]:
+    """一次载入窗口内的停牌解释 ``{code: {trade_date: source}}``。
+
+    巡检热路径必须零网络、零逐股查询：这里只有两条 SQLite 查询，之后全在内存
+    里比对。2026-11-08 起分两类证据：
+
+    - ``StockSuspension``：确认停牌事实（新浪观测 / 东财公告 / 人工），强证据；
+    - ``StockDailyGap``：日线中间缺口，标成 ``inferred_gap`` 弱证据，只用来
+      把「疑似停牌」和真漏洞区分开，**不参与下载跳过**。
+
+    同一 ``(code, day)`` 两类都命中时确认事实优先。
+    """
+    from stocks.models import StockDailyGap, StockSuspension
+
+    code_set = set(codes) if codes is not None else None
+    out: Dict[str, Dict[date, str]] = {}
+    try:
+        qs = StockSuspension.objects.filter(
+            source__in=StockSuspension.CONFIRMED_SOURCES,
+        )
+        if window_start:
+            qs = qs.filter(trade_date__gte=window_start)
+        if latest_open:
+            qs = qs.filter(trade_date__lte=latest_open)
+        for code, day, source in qs.values_list('code', 'trade_date', 'source'):
+            code = str(code)
+            if code_set is not None and code not in code_set:
+                continue
+            out.setdefault(code, {})[day] = source
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[巡检] 读取确认停牌事实失败，停牌解释未生效: %s", exc)
+        # 不能提前 return：弱证据分支仍要独立尝试。否则主表一次查询抖动
+        # 会把整轮巡检的停牌解释全部清空，所有缺失交易日都被报成 date_gap。
+        # 这里保持 out 现状（此时为空），继续走下面的独立兜底。
+
+    # 缺口表是弱证据，单独兜底：它失败不能连累上面已经加载好的确认事实。
+    # 否则一次 SQLite 抖动就会把几千个真实停牌日全部误报成 date_gap
+    # （「停牌的数据被判成缺数据」正是这里最怕出现的回归）。
+    try:
+        gaps = StockDailyGap.objects.all()
+        if window_start:
+            gaps = gaps.filter(trade_date__gte=window_start)
+        if latest_open:
+            gaps = gaps.filter(trade_date__lte=latest_open)
+        for code, day in gaps.values_list('code', 'trade_date'):
+            code = str(code)
+            if code_set is not None and code not in code_set:
+                continue
+            out.setdefault(code, {}).setdefault(day, 'inferred_gap')
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[巡检] 读取行情缺口登记失败，弱解释未生效: %s", exc)
+    return out
+
+
+def _lookup_suspension_days(code: str, days) -> Dict[date, str]:
+    """按需补查某只股票指定日期的停牌来源。
+
+    历史缺口可能早于预加载窗口（3 年），逐股按日期查走 ``(code, trade_date)``
+    索引，每次只回传命中的几行，不必把几十万行历史事实常驻内存。
+    SQLite 的绑定参数上限是 999，这里按 400 一批切开。
+    """
+    from stocks.models import StockDailyGap, StockSuspension
+
+    found: Dict[date, str] = {}
+    ordered = list(days or ())
+    for start in range(0, len(ordered), 400):
+        chunk = ordered[start:start + 400]
+        # 确认事实与弱证据各自独立兜底：任一条查询失败都不能连累另一条，
+        # 更不能让「已加载的确认事实」被清掉。
+        try:
+            found.update(
+                StockSuspension.objects
+                .filter(code=code, trade_date__in=chunk,
+                        source__in=StockSuspension.CONFIRMED_SOURCES)
+                .values_list('trade_date', 'source')
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[巡检] 补查确认停牌事实失败 code=%s: %s", code, exc)
+        # 缺口表是弱证据；只在确认事实没命中时补上。它失败不影响已确认事实。
+        try:
+            for day in (
+                StockDailyGap.objects
+                .filter(code=code, trade_date__in=chunk)
+                .values_list('trade_date', flat=True)
+            ):
+                found.setdefault(day, 'inferred_gap')
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[巡检] 补查行情缺口登记失败 code=%s: %s", code, exc)
+    return found
+
+
+def _trailing_days(calendar: Optional[Dict], after: Optional[date],
+                   latest_open: Optional[date]) -> Optional[List[date]]:
+    """返回 ``(after, latest_open]`` 内的开市日；日历不可用时返回 None。"""
+    if not calendar or after is None or latest_open is None:
+        return None
+    return sorted(
+        day for day, is_open in calendar.items()
+        if is_open and after < day <= latest_open
+    )
+
+
+def _explained_severity(sources) -> str:
+    """按证据强度判定已解释项的严重度：**全强才降级**。
+
+    旧实现用 ``any(...)``：一组日期里只要有 1 天是公告确认，其余几百天行情
+    缺口弱推断就跟着被判 ``info``，整条消息写成「均为停牌…属预期」，把真实
+    数据漏洞伪装成预期现象。这里改成「只要掺进一条弱证据，整组保留 warning」，
+    与 ``_gap_issues()`` 的逐日拆组互为兜底。
+    """
+    items = list(sources or ())
+    if items and all(source in STRONG_SOURCES for source in items):
+        return SEVERITY_INFO
+    return SEVERITY_WARNING
+
+
+def _source_text(sources) -> str:
+    """把证据来源拼成可读文本，例如「实时快照/无成交名单」。"""
+    labels = [SOURCE_LABELS.get(source, str(source)) for source in sources or ()]
+    return '/'.join(labels)
+
+
+def _date_span(dates) -> str:
+    """把日期列表压成「首 ~ 尾」或短列表，避免 finding 消息过长。"""
+    ordered = sorted(str(day) for day in dates or ())
+    if not ordered:
+        return ''
+    if len(ordered) == 1:
+        return ordered[0]
+    if len(ordered) <= 3:
+        return '、'.join(ordered)
+    return f'{ordered[0]} ~ {ordered[-1]}'
+
+
+def _gap_issues(missing_dates: List[str],
+                suspended: Dict[date, str]) -> List[dict]:
+    """逐日判定，把缺失交易日拆成「真缺口 / 强证据 / 弱证据」三类 issue。
+
+    强弱证据必须分开成组：旧实现把整组 sources 取并集交给
+    ``_explained_severity()``，只要组内掺进 1 天公告确认，其余几百天行情缺口
+    弱推断就一起被写成「均为停牌…属预期」。现在强证据组写「属预期 / 已排除」，
+    弱证据组写「疑似停牌…待核实」，两条都用 ``suspended_gap`` code，补数链路与
+    前端遍历逻辑不用改。
+    """
+    if not missing_dates:
+        return []
+    remaining: List[str] = []
+    strong: List[str] = []
+    weak: List[str] = []
+    for text in missing_dates:
+        source = suspended.get(_as_date(text))
+        if source is None:
+            remaining.append(text)
+        elif source in STRONG_SOURCES:
+            strong.append(text)
+        else:
+            weak.append(text)
+
+    issues: List[dict] = []
+    if remaining:
+        issues.append({
+            'code': 'date_gap',
+            'message': f'缺失交易日 {len(remaining)} 天',
+            'dates': remaining,
+        })
+    for dates, is_strong in ((strong, True), (weak, False)):
+        if not dates:
+            continue
+        sources = sorted({suspended[_as_date(text)] for text in dates})
+        detail = f'（{_source_text(sources)}：{_date_span(dates)}）'
+        if is_strong:
+            message = (
+                f'缺失的 {len(dates)} 天均为停牌{detail}，属预期'
+                if not remaining
+                else f'另有 {len(dates)} 天为停牌{detail}，已排除'
+            )
+        else:
+            # 只有前后日线包夹，分不清「停牌」和「数据源漏数」，不能说属预期
+            message = (
+                f'缺失的 {len(dates)} 天疑似停牌（行情缺口）{detail}，待核实'
+                if not remaining
+                else f'另有 {len(dates)} 天疑似停牌（行情缺口）{detail}，待核实'
+            )
+        issues.append({
+            'code': 'suspended_gap',
+            'message': message,
+            'dates': dates,
+            'sources': sources,
+            'evidence_level': 'strong' if is_strong else 'weak',
+        })
+    return issues
+
+
+def _resolve_status(issues: List[dict], *, is_delisted: bool = False,
+                    fallback: str = STATUS_PARTIAL) -> tuple:
+    """根据 issues 判定 finding 的状态与严重度。
+
+    只有「剩下的问题全部能被停牌/退市解释」才降级为已解释；退市股若还留着真
+    缺口（``date_gap``），仍然是警告——退市只解释「以后没数据」，不解释历史漏洞。
+    """
+    failed_codes = {'bad_price', 'bad_range', 'bad_trade', 'bad_open', 'bad_close'}
+    if any(issue['code'] in failed_codes for issue in issues):
+        return fallback, SEVERITY_FAILED
+    if issues and all(issue['code'] in EXPLAINED_ISSUE_CODES for issue in issues):
+        if is_delisted or any(
+            str(issue['code']).startswith('delisted_') for issue in issues
+        ):
+            return STATUS_DELISTED, SEVERITY_INFO
+        sources = [
+            source
+            for issue in issues
+            for source in (issue.get('sources') or [])
+        ]
+        return STATUS_SUSPENDED, _explained_severity(sources)
+    return fallback, SEVERITY_WARNING
+
+
+def _suspension_coverage(calendar: Optional[Dict], window_start: Optional[date],
+                         latest_open: Optional[date]) -> dict:
+    """统计窗口内停牌事实的覆盖天数，说明「已解释」有多可信。"""
+    if not calendar or not window_start or not latest_open:
+        return {}
+    from stocks.models import StockSuspensionSyncRun
+
+    days = {
+        day for day, is_open in calendar.items()
+        if is_open and window_start <= day <= latest_open
+    }
+    if not days:
+        return {}
+    try:
+        rows = (
+            StockSuspensionSyncRun.objects
+            .filter(
+                status=StockSuspensionSyncRun.STATUS_SUCCESS,
+                trade_date__gte=window_start,
+                trade_date__lte=latest_open,
+            )
+            .values_list('trade_date', 'source')
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[巡检] 读取停牌覆盖记录失败: %s", exc)
+        return {}
+    observed, inferred = set(), set()
+    for day, source in rows:
+        if source == StockSuspensionSyncRun.SOURCE_SINA:
+            observed.add(day)
+        elif source == StockSuspensionSyncRun.SOURCE_INFERRED:
+            inferred.add(day)
+        # eastmoney_tfp 的覆盖记录是「全表回填水位线」一条汇总记录，
+        # 不是逐日采集覆盖，故不参与这里的逐日统计。
+    observed &= days
+    inferred = (inferred & days) - observed
+    return {
+        'observed': len(observed),
+        'inferred': len(inferred),
+        'missing': len(days - observed - inferred),
+    }
+
+
 def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
-               latest_open: Optional[date]) -> Optional[dict]:
+               latest_open: Optional[date],
+               suspension_map: Optional[Dict[str, Dict[date, str]]] = None,
+               delisted: Optional[set] = None) -> Optional[dict]:
     """检查单只股票，返回 finding dict；无问题时返回 None。
 
     注意：`stock_daily` 是 `ReplacingMergeTree(_version)`，物理表在后台合并前，
@@ -455,15 +867,53 @@ def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
     否则会把未合并的历史版本当成真实数据（记录数虚高、值域误报）。
     """
     issues = []
+    suspended = (suspension_map or {}).get(code) or {}
+    is_delisted = code in (delisted or set())
 
     # 记录数与日期范围（FINAL：按 (code,date) 去重后的逻辑行）
     result = conn.execute(
-        "SELECT COUNT(*), MIN(date), MAX(date) FROM stock_daily FINAL WHERE code = %(code)s",
-        {"code": code},
+        "SELECT COUNT(*), MIN(date), MAX(date) FROM stock_daily FINAL "
+        "WHERE code = %(code)s AND toDate(date) >= toDate(%(min_scan_date)s)",
+        {"code": code, "min_scan_date": MIN_SCAN_DATE.isoformat()},
     )
     count = int(result[0][0]) if result else 0
 
     if count == 0:
+        if is_delisted:
+            return {
+                'code': code,
+                'name': name,
+                'status': STATUS_DELISTED,
+                'severity': SEVERITY_INFO,
+                'total_records': 0,
+                'last_date': '',
+                'issues': [{
+                    'code': 'delisted_no_data',
+                    'message': '已确认退市，没有日数据属预期',
+                }],
+            }
+        if suspended:
+            sources = sorted(set(suspended.values()))
+            detail = f'（{_source_text(sources)}：{_date_span(suspended)}）'
+            return {
+                'code': code,
+                'name': name,
+                'status': STATUS_SUSPENDED,
+                'severity': _explained_severity(sources),
+                'total_records': 0,
+                'last_date': '',
+                'issues': [{
+                    'code': 'suspended_no_data',
+                    'message': (
+                        f'窗口内停牌 {len(suspended)} 天{detail}，没有日数据属预期'
+                        if _explained_severity(sources) == SEVERITY_INFO
+                        else f'窗口内疑似停牌 {len(suspended)} 天{detail}，没有日数据'
+                    ),
+                    'suspended_days': len(suspended),
+                    'last_suspended': max(suspended).isoformat(),
+                    'sources': sources,
+                }],
+            }
         return {
             'code': code,
             'name': name,
@@ -482,25 +932,57 @@ def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
     if latest_open and max_day < latest_open:
         lag = (latest_open - max_day).days
         if lag > STALE_DAYS_THRESHOLD:
-            issues.append({
-                'code': 'stale',
-                'message': f'数据更新不及时，最近数据日期为 {last_date_str}',
-                'lag_days': lag,
-            })
+            trailing = _trailing_days(calendar, max_day, latest_open)
+            covered = (
+                bool(trailing) and all(day in suspended for day in trailing)
+                if trailing is not None
+                else latest_open in suspended
+            )
+            if is_delisted:
+                issues.append({
+                    'code': 'delisted_stale',
+                    'message': f'已确认退市，最近数据日期为 {last_date_str}',
+                    'lag_days': lag,
+                })
+            elif covered:
+                trailing_sources = sorted({
+                    suspended[day] for day in (trailing or []) if day in suspended
+                })
+                label = (
+                    '停牌'
+                    if _explained_severity(trailing_sources) == SEVERITY_INFO
+                    else '疑似停牌（弱推断）'
+                )
+                detail = (
+                    f'（{_source_text(trailing_sources)}：'
+                    f'{_date_span(trailing or [])}）'
+                )
+                issues.append({
+                    'code': 'suspended_stale',
+                    'message': (
+                        f'此后连续{label}{detail}至最新交易日，'
+                        f'最近数据日期为 {last_date_str}'
+                    ),
+                    'lag_days': lag,
+                    'dates': [day.isoformat() for day in (trailing or [])],
+                    'sources': trailing_sources,
+                })
+            else:
+                issues.append({
+                    'code': 'stale',
+                    'message': f'数据更新不及时，最近数据日期为 {last_date_str}',
+                    'lag_days': lag,
+                })
 
     # 连续性
     days_result = conn.execute(
         "SELECT DISTINCT CAST(date AS DATE) AS date FROM stock_daily FINAL "
-        "WHERE code = %(code)s ORDER BY date",
-        {"code": code},
+        "WHERE code = %(code)s AND toDate(date) >= toDate(%(min_scan_date)s) "
+        "ORDER BY date",
+        {"code": code, "min_scan_date": MIN_SCAN_DATE.isoformat()},
     )
     missing_dates = _find_missing_dates(_normalize_days(days_result), calendar)
-    if missing_dates:
-        issues.append({
-            'code': 'date_gap',
-            'message': f'缺失交易日 {len(missing_dates)} 天',
-            'dates': missing_dates,
-        })
+    issues.extend(_gap_issues(missing_dates, suspended))
 
     # 值域/逻辑：一次聚合查询覆盖多种异常（FINAL：只看逻辑行）
     qa = conn.execute(
@@ -510,8 +992,9 @@ def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
              countIf(volume < 0 OR amount < 0) AS bad_trade,
              countIf(open < low OR open > high) AS bad_open,
              countIf(close < low OR close > high) AS bad_close
-           FROM stock_daily FINAL WHERE code = %(code)s""",
-        {"code": code},
+           FROM stock_daily FINAL WHERE code = %(code)s "
+           "AND toDate(date) >= toDate(%(min_scan_date)s)""",
+        {"code": code, "min_scan_date": MIN_SCAN_DATE.isoformat()},
     )
     if qa:
         bad_price, bad_range, bad_trade, bad_open, bad_close = [int(x) for x in qa[0]]
@@ -533,14 +1016,12 @@ def _check_one(conn, code: str, name: str, calendar: Optional[Dict],
     if not issues:
         return None
 
-    # 严重度：只有值域/逻辑类问题判 failed，其余（时效/连续性/重复）判 warning
-    failed_codes = {'bad_price', 'bad_range', 'bad_trade', 'bad_open', 'bad_close'}
-    severity = SEVERITY_FAILED if any(i['code'] in failed_codes for i in issues) else SEVERITY_WARNING
+    status, severity = _resolve_status(issues, is_delisted=is_delisted)
 
     return {
         'code': code,
         'name': name,
-        'status': STATUS_PARTIAL,
+        'status': status,
         'severity': severity,
         'total_records': count,
         'last_date': last_date_str,
@@ -586,7 +1067,7 @@ def _missing_dates_from_gaps(gaps, calendar: Optional[Dict]) -> List[str]:
 
 def _batch_stats_sql() -> str:
     """每批股票只扫描一次 FINAL，并一次算出所有值域指标。"""
-    return """SELECT
+    return f"""SELECT
         code,
         count() AS record_count,
         min(day) AS min_day,
@@ -603,6 +1084,7 @@ def _batch_stats_sql() -> str:
             open, high, low, close, volume, amount
         FROM stock_daily FINAL
         WHERE code IN %(codes)s
+          AND toDate(date) >= toDate('{MIN_SCAN_DATE.isoformat()}')
     )
     GROUP BY code"""
 
@@ -625,17 +1107,24 @@ def _batch_gap_sql() -> str:
             SELECT code, toDate(date) AS day
             FROM stock_daily FINAL
             WHERE code IN %(codes)s
+              AND toDate(date) >= toDate('{MIN_SCAN_DATE.isoformat()}')
         )
         GROUP BY code
     )"""
 
 
 def _check_batch(conn, codes: List[str], name_map: Dict[str, str],
-                 calendar: Optional[Dict], latest_open: Optional[date]) -> List[dict]:
+                 calendar: Optional[Dict], latest_open: Optional[date],
+                 suspension_map: Optional[Dict[str, Dict[date, str]]] = None,
+                 delisted: Optional[set] = None,
+                 suspension_lookup=None) -> List[dict]:
     """批量检查一组股票，返回有问题的 finding。
 
     与逐股检查保持同一口径：记录数、最新日期、缺失交易日和五类值域指标
     都从批量结果构造；没有返回行的股票视为没有数据。
+
+    ``suspension_lookup(code, days)`` 用于补查早于预加载窗口的停牌证据：历史
+    缺口可能落在 3 年窗口之外，全局预加载不覆盖，又不能为此常驻几十万行。
     """
     codes = [str(code) for code in (codes or [])]
     if not codes:
@@ -654,17 +1143,55 @@ def _check_batch(conn, codes: List[str], name_map: Dict[str, str],
     findings: List[dict] = []
     for code in codes:
         name = name_map.get(code, '')
+        suspended = (suspension_map or {}).get(code) or {}
+        is_delisted = code in (delisted or set())
         row = stats.get(code)
         if row is None:
-            findings.append({
-                'code': code,
-                'name': name,
-                'status': STATUS_MISSING,
-                'severity': SEVERITY_FAILED,
-                'total_records': 0,
-                'last_date': '',
-                'issues': [{'code': 'no_data', 'message': '没有找到日数据记录'}],
-            })
+            if is_delisted:
+                findings.append({
+                    'code': code,
+                    'name': name,
+                    'status': STATUS_DELISTED,
+                    'severity': SEVERITY_INFO,
+                    'total_records': 0,
+                    'last_date': '',
+                    'issues': [{
+                        'code': 'delisted_no_data',
+                        'message': '已确认退市，没有日数据属预期',
+                    }],
+                })
+            elif suspended:
+                sources = sorted(set(suspended.values()))
+                detail = f'（{_source_text(sources)}：{_date_span(suspended)}）'
+                findings.append({
+                    'code': code,
+                    'name': name,
+                    'status': STATUS_SUSPENDED,
+                    'severity': _explained_severity(sources),
+                    'total_records': 0,
+                    'last_date': '',
+                    'issues': [{
+                        'code': 'suspended_no_data',
+                        'message': (
+                            f'窗口内停牌 {len(suspended)} 天{detail}，没有日数据属预期'
+                            if _explained_severity(sources) == SEVERITY_INFO
+                            else f'窗口内疑似停牌 {len(suspended)} 天{detail}，没有日数据'
+                        ),
+                        'suspended_days': len(suspended),
+                        'last_suspended': max(suspended).isoformat(),
+                        'sources': sources,
+                    }],
+                })
+            else:
+                findings.append({
+                    'code': code,
+                    'name': name,
+                    'status': STATUS_MISSING,
+                    'severity': SEVERITY_FAILED,
+                    'total_records': 0,
+                    'last_date': '',
+                    'issues': [{'code': 'no_data', 'message': '没有找到日数据记录'}],
+                })
             continue
 
         count = int(row[0] or 0)
@@ -675,19 +1202,60 @@ def _check_batch(conn, codes: List[str], name_map: Dict[str, str],
         if latest_open and max_day and max_day < latest_open:
             lag = (latest_open - max_day).days
             if lag > STALE_DAYS_THRESHOLD:
-                issues.append({
-                    'code': 'stale',
-                    'message': f'数据更新不及时，最近数据日期为 {last_date_str}',
-                    'lag_days': lag,
-                })
+                trailing = _trailing_days(calendar, max_day, latest_open)
+                covered = (
+                    bool(trailing) and all(day in suspended for day in trailing)
+                    if trailing is not None
+                    else latest_open in suspended
+                )
+                if is_delisted:
+                    issues.append({
+                        'code': 'delisted_stale',
+                        'message': f'已确认退市，最近数据日期为 {last_date_str}',
+                        'lag_days': lag,
+                    })
+                elif covered:
+                    trailing_sources = sorted({
+                        suspended[day] for day in (trailing or []) if day in suspended
+                    })
+                    label = (
+                        '停牌'
+                        if _explained_severity(trailing_sources) == SEVERITY_INFO
+                        else '疑似停牌（弱推断）'
+                    )
+                    detail = (
+                        f'（{_source_text(trailing_sources)}：'
+                        f'{_date_span(trailing or [])}）'
+                    )
+                    issues.append({
+                        'code': 'suspended_stale',
+                        'message': (
+                            f'此后连续{label}{detail}至最新交易日，'
+                            f'最近数据日期为 {last_date_str}'
+                        ),
+                        'lag_days': lag,
+                        'dates': [day.isoformat() for day in (trailing or [])],
+                        'sources': trailing_sources,
+                    })
+                else:
+                    issues.append({
+                        'code': 'stale',
+                        'message': f'数据更新不及时，最近数据日期为 {last_date_str}',
+                        'lag_days': lag,
+                    })
 
         missing_dates = _missing_dates_from_gaps(gaps_by_code.get(code), calendar)
-        if missing_dates:
-            issues.append({
-                'code': 'date_gap',
-                'message': f'缺失交易日 {len(missing_dates)} 天',
-                'dates': missing_dates,
-            })
+        if missing_dates and suspension_lookup is not None:
+            unknown = [
+                day for day in (_as_date(text) for text in missing_dates)
+                if day is not None and day not in suspended
+            ]
+            if unknown:
+                try:
+                    suspended = {**suspended, **(suspension_lookup(code, unknown) or {})}
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[巡检] 补查停牌证据失败 code=%s: %s", code, exc)
+        issues.extend(_gap_issues(missing_dates, suspended))
 
         bad_price, bad_range, bad_trade, bad_open, bad_close = [
             int(value or 0) for value in row[3:8]
@@ -706,12 +1274,11 @@ def _check_batch(conn, codes: List[str], name_map: Dict[str, str],
         if not issues:
             continue
 
-        failed_codes = {'bad_price', 'bad_range', 'bad_trade', 'bad_open', 'bad_close'}
-        severity = SEVERITY_FAILED if any(i['code'] in failed_codes for i in issues) else SEVERITY_WARNING
+        status, severity = _resolve_status(issues, is_delisted=is_delisted)
         findings.append({
             'code': code,
             'name': name,
-            'status': STATUS_PARTIAL,
+            'status': status,
             'severity': severity,
             'total_records': count,
             'last_date': last_date_str,
@@ -744,6 +1311,47 @@ def _persist_findings(run_id: int, findings: List[dict]) -> None:
         )
         for f in findings
     ])
+
+
+def _batch_error_text(exc: BaseException, limit: int = 300) -> str:
+    """把批次异常压成一行可读文本，供主线程写入失败原因。
+
+    批次在线程池里执行，异常对象不方便跨线程传递；原先只写日志、丢弃文本，
+    主线程只知道「这一批错了」，却不知道是 ClickHouse 拒连还是 SQL 写错。
+    ClickHouse 驱动的异常字符串常带换行，这里压成单行并截断，避免把大段堆栈
+    塞进 ``IntegrityRun.summary``。
+    """
+    text = ' '.join(str(exc).split())
+    name = type(exc).__name__
+    if not text:
+        return name
+    if text.startswith(name):
+        return text[:limit]
+    return f'{name}: {text}'[:limit]
+
+
+def scan_failure_reason(errors, checked, samples=None) -> str:
+    """把「巡检没跑成」转成可读的失败原因。
+
+    这与「巡检发现了数据问题」是两回事：必须写明失败的检查数、首个错误原文
+    和排查方向，否则明细表 0 条会被界面误读成「本次巡检没有发现问题」。
+    """
+    errors = int(errors or 0)
+    checked = int(checked or 0)
+    if errors:
+        first = next(
+            (str(sample).strip() for sample in (samples or []) if str(sample).strip()),
+            '',
+        )
+        # 首个错误放在前面：界面会对长文本截断，原因不能被尾巴挤掉。
+        parts = [f'检查执行失败 {errors}/{checked} 项']
+        if first:
+            parts.append(f'首个错误：{first}')
+        parts.append('本次结果不可信，请检查数据源连接与服务端日志后重试')
+        return '；'.join(parts)
+    if checked == 0:
+        return '巡检未产生任何检查结果，请查看服务端日志后重试'
+    return '巡检未完成，请查看服务端日志后重试'
 
 
 def final_status(stopped, completed, total, checked, errors):
@@ -797,36 +1405,81 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             'passed': 0,
             'warning': 0,
             'failed': 0,
+            'explained': 0,
             'errors': 0,
             'message': '正在准备数据',
             'started_at': started_at,
             'ended_at': None,
         })
 
+    if not codes:
+        failure_message = '股票列表为空，未执行巡检'
+        logger.error('[巡检] %s', failure_message)
+        finished = _finish_scan_state(IntegrityRun.STATUS_FAILED, failure_message)
+        run.status = IntegrityRun.STATUS_FAILED
+        run.finished = finished['ended_at']
+        run.summary = merge_run_summary('', {
+            'calendar_available': False,
+            'dataset_checked': False,
+            'dataset_issue_count': 0,
+            'stage_timings': finished['stage_timings'],
+            'final_stage': finished['stage'],
+            'elapsed_seconds': int((finished['ended_at'] - started_at).total_seconds()),
+            'failure_message': failure_message,
+        })
+        run.save(update_fields=['status', 'finished', 'summary'])
+        with _ctrl['lock']:
+            _ctrl['thread'] = None
+        return
+
     calendar = None
     latest_open = None
     dataset_finding = None
-    counters = {'checked': 0, 'passed': 0, 'warning': 0, 'failed': 0, 'errors': 0}
+    suspension_map: Dict[str, Dict[date, str]] = {}
+    delisted_codes: set = set()
+    suspension_coverage: dict = {}
+    counters = {
+        'checked': 0, 'passed': 0, 'warning': 0, 'failed': 0,
+        'explained': 0, 'suspended': 0, 'delisted': 0, 'errors': 0,
+    }
     completed = False
     failure_message = None
     pending_findings: List[dict] = []
+    # 主线程串行收集批次异常文本：第一个非空样本会写进 failure_message。
+    batch_errors: List[str] = []
     FLUSH_BATCH = 200
 
     def scan_batch(batch: List[str]):
-        """查询一个批次；连接和查询异常由批次结果带回主线程计数。"""
+        """查询一个批次；异常由批次结果带回主线程，连错误文本一起计数。
+
+        返回 ``(batch, findings, errored, skipped, error_text)``。``error_text``
+        必须回传：批量线程里只有日志，主线程原先只能记「这批错了」，落库时
+        得不到任何原因，界面就成了「运行失败但啥都看不到」。
+        """
         if _ctrl['stop_event'].is_set():
-            return batch, [], False, True
+            return batch, [], False, True, None
         conn = None
         try:
             conn = get_conn()
-            findings = _check_batch(conn, batch, name_map, calendar, latest_open)
-            return batch, findings, False, False
+            findings = _check_batch(
+                conn, batch, name_map, calendar, latest_open,
+                suspension_map, delisted_codes, _lookup_suspension_days,
+            )
+            return batch, findings, False, False, None
         except Exception as exc:
             logger.error("[巡检] 检查批次 %s 失败: %s", batch[:1], exc)
-            return batch, [], True, False
+            return batch, [], True, False, _batch_error_text(exc)
         finally:
             if conn:
                 put_conn(conn)
+            # 批量线程里按需查过 SQLite（历史停牌证据），用完即关，
+            # 避免反复巡检在同一批工作线程上累积连接。
+            try:
+                from django.db import connections
+
+                connections.close_all()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[巡检] 关闭线程数据库连接失败: %s", exc)
 
     def flush_pending() -> None:
         batch = list(pending_findings)
@@ -847,6 +1500,23 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         latest_open = _latest_open_day(calendar, _projected_days() if calendar else None)
         if calendar is None:
             logger.warning("[巡检] 交易日历不可用，连续性检查将跳过（不据工作日推断）")
+        # 停牌/退市证据一次预加载：之后的逐股判定全部在内存里完成，不碰网络。
+        window_start = (
+            latest_open - timedelta(days=SUSPENSION_LOOKBACK_DAYS)
+            if latest_open else None
+        )
+        suspension_map = _load_suspension_map(window_start, latest_open, codes)
+        delisted_codes = _load_delisted_codes()
+        suspension_coverage = _suspension_coverage(
+            calendar, window_start, latest_open,
+        )
+        logger.info(
+            "[巡检] 停牌证据 code=%d 天=%d 退市=%d 覆盖=%s",
+            len(suspension_map),
+            sum(len(days) for days in suspension_map.values()),
+            len(delisted_codes),
+            suspension_coverage or '不可用',
+        )
 
         _transition_stage(
             STAGE_CROSS_TABLE,
@@ -899,17 +1569,21 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
 
             for future in as_completed(futures):
                 try:
-                    batch, findings, errored, skipped = future.result()
+                    batch, findings, errored, skipped, error_text = future.result()
                 except Exception as exc:
                     logger.error("[巡检] 批量检查结果异常: %s", exc)
                     batch = futures[future]
                     findings = []
                     errored = True
                     skipped = False
+                    error_text = _batch_error_text(exc)
 
                 if skipped:
                     interrupted = True
                     continue
+
+                if errored and error_text:
+                    batch_errors.append(error_text)
 
                 batch_set = set(batch)
                 by_code = {
@@ -928,6 +1602,12 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
                                 counters['passed'] += 1
                             elif finding.get('severity') == SEVERITY_FAILED:
                                 counters['failed'] += 1
+                            elif finding.get('severity') == SEVERITY_INFO:
+                                counters['explained'] += 1
+                                if finding.get('status') == STATUS_DELISTED:
+                                    counters['delisted'] += 1
+                                else:
+                                    counters['suspended'] += 1
                             else:
                                 counters['warning'] += 1
                     _ctrl['state'].update(counters)
@@ -962,6 +1642,14 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             errors=counters['errors'],
         )
 
+        # 错误比例过高、空跑或执行中断都会判 failed，但原先只有顶层异常才写
+        # failure_message，于是 summary 是 null、界面只剩一句「运行失败」。
+        # 这里统一兜底，把批次带回的错误原文写进本次运行。
+        if failure_message is None and final_status_value == IntegrityRun.STATUS_FAILED:
+            failure_message = scan_failure_reason(
+                counters['errors'], counters['checked'], batch_errors
+            )
+
         if final_status_value == IntegrityRun.STATUS_SUCCESS:
             _transition_stage(
                 STAGE_DONE,
@@ -972,7 +1660,7 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         elif final_status_value == IntegrityRun.STATUS_STOPPED:
             finish_message = '巡检已停止'
         else:
-            finish_message = '巡检运行失败'
+            finish_message = failure_message or '巡检运行失败'
 
         finished = _finish_scan_state(final_status_value, finish_message)
         run.refresh_from_db()
@@ -982,6 +1670,7 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         run.passed = counters['passed']
         run.warning = counters['warning']
         run.failed = counters['failed']
+        run.explained = counters['explained']
         run.errors = counters['errors']
         elapsed = int((finished['ended_at'] - started_at).total_seconds())
         run.summary = merge_run_summary(run.summary, {
@@ -993,6 +1682,10 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
             'dataset_issue_count': (
                 len(dataset_finding['issues']) if dataset_finding else 0
             ),
+            'explained': counters['explained'],
+            'suspended': counters['suspended'],
+            'delisted': counters['delisted'],
+            'suspension_coverage': suspension_coverage,
             'stage_timings': finished['stage_timings'],
             'final_stage': finished['stage'],
             'elapsed_seconds': elapsed,
@@ -1000,7 +1693,7 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
         })
         run.save(update_fields=[
             'status', 'finished', 'checked', 'passed', 'warning', 'failed',
-            'errors', 'summary',
+            'explained', 'errors', 'summary',
         ])
 
         with _ctrl['lock']:
@@ -1008,10 +1701,10 @@ def run_scan(run_id: int, codes: List[str], name_map: Dict[str, str]) -> None:
 
         logger.info(
             "[巡检结束] run=%s status=%s stage=%s checked=%d passed=%d "
-            "warning=%d failed=%d errors=%d",
+            "warning=%d failed=%d explained=%d errors=%d",
             run_id, final_status_value, finished['stage'], counters['checked'],
             counters['passed'], counters['warning'], counters['failed'],
-            counters['errors'],
+            counters['explained'], counters['errors'],
         )
 
 def start_scan(trigger: str = 'manual') -> dict:
@@ -1200,8 +1893,13 @@ def integrity_scan_job() -> str:
         run_scan(run.id, codes, name_map)
         run.refresh_from_db()
         _alert_blocking_findings(run)
+        summary = json.loads(run.summary or '{}')
+        failure_message = summary.get('failure_message')
+        if failure_message:
+            return f"failed: {failure_message}"
         return (f"{run.status}: checked={run.checked} passed={run.passed} "
-                f"warning={run.warning} failed={run.failed} errors={run.errors}")
+                f"warning={run.warning} failed={run.failed} "
+                f"explained={run.explained} errors={run.errors}")
     except Exception as exc:
         logger.exception("[巡检] 定时任务异常")
         with _ctrl['lock']:

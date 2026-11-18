@@ -105,6 +105,11 @@ CREATE TABLE default.stock_fin
     `raw_total_liabilities` Nullable(Float64) CODEC(ZSTD(1)),
     `raw_equity_total` Nullable(Float64) CODEC(ZSTD(1)),
     `raw_equity_parent` Nullable(Float64) CODEC(ZSTD(1)),
+    -- 股本数据：新浪资产负债表「实收资本(或股本)」即总股本（单位：股）。
+    -- 三大报表按报告期一行一行返回，因此这是「报告期末股本」，属于 point_in_time
+    -- 时点值；消费方按 visible_date 做 as-of 合并即可取当时股本。
+    -- 流通股本新浪三表不直接提供，本期不落地，需用市值/股本结构类接口另补。
+    `total_shares` Nullable(Float64) CODEC(ZSTD(1)),
     `visible_date` Nullable(Date),
     -- 可见时点可信度：verified（可信）/ approx（回退法定窗口，偏保守）/
     -- unverifiable（落在新浪批量导入期，可见日不可信，仅供研究）。

@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.0.0",
+  "success": false,
+  "code": "TRADING_CALENDAR_OUT_OF_COVERAGE",
+  "message": "请求日期超出已发布交易日历覆盖范围"
+}

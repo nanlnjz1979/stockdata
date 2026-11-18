@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.0.0",
+  "success": false,
+  "code": "INVALID_ARGUMENT",
+  "message": "level 只能是 1 或 2"
+}

@@ -33,6 +33,7 @@ REQUIRED_BUNDLE_MEMBERS = {
     "cn-etf-daily": ("primaryEtfDaily", "CN_A_ETF"),
     "cn-stock-dimensions": ("dimensions", None),
     "cn-sw-industry": ("industry", None),
+    "cn-sw-congestion": ("congestion", None),
     "cn-index-daily": ("indexDaily", None),
     "cn-stock-financials": ("financials", None),
 }

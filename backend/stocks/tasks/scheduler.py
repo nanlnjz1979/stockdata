@@ -30,14 +30,19 @@ logger = logging.getLogger(__name__)
 #   06:00 同步交易日历，后续所有「是否交易日」判断都依赖它；
 #   06:30 同步股票基础信息，选股器读的 stock_info_v 靠它；
 #   07:00 发布数据集 Manifest，必须排在日历同步之后；
+#   15:20 停牌名单，赶在 16:30 逐股兜底之前，跳过当日停牌的股票；
+#   15:40 停牌历史回填，用行情缺口补齐没有观测覆盖的历史日期；
 #   17:00 数据巡检，排在行情更新（16:30）之后，才拿得到当日数据；
-#   18:00 申万指数、19:30 ETF 复权因子、21:00 申万行业分类
+#   18:00 申万指数、18:20 申万行业拥挤度、19:30 ETF 复权因子、21:00 申万行业分类
 #         （后两者仅周六真跑），错开彼此，避免同一时段打满数据源。
 #   18:30 ETF、19:00 复权因子、20:00 财务数据、20:30 指数成份是**配置型**计划
 #         （CFG_*，见 stocks/schedule_configs.py），不在这张表里：它们到点只生成
 #         任务入队，由任务队列消费。
 BUILTIN_SCHEDULES = (
     ("INTEGRITY_PRUNE", "stocks.tasks.IntegrityScanTask:integrity_prune_job", "03:00:00"),
+    # 归档/装载工作目录回收：只删终态且过保留期的 job 目录，防止
+    # backup_exports 无限增长（2026-11-18 曾堆到 234 个目录约 101 GiB）。
+    ("ARCHIVE_WORKSPACE_PRUNE", "stocks.archive_workspace_cleanup:archive_workspace_cleanup_job", "03:30:00"),
     ("TRADING_CALENDAR_SYNC", "stocks.tasks.trading_calendar.sync_trading_calendar_job", "06:00:00"),
     # 股票基础信息：QWeSDK 选股器读 stock_info_v，之前只在缓存未命中时才写库
     ("STOCK_INFO_SYNC", "stocks.tasks.stock_info_sync:stock_info_sync_job", "06:30:00"),
@@ -45,10 +50,20 @@ BUILTIN_SCHEDULES = (
     ("INTEGRITY_SCAN", "stocks.tasks.IntegrityScanTask:integrity_scan_job", "17:00:00"),
     # 无成交名单：收盘后采集当日全市场事实，作为停牌与真缺口的判定依据
     ("SYNC_STOCK_NO_TRADE", "stocks.tasks.stock_no_trade:sync_stock_no_trade_job", "15:10:00"),
+    # 停牌名单：新浪实时行情识别「当天零成交」的股票，并拉东财在册事件做
+    # 交叉校验与字段补充。排在 16:30 逐股兜底之前，好让那一轮一开始就跳过
+    # 停牌股，不再产生注定失败的任务。
+    ("SYNC_STOCK_SUSPENSION", "stocks.tasks.stock_suspension:sync_stock_suspension_job", "15:20:00"),
+    # 停牌历史回填：东财停复牌公告是权威事件源，但 T+1 滞后，只补到昨天；
+    # 当天由 15:20 的新浪观测负责。排在 15:20 之后、17:00 巡检之前。
+    ("BACKFILL_STOCK_SUSPENSION", "stocks.eastmoney_suspension:backfill_suspension_job", "15:40:00"),
     # 全市场快照的装载恢复：只重提 ready/load_failed 批次，不重新取数。
     # 排在快照（15:45）与 16:30 逐股兜底之间，让没提交成功的批次还有机会入库。
     ("SPOT_SNAPSHOT_RECOVER", "stocks.tasks.spot_snapshot_update:recover_job", "16:20:00"),
     ("SW_INDEX_SYNC", "stocks.tasks.sw_akshare_update:sw_akshare_job", "18:00:00"),
+    # 申万行业拥挤度：依赖当日 stock_daily 已落库，排在 18:00 申万指数之后，
+    # 避免与指数抓取同时打满 ClickHouse。全量重算约 8 秒，幂等可重跑。
+    ("SW_CONGESTION_UPDATE", "stocks.tasks.sw_congestion_update:sw_congestion_job", "18:20:00"),
     # ETF 复权因子：依赖 etf_daily 的收盘价，排在 ETF 日线更新之后；同样周六为主
     ("ETF_FACTOR_SYNC", "stocks.tasks.etf_factors:etf_factor_sync_job", "19:30:00"),
     # 申万行业分类与三级成分股：成分半年调样、分类偶尔调整，任务内部只在周六真跑

@@ -6,8 +6,9 @@
 
 import re
 from datetime import date, datetime
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from stocks.dataset_quality import (
     FAILED,
@@ -19,6 +20,7 @@ from stocks.dataset_quality import (
     assert_publishable,
     check_catalog_component_quality,
     check_dataset_quality,
+    load_confirmed_suspension_pairs,
     to_helix_quality_status,
 )
 
@@ -70,7 +72,9 @@ class FakeConn:
             spec = self.tables.get(adjusted_table)
             if spec is None:
                 raise RuntimeError(f"Table {adjusted_table} doesn't exist")
-            return list(spec.get("recent_missing_keys", []))[:5]
+            limit_match = re.search(r"LIMIT\s+(\d+)", sql)
+            limit = int(limit_match.group(1)) if limit_match else 5
+            return list(spec.get("recent_missing_keys", []))[:limit]
         if "AS probe_bucket" in sql:
             match = re.search(r"\bFROM\s+\w+\.(\w+)", sql)
             if not match:
@@ -529,3 +533,95 @@ class CatalogViewDependencyTests(SimpleTestCase):
 
         self.assertEqual(report.status, PASSED)
         self.assertEqual(report.row_counts["stock_data"], 100)
+
+
+class SuspensionAwareAdjustmentKeyTests(SimpleTestCase):
+    """数据集发布按 (code, 交易日) 判复权键缺口时，必须先解释确认停牌日。
+
+    全天停牌本就不该有成交/复权行，把它算成「缺数据」会误阻断整批发布；
+    反过来，弱证据 StockDailyGap 绝不能当停牌事实放行真实漏洞。
+    """
+
+    DAY = date(2024, 12, 31)
+
+    def _report(self, missing, suspension_pairs):
+        return run_check(
+            healthy_tables(stock_daily_qfq_v={
+                "count": 99,
+                "recent_missing_keys": missing,
+            }),
+            suspension_pairs=suspension_pairs,
+        )
+
+    def test_confirmed_suspension_day_does_not_block_publish(self):
+        missing = [("158078", self.DAY)]
+        report = self._report(missing, {("158078", self.DAY.isoformat())})
+        self.assertNotIn(
+            "adjustment_key_coverage", [i.code for i in report.issues],
+        )
+        self.assertEqual(report.status, PASSED)
+
+    def test_unexplained_missing_key_still_blocks(self):
+        missing = [("158078", self.DAY)]
+        report = self._report(missing, {("600000", self.DAY.isoformat())})
+        self.assertEqual(report.status, FAILED)
+        issue = next(
+            i for i in report.blocking_issues
+            if i.code == "adjustment_key_coverage"
+        )
+        self.assertIn("158078@2024-12-31", issue.message)
+
+    def test_explained_rows_do_not_hide_a_later_real_gap(self):
+        # 旧实现 SQL LIMIT 5：若前 5 条都是停牌日，真实缺口会被藏起来。
+        missing = [(f"{i:06d}", self.DAY) for i in range(6)]
+        explained = {(f"{i:06d}", self.DAY.isoformat()) for i in range(5)}
+        report = self._report(missing, explained)
+        self.assertEqual(report.status, FAILED)
+        issue = next(
+            i for i in report.blocking_issues
+            if i.code == "adjustment_key_coverage"
+        )
+        self.assertIn("000005@2024-12-31", issue.message)
+        self.assertNotIn("000000@", issue.message)
+
+
+class ConfirmedSuspensionPairLoaderTests(TestCase):
+    """loader 只认 CONFIRMED_SOURCES，弱证据与 SQLite 故障都不改变语义。"""
+
+    DAY = date(2026, 11, 5)
+
+    def setUp(self):
+        from stocks.models import StockDailyGap, StockSuspension
+
+        StockSuspension.objects.all().delete()
+        StockDailyGap.objects.all().delete()
+        StockSuspension.objects.create(
+            trade_date=self.DAY, market="sz", code="300237",
+            name="停牌样本", source=StockSuspension.SOURCE_EASTMONEY_TFP,
+        )
+        StockDailyGap.objects.create(
+            trade_date=self.DAY, market="sh", code="600000",
+            evidence="弱证据样本",
+        )
+
+    def test_only_confirmed_facts_are_loaded(self):
+        pairs = load_confirmed_suspension_pairs(self.DAY, self.DAY)
+        self.assertIn(("300237", "2026-11-05"), pairs)
+        self.assertNotIn(("600000", "2026-11-05"), pairs)
+
+    def test_window_is_applied(self):
+        other = date(2026, 11, 4)
+        self.assertEqual(
+            load_confirmed_suspension_pairs(other, other), set(),
+        )
+
+    def test_sqlite_failure_degrades_to_empty_set(self):
+        from stocks.models import StockSuspension
+
+        with patch.object(
+            StockSuspension.objects, "filter",
+            side_effect=RuntimeError("sqlite down"),
+        ):
+            self.assertEqual(
+                load_confirmed_suspension_pairs(self.DAY, self.DAY), set(),
+            )

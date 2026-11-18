@@ -448,10 +448,13 @@ class IndexUpdateTask(_IndexTask):
     def taskID(cls) -> str:
         return "INDEX_Update"
 
-    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False) -> Dict[str, int]:
+    def generate(self, task_type: str, task_desc: str = "", params: Optional[Dict[str, Any]] = None, priority: int = 1, conn=None, dry_run: bool = False, fast_preview: bool = False) -> Dict[str, int]:
         """扫描指数目录与库内最新日期，为有增量区间的指数入队，返回各计数。
 
-        dry_run=True 只统计不入队。
+        dry_run=True 只统计不入队。``fast_preview`` 只为与另外两类任务保持
+        调用签名一致而接受：指数目录接口实测 ~0.85s，不是预览瓶颈，且新指数
+        只有目录里有、库里没有；这里若改用本地代码会让预览漏掉新指数，因此
+        刻意保持原口径。
         """
         from global_config.utils import is_all_holiday
 

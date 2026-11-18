@@ -391,7 +391,8 @@
     }
   }
 
-  function aggregateStepStatus(values) {
+  // @stage-aggregation:begin
+  function aggregateStepStatus(values, runFinished = false) {
     const statuses = values.filter(Boolean);
     if (!statuses.length || statuses.every((item) => item === 'pending')) return 'pending';
     if (statuses.some((item) => item === 'running')) return 'running';
@@ -399,12 +400,21 @@
     if (statuses.some((item) => ['warning', 'blocked', 'conflict'].includes(item))) return 'warning';
     if (statuses.every((item) => ['success', 'published', 'unchanged'].includes(item))) return 'success';
     if (statuses.every((item) => item === 'skipped')) return 'skipped';
-    if (statuses.some((item) => ['success', 'published', 'unchanged', 'skipped'].includes(item))) return 'running';
+    // 复用已有版本时，叶子数据集的 quality/manifest 会被 skipped；本轮已结束
+    // 不能把它当成进行中，否则阶段条永远显示转圈。
+    const settled = statuses.every((item) => ['success', 'published', 'unchanged', 'skipped'].includes(item));
+    if (!runFinished && settled) return 'running';
+    if (runFinished && statuses.some((item) => ['success', 'published', 'unchanged'].includes(item))) return 'success';
     return 'pending';
   }
 
+  // @stage-aggregation:end
+
   function stageState(definition, progress) {
     if (!progress) return { status: 'pending', detail: '等待发布' };
+    const overallStatus = progress.overall?.status || 'pending';
+    const runFinished = ['success', 'partial_failure', 'failed', 'blocked', 'conflict'].includes(overallStatus)
+      || Boolean(progress.overall?.stoppedAt);
 
     if (definition.kind === 'global') {
       const step = progress.steps?.[definition.key] || {};
@@ -439,7 +449,7 @@
         }
       });
     });
-    const status = aggregateStepStatus(values);
+    const status = aggregateStepStatus(values, runFinished);
     const finished = values.filter((item) => !['pending', 'running'].includes(item)).length;
     return {
       status,
