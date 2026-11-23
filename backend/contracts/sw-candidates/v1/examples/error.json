@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.1.0",
+  "success": false,
+  "code": "SW_CANDIDATES_UNAVAILABLE",
+  "message": "板块机会筛选暂不可用"
+}

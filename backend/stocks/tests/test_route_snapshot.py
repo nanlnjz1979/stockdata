@@ -114,6 +114,8 @@ BASELINE_API_ROUTES = {
     # 2026-11-15 新增：申万行业拥挤度只读查询（Helix 消费，私网访问）。
     "api/stocks/sw/congestion": "SwCongestionView",
     "api/stocks/sw/congestion/refresh": "SwCongestionRefreshView",
+    # 2026-11-23 新增：板块机会筛选（在潜力/顺势板块里按个股规则筛候选）。
+    "api/stocks/sw/candidates": "SwCandidatesView",
     "api/restore/get_stock_files/": "GetRestoreStockFiles",
     "api/restore/process/": "RestoreStockData",
     "api/restore/process_all/": "RestoreStockAllData",

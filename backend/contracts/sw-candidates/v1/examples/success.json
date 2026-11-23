@@ -1,0 +1,139 @@
+{
+  "contractVersion": "1.1.0",
+  "success": true,
+  "market": "CN_A",
+  "asOf": "2026-11-20",
+  "industries": [
+    {
+      "name": "保险Ⅱ",
+      "indexCode": "801194",
+      "phase": "启动",
+      "congestion": 43.66,
+      "momentum20": 6.98
+    },
+    {
+      "name": "养殖业",
+      "indexCode": "801017",
+      "phase": "启动",
+      "congestion": 41.15,
+      "momentum20": 5.32
+    },
+    {
+      "name": "农商行Ⅱ",
+      "indexCode": "801785",
+      "phase": "预热",
+      "congestion": 37.46,
+      "momentum20": 6.18
+    }
+  ],
+  "stocks": [
+    {
+      "code": "605108",
+      "name": "同庆楼",
+      "industry": "酒店餐饮",
+      "industryCode": "801219",
+      "industryPhase": "预热",
+      "industryCongestion": 30.1,
+      "return20": -10.04,
+      "relStrength": -14.99,
+      "selfTurnoverQuantile": 39.5,
+      "singleDayShare": null,
+      "amount20": 31581359.9,
+      "roe": -0.67,
+      "operatingCashFlow": 427339207.68,
+      "rules": {
+        "notCrowded": true,
+        "moderateGain": true,
+        "fundamental": false,
+        "relStrong": false
+      },
+      "overheated": false,
+      "group": "notCrowded"
+    },
+    {
+      "code": "601007",
+      "name": "金陵饭店",
+      "industry": "酒店餐饮",
+      "industryCode": "801219",
+      "industryPhase": "预热",
+      "industryCongestion": 30.1,
+      "return20": -7.94,
+      "relStrength": -12.89,
+      "selfTurnoverQuantile": 66.1,
+      "singleDayShare": null,
+      "amount20": 32617263.95,
+      "roe": 2.78,
+      "operatingCashFlow": 285523283.13,
+      "rules": {
+        "notCrowded": true,
+        "moderateGain": true,
+        "fundamental": true,
+        "relStrong": false
+      },
+      "overheated": false,
+      "group": "notCrowded"
+    },
+    {
+      "code": "601319",
+      "name": "中国人保",
+      "industry": "保险Ⅱ",
+      "industryCode": "801194",
+      "industryPhase": "启动",
+      "industryCongestion": 43.66,
+      "return20": -1.65,
+      "relStrength": -8.63,
+      "selfTurnoverQuantile": 35.2,
+      "singleDayShare": null,
+      "amount20": 442490582.15,
+      "roe": 9.8,
+      "operatingCashFlow": 98608000000.0,
+      "rules": {
+        "notCrowded": true,
+        "moderateGain": true,
+        "fundamental": true,
+        "relStrong": false
+      },
+      "overheated": false,
+      "group": "notCrowded"
+    },
+    {
+      "code": "601336",
+      "name": "新华保险",
+      "industry": "保险Ⅱ",
+      "industryCode": "801194",
+      "industryPhase": "启动",
+      "industryCongestion": 43.66,
+      "return20": -0.88,
+      "relStrength": -7.86,
+      "selfTurnoverQuantile": 44.2,
+      "singleDayShare": null,
+      "amount20": 589992256.95,
+      "roe": 18.37,
+      "operatingCashFlow": 87000000000.0,
+      "rules": {
+        "notCrowded": true,
+        "moderateGain": true,
+        "fundamental": true,
+        "relStrong": false
+      },
+      "overheated": false,
+      "group": "notCrowded"
+    }
+  ],
+  "summary": {
+    "industryCount": 3,
+    "studyIndustryCount": 3,
+    "candidateCount": 4,
+    "overheatedCount": 0,
+    "returnedCount": 4
+  },
+  "thresholds": {
+    "selfQuantileMax": 70.0,
+    "relStrengthMin": 15.0,
+    "singleDayShareMax": 0.4,
+    "enableNotCrowded": true,
+    "enableModerateGain": true,
+    "enableFundamental": false,
+    "enableRelStrong": false
+  }
+}

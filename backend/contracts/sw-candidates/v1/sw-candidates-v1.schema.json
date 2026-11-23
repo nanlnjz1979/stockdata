@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helix.local/contracts/sw-candidates/v1/sw-candidates-v1.schema.json",
+  "title": "SwCandidatesV1",
+  "description": "板块机会筛选只读契约。在「潜力(预热)/顺势(启动)」板块里按个股规则筛出候选集合，并给出每只票通过了哪些规则的证据。所有口径只用截至 asOf 当日的数据：板块拥挤度按 as-of 扩张窗口重算（不取 sw_congestion 表里含前视的全样本秩），个股自身换手分位按 expanding window 自算（参考窗自 2020-11-01 起、当前值不参与自己的秩、平均秩），财务按 visible_date as-of 取当时已披露的最新报告期。Helix 只消费本契约，不解析 ClickHouse 表结构。",
+  "oneOf": [
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "success",
+        "market",
+        "asOf",
+        "industries",
+        "stocks",
+        "summary",
+        "thresholds"
+      ],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.1.0" },
+        "success": { "type": "boolean", "const": true },
+        "market": { "type": "string", "const": "CN_A" },
+        "asOf": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "本次筛选实际使用的交易日；请求日不是交易日时回退到最近一个已产出数据的交易日。"
+        },
+        "industries": {
+          "type": "array",
+          "description": "当日处于「价格向上」的板块及其相位；只有 预热/启动 参与候选筛选，主升仅作说明。",
+          "items": { "$ref": "#/$defs/industry" }
+        },
+        "stocks": {
+          "type": "array",
+          "description": "候选个股，按分组排序；每个板块最多保留前若干只，整表上限 300 条。",
+          "items": { "$ref": "#/$defs/stock" }
+        },
+        "summary": { "$ref": "#/$defs/summary" },
+        "thresholds": { "$ref": "#/$defs/thresholds" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "success", "code", "message"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.1.0" },
+        "success": { "type": "boolean", "const": false },
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_ARGUMENT",
+            "SW_CANDIDATES_NOT_FOUND",
+            "SW_CANDIDATES_UNAVAILABLE"
+          ]
+        },
+        "message": { "type": "string" }
+      }
+    },
+    "industry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "indexCode", "phase", "congestion", "momentum20"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "indexCode": {
+          "type": ["string", "null"],
+          "description": "申万指数代码；行业无对应指数时为 null。"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["主升", "启动", "预热"],
+          "description": "只返回价格向上的三种相位；下行相位不进候选筛选。"
+        },
+        "congestion": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "as-of 扩张窗口重算的拥挤度分位均值。"
+        },
+        "momentum20": {
+          "type": "number",
+          "description": "行业指数 20 个交易日涨跌幅（%）。"
+        }
+      }
+    },
+    "stock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "name",
+        "industry",
+        "industryCode",
+        "industryPhase",
+        "industryCongestion",
+        "return20",
+        "relStrength",
+        "selfTurnoverQuantile",
+        "singleDayShare",
+        "amount20",
+        "roe",
+        "operatingCashFlow",
+        "rules",
+        "overheated",
+        "group"
+      ],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "description": "股票简称；stock_info 缺失时为空串。" },
+        "industry": { "type": "string", "minLength": 1 },
+        "industryCode": { "type": ["string", "null"] },
+        "industryPhase": { "type": "string", "enum": ["主升", "启动", "预热"] },
+        "industryCongestion": { "type": "number", "minimum": 0, "maximum": 100 },
+        "return20": {
+          "type": ["number", "null"],
+          "description": "个股 20 个交易日涨跌幅（%）。"
+        },
+        "relStrength": {
+          "type": "number",
+          "description": "个股 20 日涨幅减行业指数 20 日涨幅（百分点）。"
+        },
+        "selfTurnoverQuantile": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "个股换手率在其自身历史（2020-11-01 起 expanding window，当前值不参与自身秩）中的分位。"
+        },
+        "singleDayShare": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "最近 20 日最大单日涨幅占总涨幅的比例（对数收益近似）；20 日总涨幅非正时为 null。"
+        },
+        "amount20": {
+          "type": "number",
+          "description": "近 20 个交易日日均成交额（元）。"
+        },
+        "roe": {
+          "type": ["number", "null"],
+          "description": "as-of 已披露的最新报告期 ROE；未披露时为 null。"
+        },
+        "operatingCashFlow": {
+          "type": ["number", "null"],
+          "description": "as-of 已披露的最新报告期经营现金流；未披露时为 null。"
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["notCrowded", "moderateGain", "fundamental", "relStrong"],
+          "properties": {
+            "notCrowded": {
+              "type": "boolean",
+              "description": "自身换手分位低于阈值。研究中唯一被证实的正向层。"
+            },
+            "moderateGain": {
+              "type": "boolean",
+              "description": "最大单日涨幅占比未超阈值（排除跳板式上涨）；20 日总涨幅非正时该指标无定义，判为不通过。"
+            },
+            "fundamental": {
+              "type": "boolean",
+              "description": "ROE 与经营现金流均为正。"
+            },
+            "relStrong": {
+              "type": "boolean",
+              "description": "相对板块强度达标。研究已证伪为负向条件，默认不计入正向候选。"
+            }
+          }
+        },
+        "overheated": {
+          "type": "boolean",
+          "description": "自身换手分位已达过热水平（≥90），仅作风险提示，不进入正向分组。"
+        },
+        "group": {
+          "type": "string",
+          "enum": ["notCrowded", "moderate", "overheated", "other"],
+          "description": "候选分组：notCrowded=不拥挤（正向）、moderate=涨幅温和（中性）、overheated=已过热（警示）、other=其余。"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "industryCount",
+        "studyIndustryCount",
+        "candidateCount",
+        "overheatedCount",
+        "returnedCount"
+      ],
+      "properties": {
+        "industryCount": {
+          "type": "integer",
+          "description": "当日价格向上的板块数（含主升）。"
+        },
+        "studyIndustryCount": {
+          "type": "integer",
+          "description": "参与候选筛选的板块数（预热 + 启动）。"
+        },
+        "candidateCount": {
+          "type": "integer",
+          "description": "通过硬筛且未过热的候选数（截断前的真实计数）。"
+        },
+        "overheatedCount": {
+          "type": "integer",
+          "description": "自身换手分位达到过热阈值的个股数（截断前）。"
+        },
+        "returnedCount": {
+          "type": "integer",
+          "description": "stocks 数组实际返回的条数（已被板块上限与总量上限截断）。"
+        }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selfQuantileMax",
+        "relStrengthMin",
+        "singleDayShareMax",
+        "enableNotCrowded",
+        "enableModerateGain",
+        "enableFundamental",
+        "enableRelStrong"
+      ],
+      "properties": {
+        "selfQuantileMax": { "type": "number" },
+        "relStrengthMin": { "type": "number" },
+        "singleDayShareMax": { "type": "number" },
+        "enableNotCrowded": { "type": "boolean" },
+        "enableModerateGain": { "type": "boolean" },
+        "enableFundamental": { "type": "boolean" },
+        "enableRelStrong": { "type": "boolean" }
+      }
+    }
+  }
+}

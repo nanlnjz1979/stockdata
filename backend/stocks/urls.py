@@ -33,6 +33,7 @@ from views.csv_inspection_views import (
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
 from views.sw_congestion_api import SwCongestionRefreshView, SwCongestionView
+from views.sw_candidates_api import SwCandidatesView
 from views.etf_api import EtfListView, EtfDailyView, EtfGenerateView, EtfFactorSyncView
 from views.freshness_view import DataFreshnessView
 from .data.daily import DailyDataView
@@ -207,6 +208,8 @@ urlpatterns = [
     # 申万行业拥挤度只读查询（Helix 消费，私网访问）
     path('stocks/sw/congestion', SwCongestionView.as_view()),
     path('stocks/sw/congestion/refresh', SwCongestionRefreshView.as_view()),
+    # 板块机会筛选：在潜力/顺势板块里按个股规则筛候选，请求时用既有表计算
+    path('stocks/sw/candidates', SwCandidatesView.as_view()),
     path('stocks/sw/index/stop', SWIndexUpdateStopView.as_view()),
     
       # 股票文件处理相关API
