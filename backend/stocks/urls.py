@@ -33,6 +33,7 @@ from views.csv_inspection_views import (
 from views.taskview import TaskMonitorView, QTaskListView, ScheduleListView, RecentTasksView
 from views.sw_index_api import SWIndexUpdateStartView, SWIndexUpdateStatusView, SWIndexUpdateStopView
 from views.sw_congestion_api import SwCongestionRefreshView, SwCongestionView
+from views.sw_constituent_daily_api import SwConstituentDailyView
 from views.sw_candidates_api import SwCandidatesView
 from views.etf_api import EtfListView, EtfDailyView, EtfGenerateView, EtfFactorSyncView
 from views.freshness_view import DataFreshnessView
@@ -210,6 +211,8 @@ urlpatterns = [
     path('stocks/sw/congestion/refresh', SwCongestionRefreshView.as_view()),
     # 板块机会筛选：在潜力/顺势板块里按个股规则筛候选，请求时用既有表计算
     path('stocks/sw/candidates', SwCandidatesView.as_view()),
+    # 单只股票日线序列（拥挤度抽屉展开个股时按需取数）
+    path('stocks/sw/constituents/<str:code>/daily', SwConstituentDailyView.as_view()),
     path('stocks/sw/index/stop', SWIndexUpdateStopView.as_view()),
     
       # 股票文件处理相关API

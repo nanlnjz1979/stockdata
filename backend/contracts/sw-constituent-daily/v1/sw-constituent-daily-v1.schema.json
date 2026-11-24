@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helix.local/contracts/sw-constituent-daily/v1/sw-constituent-daily-v1.schema.json",
+  "title": "SwConstituentDailyV1",
+  "description": "单只股票日线序列契约。返回后复权 OHLC、成交量与换手率的时间序列，供拥挤度抽屉展开个股时画 K 线与量能；全部由既有表在请求时计算，Helix 只消费本契约，不解析 ClickHouse 表结构。",
+  "oneOf": [
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "success",
+        "market",
+        "code",
+        "name",
+        "date",
+        "adjust",
+        "series"
+      ],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": true },
+        "market": { "type": "string", "const": "CN_A" },
+        "code": { "type": "string", "pattern": "^\\d{6}$" },
+        "name": {
+          "type": "string",
+          "description": "股票名称；查不到时为空串（不因缺名称而失败）。"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "序列最后一个交易日。"
+        },
+        "adjust": {
+          "type": "string",
+          "const": "qfq",
+          "description": "复权口径，恒为前复权：最新一根等于真实报价，与成分股列表的现价一致；不复权价在除权日会出现假跳空。"
+        },
+        "series": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/bar" }
+        }
+      }
+    },
+    "bar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "turnover"
+      ],
+      "properties": {
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "open": { "type": "number", "description": "开盘价（前复权）。" },
+        "high": { "type": "number", "description": "最高价（前复权）。" },
+        "low": { "type": "number", "description": "最低价（前复权）。" },
+        "close": { "type": "number", "description": "收盘价（前复权）。" },
+        "volume": { "type": "integer", "minimum": 0, "description": "成交量（股）。" },
+        "amount": { "type": "number", "minimum": 0, "description": "成交额（元）。" },
+        "turnover": {
+          "type": "number",
+          "minimum": 0,
+          "description": "换手率（小数，0.05 表示 5%）。"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "success", "code", "message"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": false },
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_ARGUMENT",
+            "STOCK_DAILY_SERIES_NOT_FOUND",
+            "STOCK_DAILY_SERIES_UNAVAILABLE"
+          ]
+        },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

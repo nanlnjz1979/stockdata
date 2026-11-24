@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.0.0",
+  "success": false,
+  "code": "STOCK_DAILY_SERIES_NOT_FOUND",
+  "message": "股票 603696 在所选日期前没有可用行情"
+}

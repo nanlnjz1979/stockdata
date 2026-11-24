@@ -1,0 +1,41 @@
+{
+  "contractVersion": "1.0.0",
+  "success": true,
+  "market": "CN_A",
+  "code": "600186",
+  "name": "莲花控股",
+  "date": "2026-11-20",
+  "adjust": "qfq",
+  "series": [
+    {
+      "date": "2026-11-18",
+      "open": 8.2,
+      "high": 8.98,
+      "low": 8.07,
+      "close": 8.98,
+      "volume": 196077300,
+      "amount": 1696162775.0,
+      "turnover": 0.1096
+    },
+    {
+      "date": "2026-11-19",
+      "open": 9.03,
+      "high": 9.3,
+      "low": 8.92,
+      "close": 9.01,
+      "volume": 264790654,
+      "amount": 2414170129.0,
+      "turnover": 0.147999
+    },
+    {
+      "date": "2026-11-20",
+      "open": 8.8,
+      "high": 9.35,
+      "low": 8.71,
+      "close": 9.07,
+      "volume": 224869151,
+      "amount": 2046729710.0,
+      "turnover": 0.125686
+    }
+  ]
+}
