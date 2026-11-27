@@ -98,3 +98,17 @@ test('拥挤度失败详情在卡片正文展示并使用危险色', () => {
   assert.match(js, /resultEl\.hidden = false/);
   assert.match(js, /issuesEl\.replaceChildren\(\)/);
 });
+
+test('拥挤度提交被拒时必须弹提示，不能静默', () => {
+  // 2026-11-22 用户报「点了没反应」：后端回 400（非交易日短路），前端
+  // renderSwCongestionError 对该状态直接 return，既不弹 toast 也不改提示语，
+  // 按钮又立刻恢复原样，于是三个表现叠在一起就是「没反应」。
+  // 被拒时必须有一次可见反馈。
+  assert.match(js, /toast\(`申万行业拥挤度未提交：\$\{reason\}`\)/);
+  assert.match(js, /toast\(`申万行业拥挤度未提交：\$\{message\}`\)/);
+  const errorHandler = js.slice(
+    js.indexOf('function renderSwCongestionError'),
+    js.indexOf('function createManualJob'),
+  );
+  assert.ok(errorHandler.includes('toast('), '错误分支没有 toast 提示');
+});

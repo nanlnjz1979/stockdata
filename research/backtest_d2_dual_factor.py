@@ -18,9 +18,9 @@
 用法
 ----
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_d2_dual_factor.py
+  ./venv/bin/python ../research/backtest_d2_dual_factor.py
 
-只读数据，输出净值 CSV 到 scripts/backtest_output/nav_d2_dual_factor.csv。
+只读数据，输出净值 CSV 到 research/backtest_output/nav_d2_dual_factor.csv。
 """
 
 from __future__ import annotations

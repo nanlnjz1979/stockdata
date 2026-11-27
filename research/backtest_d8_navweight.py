@@ -18,7 +18,7 @@ nav_weight 模式改成：每个持仓的目标市值 = 当前净值 × exposure
 
 用法
 ----
-  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../scripts/backtest_d8_navweight.py
+  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../research/backtest_d8_navweight.py
 """
 import sys
 from pathlib import Path

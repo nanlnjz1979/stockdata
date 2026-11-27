@@ -20,9 +20,9 @@ v3 "15 行业 × 6.7% = 总仓位 100%" 的前提并不成立。
 
 用法
 ----
-  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../scripts/backtest_d7_pool.py
+  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../research/backtest_d7_pool.py
 
-只读数据，不写库。输出净值 CSV 到 scripts/backtest_output/。
+只读数据，不写库。输出净值 CSV 到 research/backtest_output/。
 """
 import sys
 from pathlib import Path

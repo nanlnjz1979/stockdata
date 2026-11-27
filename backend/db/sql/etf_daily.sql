@@ -29,7 +29,13 @@ CREATE TABLE IF NOT EXISTS default.etf_daily
 ENGINE = ReplacingMergeTree(_version)
 PARTITION BY toYYYYMM(date)
 ORDER BY (code, date)
-TTL date + INTERVAL 10 YEAR
+-- TTL 曾经写成 10 年，是错的：ETF 行情起点是 2016-11-21，而 TTL 边界
+-- = 今天减 10 年 ≈ 2016-11-18，ClickHouse 每天都会把最早的 ETF 分区
+-- 当作过期数据合并掉，历史行情被静默删除（2026-11-18 实测本地 CSV
+-- 归档里还有 2015-01-05 的数据，库里只剩 2016-11-21）。
+-- 与 stock_daily / fq_factor 一样按 40 年保留：ETF 行情没有
+-- 「10 年后就没意义」的业务理由，删掉的是不可再生的历史数据。
+TTL date + INTERVAL 40 YEAR
 -- 后台合并调度：ReplacingMergeTree 的去重是异步的。新写入的小 part 默认
 -- 不满足 SimpleMergeSelector 的评分门槛（sum_size/max_size < 2.0），会长期
 -- 与旧 part 并存，导致物理重复行持续累积。此设置让超过 60 秒的 part 强制

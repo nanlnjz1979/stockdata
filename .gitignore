@@ -41,3 +41,6 @@ backend/[a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_]
 *.bak
 # 数据订正前的整库在线备份（sqlite3 backup API 产出，几百 MB）
 backend/db.sqlite3.bak-*
+
+# 离线研究产物（净值 CSV / 研究 JSON），不入库
+research/backtest_output/

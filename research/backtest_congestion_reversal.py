@@ -21,9 +21,9 @@
 
 用法：
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_congestion_reversal.py --mode all
+  ./venv/bin/python ../research/backtest_congestion_reversal.py --mode all
 
-只读取数，不写库。回测输出净值明细 CSV 到 scripts/backtest_output/。
+只读取数，不写库。回测输出净值明细 CSV 到 research/backtest_output/。
 """
 
 from __future__ import annotations

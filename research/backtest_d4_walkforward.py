@@ -18,9 +18,9 @@ Part B walk-forward 样本外检验
 用法
 ----
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_d4_walkforward.py
+  ./venv/bin/python ../research/backtest_d4_walkforward.py
 
-只读数据，输出净值 CSV 到 scripts/backtest_output/nav_d4_walkforward.csv。
+只读数据，输出净值 CSV 到 research/backtest_output/nav_d4_walkforward.csv。
 """
 
 from __future__ import annotations

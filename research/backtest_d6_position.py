@@ -26,7 +26,7 @@ v4 策略只要选出 15 个低拥挤行业就满仓（15×6.7%），不管市�
 
 运行
 ----
-  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../scripts/backtest_d6_position.py
+  cd /Users/nan/git/stockdata/backend && ./venv/bin/python ../research/backtest_d6_position.py
 
 结论（2019-01~2026-11，含成本，v4 质量选股基础上叠加）
 ------------------------------------------------------

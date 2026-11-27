@@ -20,6 +20,7 @@ from db.db_pool import get_conn, put_conn
 from stocks.sw_congestion import (
     HISTORY_START,
     CongestionError,
+    latest_stored_date,
     refresh,
     validate_congestion_sources,
 )
@@ -28,18 +29,28 @@ from stocks.trading_calendar import CalendarSyncError
 logger = logging.getLogger(__name__)
 
 
-def sw_congestion_job() -> str:
-    """定时任务入口：重算并写入申万行业拥挤度。"""
+def sw_congestion_job(force: bool = False) -> str:
+    """定时任务入口：重算并写入申万行业拥挤度。
+
+    ``force=True`` 强制重算（手动按钮用）；默认在「表内数据已经覆盖到目标
+    交易日」时跳过——周末与节假日目标交易日不前进，否则每天都会把 66 万行
+    全历史重算重写一遍。
+    """
     try:
         conn = get_conn()
         try:
             sources = validate_congestion_sources(conn)
-            if sources["status"] == "not_trading_day":
-                logger.info("[申万拥挤度] %s", sources["message"])
-                return f"noop: {sources['message']}"
             if not sources["ready"]:
                 logger.warning("[申万拥挤度] 源数据不完整: %s", sources["issues"])
                 return f"failed: 源数据不完整：{sources['message']}"
+            target = (sources.get("checks") or {}).get("targetDate")
+            stored = latest_stored_date(conn)
+            if not force and target and stored and stored >= target:
+                logger.info(
+                    "[申万拥挤度] 已覆盖到目标交易日 %s（表内 %s），跳过",
+                    target, stored,
+                )
+                return f"noop: 已是最新（覆盖到 {target}）"
             result = refresh(conn, start=HISTORY_START)
         finally:
             put_conn(conn)

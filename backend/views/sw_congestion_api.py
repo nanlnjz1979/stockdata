@@ -42,14 +42,14 @@ class SwCongestionView(APIView):
     查询参数：
     - ``level``：``1`` 或 ``2``，缺省同时返回两级
     - ``start`` / ``end``：YYYY-MM-DD，缺省为最近 ``days`` 个交易日
-    - ``days``：缺省 30，最大 250
+    - ``days``：缺省 30，最大 250；显式区间同样不能超过 250 个交易日
     """
 
     def get(self, request):
         try:
             level = request.query_params.get("level")
-            start = request.query_params.get("start")
-            end = request.query_params.get("end")
+            start = _parse_date(request.query_params.get("start"), "start")
+            end = _parse_date(request.query_params.get("end"), "end")
             days = _parse_days(request.query_params.get("days"))
             level_filter = _parse_level(level)
         except ValueError as exc:
@@ -64,9 +64,24 @@ class SwCongestionView(APIView):
                 return Response(_error("SW_CONGESTION_UNAVAILABLE", "申万行业拥挤度暂无数据"),
                                 status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
-            window_start, window_end = _resolve_window(start, end, days, available)
-            # 显式指定了 start/end 时按用户区间给全；只给 days 时截到末尾 N 个交易日。
-            max_days = None if (start or end) else days
+            try:
+                window = _resolve_window(start, end, days, available)
+            except ValueError as exc:
+                return Response(_error("INVALID_ARGUMENT", str(exc)),
+                                status=status.HTTP_400_BAD_REQUEST)
+            if window is None:
+                return Response(_error("SW_CONGESTION_NOT_FOUND", "所选区间没有拥挤度数据"),
+                                status=status.HTTP_404_NOT_FOUND)
+            window_start, window_end = window
+
+            # 只有 start 才是严格区间（start..end/覆盖终点），必须先在库里数
+            # 交易日；只给 end 或什么都不给时按「最近 days 个交易日」处理，
+            # 由 _load_matrix 的 max_days 截断，不能把 2010 年以来的全历史拉回。
+            max_days = None if start else days
+            if max_days is None and _count_dates(conn, window_start, window_end) > MAX_DAYS:
+                return Response(_error("INVALID_ARGUMENT", f"区间最多 {MAX_DAYS} 个交易日"),
+                                status=status.HTTP_400_BAD_REQUEST)
+
             payload = _load_matrix(conn, window_start, window_end, level_filter, max_days)
             if not payload["dates"]:
                 return Response(_error("SW_CONGESTION_NOT_FOUND", "所选区间没有拥挤度数据"),
@@ -142,6 +157,14 @@ class SwCongestionRefreshView(ManualJobView):
         request._sw_congestion_source_payload = payload
         return payload
 
+    def job_arguments(self, request):
+        """手动入口一律强制重算。
+
+        定时任务会在「表内已覆盖到目标交易日」时跳过，手动点击是用户明确
+        要求补算（尤其是想补上某天失败漏掉的交易日），不能被这个跳过挡住。
+        """
+        return [], {"force": True}
+
     def extra_payload(self, request):
         return self._source_payload(request)
 
@@ -203,6 +226,17 @@ def _parse_level(value):
     return text
 
 
+def _parse_date(value, name):
+    """把 YYYY-MM-DD 查询参数解析成 date；空值表示不限制。"""
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} 必须是 YYYY-MM-DD")
+
+
 def _available_range(conn):
     """表内实际覆盖的起止日期。"""
     rows = conn.execute(
@@ -219,33 +253,51 @@ def _available_range(conn):
 def _resolve_window(start, end, days, available):
     """把请求区间裁剪到实际覆盖范围内。
 
-    请求超出覆盖时按「取交集」处理而不是报错：展示场景更关心「能给我多少」，
-    与交易日历接口的严格 422 语义不同（那是模拟器推进依赖完整日历）。
+    请求超出覆盖时按「取交集」处理而不是报错：展示场景更关心「能给我多少」。
+    但完全落在覆盖范围之外的区间应返回 ``None`` 由调用方回 404，不能像旧实现
+    那样重置成整段覆盖——那会让 ``start=2030-01-01`` 一次拉回全部历史。
+    ``start`` / ``end`` 是 ``date``；``available`` 是表内实际覆盖的 ISO 字符串。
     """
-    coverage_start, coverage_end = available
-    if end:
-        window_end = min(end, coverage_end)
-    else:
-        window_end = coverage_end
+    coverage_start = datetime.strptime(available[0], "%Y-%m-%d").date()
+    coverage_end = datetime.strptime(available[1], "%Y-%m-%d").date()
+
+    if start and end and start > end:
+        raise ValueError("start 不能晚于 end")
+    if start and start > coverage_end:
+        return None
+    if end and end < coverage_start:
+        return None
+
+    window_end = min(end, coverage_end) if end else coverage_end
     if start:
         window_start = max(start, coverage_start)
     else:
-        window_start = (datetime.strptime(window_end, "%Y-%m-%d")
-                        - timedelta(days=int(days * 1.6) + 10)).strftime("%Y-%m-%d")
+        window_start = (window_end - timedelta(days=int(days * 1.6) + 10))
         window_start = max(window_start, coverage_start)
     if window_start > window_end:
-        window_start, window_end = coverage_start, coverage_end
+        return None
     return window_start, window_end
+
+
+def _count_dates(conn, start, end):
+    """区间内的交易日数量，用于在读取前执行单次查询上限。"""
+    rows = conn.execute(
+        "SELECT uniqExact(toDate(date)) FROM sw_congestion "
+        "WHERE date >= %(start)s AND date <= %(end)s",
+        {"start": start.isoformat(), "end": end.isoformat()},
+    )
+    return int(rows[0][0]) if rows and rows[0] else 0
 
 
 def _load_matrix(conn, start, end, level_filter, max_days=None):
     """读取区间内的拥挤度矩阵。
 
-    用 ``_v`` 视图按 ``_version`` 去重，避免 ReplacingMergeTree 异步合并
-    期间读到同一 (行业, 日期) 的多个版本。
+    直接读 ``sw_congestion`` 基表，按 ``(IndustryCode, date)`` 取
+    ``argMax(_version)``，避免 ReplacingMergeTree 异步合并期间读到同一 key
+    的多个版本。``start`` / ``end`` 是 ``date``。
     """
     conditions = ["date >= %(start)s", "date <= %(end)s"]
-    params = {"start": start, "end": end}
+    params = {"start": start.isoformat(), "end": end.isoformat()}
     if level_filter:
         conditions.append("IndustryLevel = %(level)s")
         params["level"] = level_filter

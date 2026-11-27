@@ -17,9 +17,9 @@
 用法
 ----
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_d1_reversal.py
+  ./venv/bin/python ../research/backtest_d1_reversal.py
 
-只读数据，输出净值 CSV 到 scripts/backtest_output/nav_d1_reversal.csv。
+只读数据，输出净值 CSV 到 research/backtest_output/nav_d1_reversal.csv。
 
 注意：财务数据按 (visible_date, 报告期) 确定性排序，基准数值稳定可复现；
       原始综合脚本因同日多份财报未排序，收益会在 -39%~-49% 间漂移。

@@ -327,12 +327,13 @@ DATASET_CATALOG_METADATA = {
                 "申万二级行业（131 个）拥挤度日频",
                 "等权换手率分位与成交额占比分位",
             ],
-            "updateCadence": "每日 18:20 随股票日线落库后重算；分位数依赖整段历史，每次全量重算。",
+            "updateCadence": "每日 18:20 随股票日线落库后重算；分位数按当日可见历史计算，新数据不会改写历史分位。",
             "coverageRule": "起点 2010-01-01（分位数回看起点）；终点取 sw_congestion 的最近业务日期。",
             "adjustmentModes": [],
             "pointInTime": dict(_NO_POINT_IN_TIME),
             "helixUsage": "作为辅助数据集登记并供 Helix 只读接口展示；回测因子使用需先扩展版本化因子研究契约。",
             "limitations": [
+                "历史分位按扩张窗口计算：每个交易日只使用截至当日的数据，不含未来信息。",
                 "成分股取 sw_industry_stocks 当前快照（无历史版本），回溯历史隐含「用今天的成分股回溯」的前视偏差。",
                 "指标1 为成分股换手率的等权算术平均，与市值加权的行业指数换手率不同，不可互换。",
                 "目录型数据集不提供日线执行能力。",
@@ -397,7 +398,7 @@ DATASET_CATALOG_METADATA = {
                 "按报告期冻结的 sourceCutoffs",
             ],
             "updateCadence": "财务数据按季度手动刷新；每日 07:00 只检查并发布已入库的最新报告期。",
-            "coverageRule": "起点 2010-01-01；终点取 stock_fin 的最近报告期业务日期。",
+            "coverageRule": "起点 2010-01-01；终点取 stock_fin 的 max(visible_date)，即最近一期报告开始可用的交易日，不是报告期。财务按 as-of 前向结转，回测终点可以晚于该日期。",
             "adjustmentModes": [],
             "pointInTime": {"financials": True, "indexConstituents": False},
             "helixUsage": "作为辅助数据集登记，QWeSDK 按可见日做 as-of 合并，防止使用尚未披露的报告。",
@@ -1052,21 +1053,26 @@ def _latest_complete_trading_date(
     return latest
 
 
-def _catalog_coverage_end(conn, tables: tuple) -> date:
+def _catalog_coverage_end(conn, tables: tuple, *, column: str = "date") -> date:
     """返回目录型数据集各业务时间序列的共同覆盖终点。
 
     目录型数据集包含维表、财务和行业等不同粒度。交易日历的 latest 只代表
     “市场理论上已经收盘”，不能证明每张业务表都已更新到那天。这里逐表读取真实
-    ``max(date)``，再取最小值，保证顶层 coverage.end 对所有被声明的序列都成立。
+    ``max(column)``，再取最小值，保证顶层 coverage.end 对所有被声明的序列都成立。
     没有任何可观测日期的组件不能发布，避免把空表或纯快照冒充有覆盖的数据集。
+
+    财务要传 ``column="visible_date"``：报告期 date 只说明报表覆盖到哪一期，
+    真正能用于回测的是“这期报告从哪天起可见”。用 date 会把 coverage.end
+    虚报早一个季度，让消费方误以为回测只能跑到上一季度末。
     """
     if not tables:
         raise QualityCheckError("目录型数据集必须声明 coverage_end_tables")
+    column = _require_identifier(column, "coverage column")
 
     latest_dates = []
     for table in tables:
         table = _require_identifier(table, "coverage table")
-        rows = conn.execute(f"SELECT max(date) FROM default.{table}") or []
+        rows = conn.execute(f"SELECT max({column}) FROM default.{table}") or []
         if not rows or len(rows[0]) < 1 or rows[0][0] is None:
             raise QualityCheckError(f"{table} 没有可观测的业务日期，无法声明覆盖终点")
         latest_dates.append(_coerce_trading_date(rows[0][0]))
@@ -1443,10 +1449,18 @@ def auto_publish_dataset(dataset_id: str = DEFAULT_DATASET_ID,
                 progress, dataset_id, {"status": "skipped", "reason": reason},
             )
 
-        coverage_end = (
-            latest if backtest_daily_execution
-            else _catalog_coverage_end(conn, coverage_end_tables)
-        )
+        if backtest_daily_execution:
+            coverage_end = latest
+        elif dataset_id == FINANCIAL_DATASET_ID:
+            # 财务终点取可见日而非报告期：报告期只到 9/30 时，10 月底披露的
+            # 三季报其实已经可用。visible_date 可能已指向下一交易日（盘后
+            # 披露），所以再用 latest 夹一次，避免声明未来覆盖。
+            coverage_end = min(
+                latest,
+                _catalog_coverage_end(conn, coverage_end_tables, column="visible_date"),
+            )
+        else:
+            coverage_end = _catalog_coverage_end(conn, coverage_end_tables)
         if progress is not None:
             progress.set_dataset_version(
                 dataset_id, coverage_end=coverage_end,

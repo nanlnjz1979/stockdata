@@ -18,7 +18,7 @@ Q2 走查前向
 用法
 ----
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_d9_robust.py [q1|q2|all]
+  ./venv/bin/python ../research/backtest_d9_robust.py [q1|q2|all]
 """
 import sys
 from pathlib import Path

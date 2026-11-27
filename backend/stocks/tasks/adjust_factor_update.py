@@ -16,41 +16,32 @@ import logging
 from datetime import datetime
 
 from .base import BaseTask, active_codes
+from stocks.load_recency import days_since, last_completed_load
 
 logger = logging.getLogger(__name__)
 
-# 因子落后超过这个天数就视为过期，非周六也要补一次
-STALE_DAYS = 10
+# 因子落后超过这个天数就视为过期，非周六也要补一次。
+#
+# 这里看的是「上次成功装载」而不是 max(fq_factor)：fq_factor 只存除权/分红
+# 事件点，600000 全历史只有 30 行、最后一条是 2026-07-16，用它跟 stock_daily
+# 比会把「没有新除权」误判成「抓取过期」，也会反过来把刚抓过的事件当成新鲜。
+# 周更节奏下，7 天没成功装载说明至少漏了一个周六，下一次调度就补。
+STALE_DAYS = 7
 
 
 def _factor_is_stale() -> bool:
-    """复权因子是否明显落后于行情基表。
+    """复权因子是否超过一个刷新周期没有成功装载。
 
-    查不到（ClickHouse 不可用）时返回 False：此时启动抓取也装载不进去，
-    交给下一次调度重试即可。
+    没有装载记录（新库或历史被清）按过期处理：此时抓一轮是安全的，
+    CSV 幂等，装载也会去重。
     """
     try:
-        from db.db_pool import get_conn, put_conn
-
-        conn = get_conn()
-        try:
-            rows = conn.execute(
-                "SELECT (SELECT max(date) FROM default.stock_daily), "
-                "(SELECT max(date) FROM default.fq_factor)"
-            )
-        finally:
-            put_conn(conn)
-        if not rows or not rows[0] or rows[0][0] is None or rows[0][1] is None:
-            return False
-        base_last, factor_last = rows[0][0], rows[0][1]
-        if hasattr(base_last, "date"):
-            base_last = base_last.date()
-        if hasattr(factor_last, "date"):
-            factor_last = factor_last.date()
-        return (base_last - factor_last).days > STALE_DAYS
-    except Exception as exc:
-        logger.warning("[复权因子] 检查因子时效失败: %s", exc)
+        days = days_since(last_completed_load('fq_factor'))
+    except Exception as exc:  # noqa: BLE001
+        # 读不到装载记录时不要贸然全量重抓：交给下一次调度重试。
+        logger.warning("[复权因子] 检查装载记录失败: %s", exc)
         return False
+    return days is None or days > STALE_DAYS
 
 
 def _normalize_requested_codes(value) -> list[str]:

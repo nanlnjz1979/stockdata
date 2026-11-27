@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.1.0",
+  "success": false,
+  "code": "SW_CYCLE_UNAVAILABLE",
+  "message": "申万行业周期状态暂不可用"
+}

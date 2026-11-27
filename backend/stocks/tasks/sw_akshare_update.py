@@ -89,6 +89,9 @@ _state = {
     'done': 0,
     'rows': 0,        # 累计写入增量行数
     'failed': [],     # 抓取/装载失败的层级
+    # 补洞后仍缺的交易日：数据源没返回（不是我们没抓），需要人工确认。
+    # 与 failed 分开：这不代表本次任务失败，但要能看见。
+    'still_missing': [],
     'current': '',
     'message': '空闲',
     'started_at': None,
@@ -128,6 +131,47 @@ def _min_stored_date(conn) -> Optional[date]:
     if not rows or rows[0][0] is None:
         return None
     return to_date(rows[0][0])
+
+
+def _missing_trading_days(conn, start: date, end: date) -> List[date]:
+    """找出区间内「交易日历判为开市、但 sw_index 里没有数据」的交易日。
+
+    增量的起点是「各指数最新日期的最小值 + 1」，只能往后补，**永远补不到
+    中间的洞**：2026-10-15 整表缺失时，之后每天的增量都从最新日期往后走，
+    那个洞一直留着（申万拥挤度与周期状态因此在 10-15 与 11-12 两列显示
+    「未知」——后者是前者往后 20 个交易日的动量基准）。
+
+    数据源偶尔会整日不返回（申万研究所接口当天缺页），所以补数必须能定位
+    中间的缺口，而不是只看「落后了几天」。
+
+    日历不可用时返回空：宁可漏补也不据工作日瞎猜。
+    """
+    from stocks.trading_calendar import (
+        CalendarSyncError,
+        get_projected_days,
+        get_published_calendar,
+    )
+
+    try:
+        calendar = get_published_calendar()
+        projected = get_projected_days()
+    except CalendarSyncError as exc:
+        logger.warning("[申万akshare] 交易日历不可用，跳过漏日检测: %s", exc)
+        return []
+
+    open_days = {
+        day for day, is_open in calendar.items()
+        if is_open and day not in projected and start <= day <= end
+    }
+    if not open_days:
+        return []
+    rows = conn.execute(
+        f"SELECT DISTINCT toDate(date) FROM {TABLE} "
+        f"WHERE date >= %(start)s AND date <= %(end)s",
+        {"start": start.isoformat(), "end": end.isoformat()},
+    )
+    present = {to_date(row[0]) for row in rows if row and row[0] is not None}
+    return sorted(day for day in open_days if day not in present)
 
 
 def _row_tuple(record: dict) -> tuple:
@@ -171,13 +215,24 @@ def _append_records_by_code(records: List[dict]) -> int:
     """把一批抓取记录按指数代码分组，追加到 `sw_index_append/<code>.csv`。
 
     新文件先写表头；返回实际写入的行数。重复行交由合并阶段（按行去重）消解。
+
+    缺指数代码的记录会被跳过，但**必须计数告警**：2026-10-15 整表少一天、
+    且没有任何报错，就是「数据源返回了行、但字段不全」这类情况最难查——
+    静默丢弃会让整天的数据凭空消失，下次排查只能靠反推。
     """
     grouped: dict = {}
+    skipped = 0
     for record in records:
         code = str(record.get('指数代码') or '').strip()
         if not code:
+            skipped += 1
             continue
         grouped.setdefault(code, []).append(record)
+    if skipped:
+        logger.warning(
+            "[申万akshare] %d 条记录缺指数代码，已跳过（占本批 %d 条）",
+            skipped, len(records),
+        )
 
     written = 0
     for code, recs in grouped.items():
@@ -320,70 +375,89 @@ def _fetch_symbol(symbol: str, start: date, end: date, on_progress=None,
     )
 
 
-def _run(start: date, end: date) -> None:
+def _run(start: date, end: date, repair_gaps: bool = True,
+         repair_dates: Optional[List[date]] = None) -> None:
     """后台线程主体：按层级逐年抓取落盘，全部完成后触发一次装载。
 
     单个层级失败不中断整体（记入 failures）；_state 的 running/stopping 由外部
     读写，本函数只负责在结束时复位状态。
+
+    ``repair_gaps=True`` 时，采集完成后额外做一轮**补洞**：定位表内缺失的
+    交易日并只抓这些天。常规增量只会往后补（起点是各指数最新日期 +1），
+    中间的洞永远补不上（2026-10-15 整表缺失就是这么留下的）。
     """
     total_rows = 0
     failures: List[str] = []
+    still_missing: List[str] = []
     try:
-        for idx, symbol in enumerate(SYMBOLS):
-            if _is_stopping():
-                break
-            with _lock:
-                _state['current'] = symbol
-                _state['message'] = f'准备下载 {symbol}'
-            try:
-                for chunk_start, chunk_end in _year_ranges(start, end):
-                    if _is_stopping():
-                        break
+        if repair_dates is None:
+            for idx, symbol in enumerate(SYMBOLS):
+                if _is_stopping():
+                    break
+                with _lock:
+                    _state['current'] = symbol
+                    _state['message'] = f'准备下载 {symbol}'
+                try:
+                    for chunk_start, chunk_end in _year_ranges(start, end):
+                        if _is_stopping():
+                            break
 
-                    def report_page(page, total_pages, period_start, period_end):
-                        with _lock:
-                            page_count = str(total_pages) if total_pages else '等待数据源响应'
-                            _state['message'] = (
-                                f'下载 {symbol}（{period_start[:4]} 年，'
-                                f'数据页 {page}/{page_count}）'
-                            )
+                        def report_page(page, total_pages, period_start, period_end):
+                            with _lock:
+                                page_count = str(total_pages) if total_pages else '等待数据源响应'
+                                _state['message'] = (
+                                    f'下载 {symbol}（{period_start[:4]} 年，'
+                                    f'数据页 {page}/{page_count}）'
+                                )
 
-                    def report_retry(page, attempt, max_attempts, period_start, period_end):
-                        with _lock:
-                            _state['message'] = (
-                                f'下载 {symbol}（{period_start[:4]} 年，数据页 {page}，请求失败，'
-                                f'重试 {attempt}/{max_attempts}）'
-                            )
+                        def report_retry(page, attempt, max_attempts, period_start, period_end):
+                            with _lock:
+                                _state['message'] = (
+                                    f'下载 {symbol}（{period_start[:4]} 年，数据页 {page}，请求失败，'
+                                    f'重试 {attempt}/{max_attempts}）'
+                                )
 
-                    records = _fetch_symbol(
-                        symbol, chunk_start, chunk_end,
-                        on_progress=report_page, on_retry=report_retry,
-                    )
-                    written = _append_records_by_code(records)
-                    total_rows += written
-                    logger.info(
-                        "[申万akshare] %s %s 年写入增量 %d 行",
-                        symbol, chunk_start.year, written,
-                    )
-                    with _lock:
-                        _state['rows'] = total_rows
-                        _state['message'] = (
-                            f'写入增量 {symbol}（{chunk_start.year} 年，{written} 行）'
+                        records = _fetch_symbol(
+                            symbol, chunk_start, chunk_end,
+                            on_progress=report_page, on_retry=report_retry,
                         )
+                        written = _append_records_by_code(records)
+                        total_rows += written
+                        logger.info(
+                            "[申万akshare] %s %s 年写入增量 %d 行",
+                            symbol, chunk_start.year, written,
+                        )
+                        with _lock:
+                            _state['rows'] = total_rows
+                            _state['message'] = (
+                                f'写入增量 {symbol}（{chunk_start.year} 年，{written} 行）'
+                            )
+                except Exception as exc:
+                    failures.append(symbol)
+                    logger.error("[申万akshare] %s 下载失败: %s", symbol, exc)
+                with _lock:
+                    _state['done'] = idx + 1
+                    _state['rows'] = total_rows
+                    _state['failed'] = list(failures)
+                time.sleep(SYMBOL_DELAY_SECONDS)
+
+        # 补洞：常规增量只往后走，中间的缺失交易日要单独抓一遍。
+        if repair_gaps and not _is_stopping():
+            try:
+                total_rows += _repair_missing_days(start, end, requested_dates=repair_dates)
             except Exception as exc:
-                failures.append(symbol)
-                logger.error("[申万akshare] %s 下载失败: %s", symbol, exc)
-            with _lock:
-                _state['done'] = idx + 1
-                _state['rows'] = total_rows
-                _state['failed'] = list(failures)
-            time.sleep(SYMBOL_DELAY_SECONDS)
+                logger.exception("[申万akshare] 补洞失败")
+                failures.append('补洞')
 
         # 采集完成 → 合并增量、打包临时文件、HTTP 导入、删临时
-        if not _is_stopping() and total_rows:
+        if not _is_stopping() and (total_rows or repair_dates is not None):
             try:
                 if not _load_into_clickhouse():
                     failures.append('装载')
+                elif repair_gaps:
+                    # 装载成功后再复核：仍然缺的日子说明数据源没给，
+                    # 不是我们没抓——要明确报出来，不能假装补上了。
+                    still_missing = _verify_sw_index_gaps()
             except Exception as exc:
                 logger.exception("[申万akshare] 装载异常")
                 failures.append('装载')
@@ -396,10 +470,129 @@ def _run(start: date, end: date) -> None:
                 'stopping': False,
                 'current': '',
                 'failed': list(failures),
+                'still_missing': list(still_missing),
                 'message': f'完成：写入 {total_rows} 行'
-                           + (f'，失败 {len(failures)} 项' if failures else ''),
+                           + (f'，失败 {len(failures)} 项' if failures else '')
+                           + (f'，仍缺 {len(still_missing)} 个交易日（数据源未返回）'
+                              if still_missing else ''),
                 'ended_at': datetime.now().isoformat(),
             })
+
+
+def _repair_missing_days(start: date, end: date,
+                         requested_dates: Optional[List[date]] = None) -> int:
+    """重抓表内缺失的交易日，返回写入行数。
+
+    先算出「日历判为开市、表里却没有」的交易日，再按层级把这些天单独抓一遍。
+    抓到的数据与常规增量落在同一个 append 目录，最后由同一条装载链路入库，
+    因此补洞与正常更新走的是完全相同的路径（幂等、可重跑）。
+
+    扫描窗口是**表内已有的全部区间**而不是本次增量区间：增量起点是
+    「各指数最新日期 + 1」，那个区间里根本没有漏日可言。
+
+    缺失日按邻近度分组再抓：两个缺失日相隔很远时若合成一个区间，会把
+    中间几年整个重抓一遍（2021-08 与 2026-10 之间的跨度是 5 年）。
+    """
+    if requested_dates is not None:
+        missing = sorted({day for day in requested_dates if start <= day <= end})
+    else:
+        conn = get_conn()
+        try:
+            rows = conn.execute(f"SELECT min(toDate(date)), max(toDate(date)) FROM {TABLE}")
+            if not rows or not rows[0] or not rows[0][0]:
+                return 0
+            table_start = to_date(rows[0][0])
+            table_end = to_date(rows[0][1]) if rows[0][1] else end
+            # 扫描到表内最新日为止（含），这样「最新日之后的停更」由时效检查负责，
+            # 不在这里重复处理。
+            scan_end = min(table_end, end)
+            missing = _missing_trading_days(conn, table_start, scan_end)
+        finally:
+            put_conn(conn)
+    if not missing:
+        return 0
+
+    logger.info(
+        "[申万akshare] 检测到 %d 个缺失交易日，开始补洞：%s",
+        len(missing),
+        "、".join(day.isoformat() for day in missing[:10]),
+    )
+    with _lock:
+        _state['message'] = f'补洞 {len(missing)} 个缺失交易日'
+
+    written = 0
+    failures: List[str] = []
+    for symbol in SYMBOLS:
+        if _is_stopping():
+            break
+        try:
+            for chunk_start, chunk_end in _group_missing_days(missing):
+                if _is_stopping():
+                    break
+                records = _fetch_symbol(symbol, chunk_start, chunk_end)
+                count = _append_records_by_code(records)
+                written += count
+                logger.info(
+                    "[申万akshare] 补洞 %s %s~%s 写入 %d 行",
+                    symbol, chunk_start, chunk_end, count,
+                )
+        except Exception as exc:
+            failures.append(symbol)
+            logger.error("[申万akshare] %s 补洞失败: %s", symbol, exc)
+    if failures:
+        logger.warning("[申万akshare] 补洞部分层级失败: %s", "、".join(failures))
+    return written
+
+
+def _verify_sw_index_gaps() -> List[str]:
+    """装载后复核表内是否仍有缺失交易日，返回仍缺的日期（ISO 字符串）。
+
+    补洞只是「再抓一遍」；如果数据源本身不返回这一天，抓多少次都补不上
+    （2026-10-15 就是：上游的 10-16 涨跌幅是相对 10-15 算的，说明它有这天的
+    收盘价，但报表接口没把那一行交给我们）。所以补完必须复核并把结果报出来，
+    否则「补洞成功」会是个假象。
+    """
+    conn = get_conn()
+    try:
+        rows = conn.execute(f"SELECT min(toDate(date)), max(toDate(date)) FROM {TABLE}")
+        if not rows or not rows[0] or not rows[0][0]:
+            return []
+        table_start = to_date(rows[0][0])
+        table_end = to_date(rows[0][1])
+        missing = _missing_trading_days(conn, table_start, table_end)
+    except Exception as exc:  # 复核失败不应把整次更新记为失败
+        logger.warning("[申万akshare] 补洞复核失败: %s", exc)
+        return []
+    finally:
+        put_conn(conn)
+    if missing:
+        logger.warning(
+            "[申万akshare] 装载后仍缺 %d 个交易日：%s；数据源未返回这些日期，需人工确认",
+            len(missing), "、".join(day.isoformat() for day in missing[:10]),
+        )
+    return [day.isoformat() for day in missing]
+
+
+def _group_missing_days(missing: List[date], max_span_days: int = 7) -> List[tuple]:
+    """把缺失日按邻近度分组，返回 [(段起, 段止)]。
+
+    相邻不超过 ``max_span_days`` 的缺失日合成一段（一次请求覆盖），
+    跨度太远的分开抓，避免为了补一天而把中间几年全抓一遍。
+    """
+    groups: List[tuple] = []
+    if not missing:
+        return groups
+    current_start = missing[0]
+    current_end = missing[0]
+    for day in missing[1:]:
+        if (day - current_end).days <= max_span_days:
+            current_end = day
+            continue
+        groups.append((current_start, current_end))
+        current_start = day
+        current_end = day
+    groups.append((current_start, current_end))
+    return groups
 
 
 def _resolve_range(start: Optional[date], end: Optional[date]) -> tuple:
@@ -432,7 +625,7 @@ def start_update(start: Optional[date] = None, end: Optional[date] = None) -> di
     with _lock:
         _state.update({
             'running': True, 'stopping': False, 'total': len(SYMBOLS),
-            'done': 0, 'rows': 0, 'failed': [], 'current': '', 'message': '启动中',
+            'done': 0, 'rows': 0, 'failed': [], 'still_missing': [], 'current': '', 'message': '启动中',
             'started_at': datetime.now().isoformat(), 'ended_at': None,
             'start_date': start.isoformat(), 'end_date': end.isoformat(),
         })
@@ -441,6 +634,36 @@ def start_update(start: Optional[date] = None, end: Optional[date] = None) -> di
     _thread.start()
     return {'started': True, 'start_date': start.isoformat(), 'end_date': end.isoformat(),
             'total': len(SYMBOLS), 'message': '已启动'}
+
+
+def start_gap_repair(missing_dates: List[str]) -> dict:
+    """只修复巡检报告的申万缺失交易日，复用现有抓取/装载线程。"""
+    parsed = sorted({to_date(value) for value in (missing_dates or []) if to_date(value)})
+    if not parsed:
+        return {'started': False, 'message': '没有有效的申万缺失日期'}
+    with _lock:
+        if _state['running']:
+            return {'started': False, 'message': '已有更新在进行中'}
+        _state.update({
+            'running': True, 'stopping': False, 'total': 0, 'done': 0,
+            'rows': 0, 'failed': [], 'still_missing': [], 'current': '',
+            'message': f'准备修复 {len(parsed)} 个申万缺失交易日',
+            'started_at': datetime.now().isoformat(), 'ended_at': None,
+            'start_date': parsed[0].isoformat(), 'end_date': parsed[-1].isoformat(),
+        })
+    global _thread
+    _thread = threading.Thread(
+        target=_run,
+        args=(parsed[0], parsed[-1]),
+        kwargs={'repair_dates': parsed},
+        name='sw-akshare-gap-repair', daemon=True,
+    )
+    _thread.start()
+    return {
+        'started': True,
+        'dates': [day.isoformat() for day in parsed],
+        'message': '已启动申万缺口修复',
+    }
 
 
 def stop_update() -> dict:
@@ -484,7 +707,7 @@ def sw_akshare_job() -> str:
         with _lock:
             _state.update({
                 'running': True, 'stopping': False, 'total': len(SYMBOLS),
-                'done': 0, 'rows': 0, 'failed': [], 'current': '', 'message': '启动中',
+                'done': 0, 'rows': 0, 'failed': [], 'still_missing': [], 'current': '', 'message': '启动中',
                 'started_at': datetime.now().isoformat(), 'ended_at': None,
                 'start_date': start.isoformat(), 'end_date': end.isoformat(),
             })
@@ -500,6 +723,12 @@ def sw_akshare_job() -> str:
         if failed:
             return (f"failed: {start} ~ {end}, rows={rows}, "
                     f"failed={','.join(failed)}")
+        still_missing = _state.get('still_missing') or []
+        if still_missing:
+            # 补洞抓过但数据源没返回：任务本身成功了，但缺口仍在。
+            # 不记 failed（否则每天一条红），但要在结果里看得见。
+            return (f"done: {start} ~ {end}, rows={rows}, "
+                    f"still_missing={len(still_missing)}")
         return f"done: {start} ~ {end}, rows={rows}"
     except Exception as exc:
         logger.exception("[申万akshare] 定时任务异常")

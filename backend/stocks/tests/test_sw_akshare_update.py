@@ -35,6 +35,44 @@ class EmptySwIndexRangeTests(SimpleTestCase):
         self.assertIn("maxOrNull(date)", conn.query)
         self.assertIn("minOrNull(last_date)", conn.query)
 
+
+class StartGapRepairTests(SimpleTestCase):
+    def test_start_gap_repair_passes_explicit_dates_to_background_run(self):
+        captured = {}
+
+        def fake_run(start, end, repair_gaps=True, repair_dates=None):
+            captured.update({
+                'start': start,
+                'end': end,
+                'repair_gaps': repair_gaps,
+                'repair_dates': repair_dates,
+            })
+
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({'running': False, 'stopping': False})
+        with patch.object(sw_akshare_update, '_run', side_effect=fake_run):
+            result = sw_akshare_update.start_gap_repair(['2026-10-15'])
+            thread = sw_akshare_update._thread
+            thread.join(timeout=1)
+
+        self.assertTrue(result['started'])
+        self.assertEqual(result['dates'], ['2026-10-15'])
+        self.assertEqual(captured['start'], date(2026, 10, 15))
+        self.assertEqual(captured['end'], date(2026, 10, 15))
+        self.assertEqual(captured['repair_dates'], [date(2026, 10, 15)])
+
+    def test_start_gap_repair_does_not_duplicate_running_update(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({'running': True, 'stopping': False})
+        try:
+            result = sw_akshare_update.start_gap_repair(['2026-10-15'])
+        finally:
+            with sw_akshare_update._lock:
+                sw_akshare_update._state.update({'running': False, 'stopping': False})
+
+        self.assertFalse(result['started'])
+        self.assertIn('已有更新', result['message'])
+
     def test_start_follows_most_lagging_index(self):
         class Lagging:
             def execute(self, query):
@@ -200,6 +238,22 @@ class SwIndexAppendTests(SimpleTestCase):
         self.assertEqual(len(rows), 3)  # 表头 + 2 行
         self.assertEqual(rows[1][0], "801010")
 
+    def test_record_without_code_is_skipped_with_warning(self):
+        """缺指数代码的记录会被跳过，但必须告警。
+
+        2026-10-15 整表少一天且没有任何报错，最可能就是这类「数据源返回了行、
+        但字段不全」——静默丢弃会让整天的数据凭空消失。
+        """
+        bad = {k: v for k, v in self.RECORD.items() if k != "指数代码"}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(settings, "BASE_DIR", directory):
+            with self.assertLogs("stocks.tasks.sw_akshare_update", level="WARNING") as logs:
+                written = sw_akshare_update._append_records_by_code(
+                    [self.RECORD, bad]
+                )
+        self.assertEqual(written, 1)
+        self.assertTrue(any("缺指数代码" in line for line in logs.output))
+
     def test_run_loads_via_pipeline_then_clears_append(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(settings, "BASE_DIR", directory), \
@@ -321,3 +375,188 @@ class StoppingFlagTests(SimpleTestCase):
         self.assertFalse(sw_akshare_update._is_stopping())
         self.assertTrue(sw_akshare_update.stop_update()['stopped'])
         self.assertTrue(sw_akshare_update._is_stopping())
+
+
+class MissingDayDetectionTests(SimpleTestCase):
+    """漏日检测：常规增量只会往后补，中间的洞必须单独定位。"""
+
+    def test_missing_trading_day_is_detected(self):
+        """日历判为开市、表里没有的那一天要能被列出来。
+
+        2026-10-15 就是这个形态：整表缺失，而当周其余各天都有数据。
+        """
+        calendar = {
+            date(2026, 10, 13): True,
+            date(2026, 10, 14): True,
+            date(2026, 10, 15): True,   # 缺失
+            date(2026, 10, 16): True,
+            date(2026, 10, 17): False,  # 周末
+        }
+
+        class Conn:
+            def execute(self, query, params=None):
+                # 表里有 10-13/10-14/10-16，没有 10-15
+                return [(date(2026, 10, 13),), (date(2026, 10, 14),),
+                        (date(2026, 10, 16),)]
+
+        with patch.object(sw_akshare_update, "get_published_calendar",
+                          return_value=calendar, create=True), \
+             patch("stocks.trading_calendar.get_published_calendar",
+                   return_value=calendar), \
+             patch("stocks.trading_calendar.get_projected_days", return_value=set()):
+            missing = sw_akshare_update._missing_trading_days(
+                Conn(), date(2026, 10, 1), date(2026, 10, 31),
+            )
+
+        self.assertEqual(missing, [date(2026, 10, 15)])
+
+    def test_calendar_unavailable_returns_empty(self):
+        """日历不可用时不据工作日瞎猜，返回空让调用方跳过补洞。"""
+        from stocks.trading_calendar import CalendarSyncError
+
+        with patch("stocks.trading_calendar.get_published_calendar",
+                   side_effect=CalendarSyncError("日历快照不可用")):
+            missing = sw_akshare_update._missing_trading_days(
+                Mock(), date(2026, 10, 1), date(2026, 10, 31),
+            )
+
+        self.assertEqual(missing, [])
+
+    def test_missing_days_are_grouped_by_proximity(self):
+        """相隔很远的缺失日要分开抓，避免为补一天重抓中间几年。"""
+        missing = [
+            date(2021, 8, 6),
+            date(2022, 5, 5),
+            date(2022, 5, 9),
+            date(2026, 10, 15),
+        ]
+
+        groups = sw_akshare_update._group_missing_days(missing)
+
+        self.assertEqual(groups, [
+            (date(2021, 8, 6), date(2021, 8, 6)),
+            (date(2022, 5, 5), date(2022, 5, 9)),
+            (date(2026, 10, 15), date(2026, 10, 15)),
+        ])
+
+
+class GapRepairTests(SimpleTestCase):
+    """补洞：漏掉的交易日要能被重新抓回来。"""
+
+    def test_repair_refetches_only_missing_days(self):
+        missing = [date(2026, 10, 15)]
+
+        with patch.object(sw_akshare_update, "get_conn") as get_conn, \
+             patch.object(sw_akshare_update, "put_conn"), \
+             patch.object(sw_akshare_update, "_missing_trading_days",
+                          return_value=missing), \
+             patch.object(sw_akshare_update, "_fetch_symbol",
+                          return_value=[{"指数代码": "801010"}]) as fetch, \
+             patch.object(sw_akshare_update, "_append_records_by_code",
+                          return_value=1) as append:
+            get_conn.return_value.execute.side_effect = [
+                [(date(2026, 1, 1), date(2026, 11, 20))],  # 表的起止
+                [],                                          # 缺失日检测
+            ]
+            written = sw_akshare_update._repair_missing_days(
+                date(2026, 7, 2), date(2026, 11, 20),
+            )
+
+        self.assertGreater(written, 0)
+        # 抓取范围必须只覆盖缺失日，不能把整个区间重抓一遍
+        for call in fetch.call_args_list:
+            self.assertEqual(call.args[1], date(2026, 10, 15))
+            self.assertEqual(call.args[2], date(2026, 10, 15))
+        append.assert_called()
+
+    def test_repair_skips_when_no_missing_days(self):
+        with patch.object(sw_akshare_update, "get_conn") as get_conn, \
+             patch.object(sw_akshare_update, "put_conn"), \
+             patch.object(sw_akshare_update, "_missing_trading_days",
+                          return_value=[]), \
+             patch.object(sw_akshare_update, "_fetch_symbol") as fetch:
+            get_conn.return_value.execute.side_effect = [
+                [(date(2026, 1, 1), date(2026, 11, 20))],
+                [],
+            ]
+            written = sw_akshare_update._repair_missing_days(
+                date(2026, 7, 2), date(2026, 11, 20),
+            )
+
+        self.assertEqual(written, 0)
+        fetch.assert_not_called()
+
+
+class PostRepairVerificationTests(SimpleTestCase):
+    """补洞后复核：抓过还缺 = 数据源没返回，必须报出来而不是假装补上了。"""
+
+    def test_verify_reports_days_still_missing_after_repair(self):
+        with patch.object(sw_akshare_update, "get_conn") as get_conn, \
+             patch.object(sw_akshare_update, "put_conn"), \
+             patch.object(sw_akshare_update, "_missing_trading_days",
+                          return_value=[date(2026, 10, 15)]):
+            get_conn.return_value.execute.return_value = [
+                (date(2026, 1, 1), date(2026, 11, 20)),
+            ]
+            still_missing = sw_akshare_update._verify_sw_index_gaps()
+
+        self.assertEqual(still_missing, ["2026-10-15"])
+
+    def test_verify_returns_empty_when_table_is_complete(self):
+        with patch.object(sw_akshare_update, "get_conn") as get_conn, \
+             patch.object(sw_akshare_update, "put_conn"), \
+             patch.object(sw_akshare_update, "_missing_trading_days",
+                          return_value=[]):
+            get_conn.return_value.execute.return_value = [
+                (date(2026, 1, 1), date(2026, 11, 20)),
+            ]
+            still_missing = sw_akshare_update._verify_sw_index_gaps()
+
+        self.assertEqual(still_missing, [])
+
+    def test_verify_failure_does_not_raise(self):
+        """复核失败不应把整次更新记成失败（它只是个告警信号）。"""
+        with patch.object(sw_akshare_update, "get_conn") as get_conn, \
+             patch.object(sw_akshare_update, "put_conn"):
+            get_conn.return_value.execute.side_effect = RuntimeError("ClickHouse 不可用")
+            still_missing = sw_akshare_update._verify_sw_index_gaps()
+
+        self.assertEqual(still_missing, [])
+
+    def test_job_result_mentions_still_missing(self):
+        """结果串里要能看出「补了但还缺」，否则缺口在任务记录里彻底消失。"""
+        def fake_run(start, end):
+            # _run 会在结束时把结果写进 _state；这里模拟「补完仍缺」的情况。
+            with sw_akshare_update._lock:
+                sw_akshare_update._state.update({
+                    'running': False, 'rows': 100, 'failed': [],
+                    'still_missing': ['2026-10-15'],
+                })
+
+        with patch.object(sw_akshare_update, "_resolve_range",
+                          return_value=(date(2026, 7, 2), date(2026, 11, 20))), \
+             patch.object(sw_akshare_update, "_run", side_effect=fake_run), \
+             patch.object(sw_akshare_update, "_alert_failure"):
+            outcome = sw_akshare_update.sw_akshare_job()
+
+        self.assertTrue(outcome.startswith("done:"), outcome)
+        self.assertIn("still_missing=1", outcome)
+
+    def test_repair_only_empty_source_keeps_still_missing_state(self):
+        with sw_akshare_update._lock:
+            sw_akshare_update._state.update({
+                'running': True, 'stopping': False, 'failed': [],
+                'still_missing': [], 'rows': 0,
+            })
+        with patch.object(sw_akshare_update, '_repair_missing_days', return_value=0), \
+             patch.object(sw_akshare_update, '_load_into_clickhouse', return_value=True), \
+             patch.object(sw_akshare_update, '_verify_sw_index_gaps',
+                          return_value=['2026-10-15']):
+            sw_akshare_update._run(
+                date(2026, 10, 15), date(2026, 10, 15),
+                repair_dates=[date(2026, 10, 15)],
+            )
+
+        state = sw_akshare_update.get_state()
+        self.assertEqual(state['still_missing'], ['2026-10-15'])
+        self.assertIn('仍缺 1 个交易日', state['message'])

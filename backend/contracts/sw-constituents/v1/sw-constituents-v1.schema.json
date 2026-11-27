@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helix.local/contracts/sw-constituents/v1/sw-constituents-v1.schema.json",
+  "title": "SwConstituentsV1",
+  "description": "申万行业成分股只读契约。返回行业内当前成分股的当日、5 日、20 日涨跌幅与行业汇总；全部由既有表在请求时计算，Helix 只消费本契约，不解析 ClickHouse 表结构。",
+  "oneOf": [
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "success",
+        "market",
+        "date",
+        "level",
+        "industry",
+        "parent",
+        "constituentCount",
+        "quotedCount",
+        "summary",
+        "stocks"
+      ],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": true },
+        "market": { "type": "string", "const": "CN_A" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "level": { "type": "string", "enum": ["1", "2"] },
+        "industry": { "type": "string", "minLength": 1 },
+        "parent": { "type": "string", "description": "二级行业的一级行业名；一级行业为空串。" },
+        "constituentCount": { "type": "integer", "minimum": 1 },
+        "quotedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "当日有行情、且能计算当日涨跌幅的成分股数。"
+        },
+        "summary": { "$ref": "#/$defs/summary" },
+        "stocks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/stock" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "up",
+        "down",
+        "flat",
+        "noQuote",
+        "medianPct1d",
+        "avgPct1d",
+        "amount",
+        "distribution"
+      ],
+      "properties": {
+        "up": { "type": "integer", "minimum": 0 },
+        "down": { "type": "integer", "minimum": 0 },
+        "flat": { "type": "integer", "minimum": 0 },
+        "noQuote": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "停牌、当日无行情或历史不足一日、无法判定涨跌的成分股数。"
+        },
+        "medianPct1d": { "type": ["number", "null"], "description": "当日涨跌幅中位数（%）。" },
+        "avgPct1d": { "type": ["number", "null"], "description": "当日涨跌幅算术平均（%）。" },
+        "amount": { "type": "number", "minimum": 0, "description": "当日合计成交额（亿元）。" },
+        "distribution": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/bucket" }
+        }
+      }
+    },
+    "bucket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "min", "max", "count"],
+      "properties": {
+        "label": { "type": "string" },
+        "min": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "name", "close", "amount", "pct1d", "pct5d", "pct20d"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "close": { "type": ["number", "null"], "description": "当日收盘价；停牌或当日无行情时为 null。" },
+        "amount": { "type": ["number", "null"], "description": "当日成交额（亿元）；停牌或当日无行情时为 null。" },
+        "pct1d": { "type": ["number", "null"], "description": "当日涨跌幅（%）；不可计算时为 null。" },
+        "pct5d": { "type": ["number", "null"], "description": "5 个交易日涨跌幅（%）；历史不足时为 null。" },
+        "pct20d": { "type": ["number", "null"], "description": "20 个交易日涨跌幅（%）；历史不足时为 null。" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "success", "code", "message"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "success": { "type": "boolean", "const": false },
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_ARGUMENT",
+            "SW_CONSTITUENTS_NOT_FOUND",
+            "SW_CONSTITUENTS_UNAVAILABLE"
+          ]
+        },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

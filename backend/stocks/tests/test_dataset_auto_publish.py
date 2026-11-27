@@ -279,6 +279,24 @@ class CatalogCoverageEndTests(SimpleTestCase):
         with self.assertRaises(QualityCheckError):
             _catalog_coverage_end(Connection(), ("stock_fin",))
 
+    def test_financial_coverage_can_use_visible_date_instead_of_report_period(self):
+        """财务终点要看“最近一期从哪天起可用”，不能拿报告期冒充。"""
+        class Connection:
+            query = ""
+
+            def execute(self, sql, params=None):
+                self.query = sql
+                return [(date(2026, 10, 30),)]
+
+        connection = Connection()
+
+        self.assertEqual(
+            _catalog_coverage_end(
+                connection, ("stock_fin",), column="visible_date"),
+            date(2026, 10, 30),
+        )
+        self.assertIn("max(visible_date)", connection.query)
+
 
 def _matches(manifest, *, current_structure_catalog=None,
              point_in_time=None):

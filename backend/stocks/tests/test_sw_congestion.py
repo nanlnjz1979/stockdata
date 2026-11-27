@@ -21,6 +21,7 @@ from stocks.sw_congestion import (
     LEVEL_SECOND,
     CongestionError,
     compute_rows,
+    expanding_percentiles,
     industry_code,
     percentile,
     refresh,
@@ -53,6 +54,31 @@ class PercentileTests(SimpleTestCase):
         values = [percentile(series, v) for v in series]
         self.assertEqual(values, sorted(values))
         self.assertLess(values[0], values[-1])
+
+
+class ExpandingPercentileTests(SimpleTestCase):
+    """扩张窗口分位：历史值只由当日及以前的数据决定。"""
+
+    SERIES = [3.0, 1.0, 2.0, 2.0, 5.0]
+
+    def test_each_point_matches_percentile_of_its_prefix(self):
+        result = expanding_percentiles(self.SERIES)
+
+        for index, value in enumerate(self.SERIES):
+            expected = percentile(sorted(self.SERIES[:index + 1]), value)
+            self.assertAlmostEqual(result[index], expected, places=9)
+
+    def test_future_values_do_not_change_history(self):
+        past = expanding_percentiles([1.0, 2.0, 3.0])
+        extended = expanding_percentiles([1.0, 2.0, 3.0, 100.0])
+
+        self.assertEqual(past, extended[:3])
+
+    def test_first_value_is_100(self):
+        self.assertEqual(expanding_percentiles([5.0]), [100.0])
+
+    def test_empty_series_has_no_percentiles(self):
+        self.assertEqual(expanding_percentiles([]), [])
 
 
 class IndustryCodeTests(SimpleTestCase):
@@ -155,6 +181,25 @@ class ComputeRowsTests(SimpleTestCase):
         with self.assertRaises(CongestionError):
             compute_rows(conn, start="2026-01-01", end="2026-01-05")
 
+    def test_historical_quantile_uses_only_data_available_that_day(self):
+        """第一天的分位不能被第二天的高值压下去（否则回测就是前视）。
+
+        旧口径把两天的值放在一起排序：第一天换手率 0.01 在 [0.01, 0.10]
+        中排 50 分位。扩张窗口下第一天只有自己，应为 100 分位。
+        """
+        conn = _FakeConn(
+            [
+                ("2026-01-05 00:00:00", "传媒", "", 130, 0.01, 4.0),
+                ("2026-01-06 00:00:00", "传媒", "", 130, 0.10, 4.0),
+            ],
+            {},
+        )
+        rows = compute_rows(conn, start="2026-01-01", end="2026-01-06")
+
+        first_day = next(row for row in rows if row[4].day == 5)
+        self.assertEqual(first_day[7], 100.0)
+        self.assertEqual(first_day[8], 100.0)
+
 
 class RefreshTests(SimpleTestCase):
     def test_refresh_writes_rows_and_reports_range(self):
@@ -220,7 +265,7 @@ class ValidateCongestionSourcesTests(SimpleTestCase):
     CALENDAR = {date(2026, 11, 16): True, date(2026, 11, 17): True}
     NOW = datetime(2026, 11, 17, 18, 0)
 
-    def _validate(self, conn, calendar=None, projected=None):
+    def _validate(self, conn, calendar=None, projected=None, now=None):
         with patch(
             "stocks.sw_congestion.get_published_calendar",
             return_value=calendar if calendar is not None else self.CALENDAR,
@@ -228,7 +273,9 @@ class ValidateCongestionSourcesTests(SimpleTestCase):
             "stocks.sw_congestion.get_projected_days",
             return_value=projected or set(),
         ):
-            return sw_congestion.validate_congestion_sources(conn, now=self.NOW)
+            return sw_congestion.validate_congestion_sources(
+                conn, now=now or self.NOW,
+            )
 
     def test_ready_when_target_daily_mapping_and_industry_are_complete(self):
         result = self._validate(_ValidationConn())
@@ -293,12 +340,27 @@ class ValidateCongestionSourcesTests(SimpleTestCase):
         self.assertTrue(captured, "分母查询没有走 stock_info_v 口径")
         self.assertIn("market IN ('SH', 'SZ')", captured[0])
 
-    def test_non_trading_day_skips_database_queries(self):
-        calendar = {date(2026, 11, 17): False}
-        result = self._validate(_ValidationConn(), calendar=calendar)
+    def test_non_trading_day_falls_back_to_latest_open_day(self):
+        """周末/节假日当天仍要按「最近一个已开市日」校验。
 
-        self.assertEqual(result["status"], "not_trading_day")
-        self.assertFalse(result["ready"])
+        2026-11-22（周六）就是这个场景：11-19、11-20 两天因源数据未就绪
+        连续失败，周六若以「非交易日」跳过，这两天就永久漏在表外
+        （sw_congestion 停在 11-18）。周末补算正是补缺口的时机。
+        """
+        calendar = {
+            date(2026, 11, 20): True,
+            date(2026, 11, 21): False,   # 周五假休
+            date(2026, 11, 22): False,   # 周六
+        }
+        result = self._validate(
+            _ValidationConn(latest="2026-11-20", target_count=1),
+            calendar=calendar,
+            now=datetime(2026, 11, 22, 10, 0),
+        )
+
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["checks"]["targetDate"], "2026-11-20")
 
     def test_calendar_error_is_raised_for_caller_to_return_503(self):
         with patch(
@@ -318,11 +380,14 @@ class SwCongestionJobPreflightTests(SimpleTestCase):
         "issues": [],
     }
 
-    def _run(self, *, source_result=None, source_error=None, conn_error=None):
+    def _run(self, *, source_result=None, source_error=None, conn_error=None,
+             force=False, stored_date=None):
         conn = object()
         with patch("stocks.tasks.sw_congestion_update.get_conn") as get_conn, \
              patch("stocks.tasks.sw_congestion_update.put_conn") as put_conn, \
              patch("stocks.tasks.sw_congestion_update.validate_congestion_sources") as validate, \
+             patch("stocks.tasks.sw_congestion_update.latest_stored_date",
+                   return_value=stored_date), \
              patch("stocks.tasks.sw_congestion_update.refresh") as refresh:
             if conn_error:
                 get_conn.side_effect = conn_error
@@ -338,7 +403,7 @@ class SwCongestionJobPreflightTests(SimpleTestCase):
                 "dateStart": "2026-11-17",
                 "dateEnd": "2026-11-17",
             }
-            outcome = sw_congestion_job()
+            outcome = sw_congestion_job(force=force)
         return outcome, conn, put_conn, validate, refresh
 
     def test_ready_sources_trigger_full_history_refresh(self):
@@ -363,19 +428,39 @@ class SwCongestionJobPreflightTests(SimpleTestCase):
         refresh.assert_not_called()
         put_conn.assert_called_once_with(conn)
 
-    def test_non_trading_day_is_noop(self):
-        result = {
-            "ready": False,
-            "status": "not_trading_day",
-            "message": "非交易日，无需重算",
-            "checks": {},
+    def test_already_current_skips_refresh(self):
+        """表内已覆盖到目标交易日时跳过重算。
+
+        周末与节假日目标交易日不前进，不跳过就会每天把 66 万行全历史
+        重算重写一遍。
+        """
+        sources = {
+            "ready": True,
+            "status": "ready",
+            "message": "源数据完整，可以重算",
+            "checks": {"targetDate": "2026-11-20"},
             "issues": [],
         }
-        outcome, conn, put_conn, _, refresh = self._run(source_result=result)
+        outcome, _, _, _, refresh = self._run(source_result=sources,
+                                              stored_date="2026-11-20")
 
-        self.assertEqual(outcome, "noop: 非交易日，无需重算")
+        self.assertEqual(outcome, "noop: 已是最新（覆盖到 2026-11-20）")
         refresh.assert_not_called()
-        put_conn.assert_called_once_with(conn)
+
+    def test_force_recomputes_even_when_current(self):
+        """手动入口强制重算：用户明确要求补算时不能被「已是最新」挡住。"""
+        sources = {
+            "ready": True,
+            "status": "ready",
+            "message": "源数据完整，可以重算",
+            "checks": {"targetDate": "2026-11-20"},
+            "issues": [],
+        }
+        outcome, conn, _, _, refresh = self._run(source_result=sources, force=True,
+                                                 stored_date="2026-11-20")
+
+        self.assertTrue(outcome.startswith("done:"))
+        refresh.assert_called_once_with(conn, start=HISTORY_START)
 
     def test_calendar_error_fails_before_refresh(self):
         outcome, conn, put_conn, _, refresh = self._run(

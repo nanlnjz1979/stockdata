@@ -8,7 +8,11 @@
 - 指标2 成交额占比分位：行业成分股成交额之和 ÷ 全市场成交额，在历史序列中的分位。
   同样不能用 akshare ``sw_index.amountRatio``。
 
-分位数定义：当前值在历史序列中的百分位（mid-rank），历史起点 2010-01-01。
+分位数定义：每个交易日只使用「截至该日」的历史序列计算 mid-rank 百分位
+（扩张窗口），历史起点 2010-01-01。这样历史分位不会随未来数据变化，回测
+读取的历史序列才是 point-in-time；最新交易日的值与全样本秩相同。
+历史起点固定为 2010-01-01。新交易日的分位只追加、不会因后续行情回改；
+只有行业成分快照变化时，受影响行业的历史值才会重算。
 
 **前视偏差**：成分股取 ``sw_industry_stocks`` 当前快照（该表无历史版本），
 所以用本模块回溯历史隐含「用今天的成分股回溯」。截面比较受影响小，
@@ -89,6 +93,52 @@ def percentile(sorted_values: Sequence[float], value: float) -> Optional[float]:
     return 100.0 * average_rank / total
 
 
+def expanding_percentiles(values: Sequence[float]) -> List[float]:
+    """返回序列中每个位置在「截至该位置」的历史中的平均秩百分位（0-100）。
+
+    与 :func:`percentile` 的并列值口径完全一致（名次区间取中点），区别只在
+    参照系：这里第 t 个值只与 ``values[0..t]`` 比较，而不是整段序列。
+
+    这是回测可用的口径。旧实现用整段历史排序后给每一天打分，某一天的分位会
+    随之后的新数据改变——最新一天看不出问题（全样本秩恰好等于 as-of 秩），
+    但历史序列实际上包含了未来信息。用扩张窗口后，历史值一旦生成就不再变化。
+
+    实现用 Fenwick 树维护已出现值的计数，复杂度 O(n log n)；162 个行业 ×
+    约 4100 个交易日 × 两个指标可以在秒级完成，避免逐日 bisect 插入的 O(n²)。
+    """
+    if len(values) == 0:
+        return []
+
+    ordered = sorted(set(values))
+    rank_of = {value: index for index, value in enumerate(ordered)}
+    tree = [0] * (len(ordered) + 1)
+
+    def add(index: int) -> None:
+        index += 1
+        while index < len(tree):
+            tree[index] += 1
+            index += index & -index
+
+    def prefix(index: int) -> int:
+        """返回排名 < index 的已出现值个数。"""
+        total = 0
+        while index > 0:
+            total += tree[index]
+            index -= index & -index
+        return total
+
+    result: List[float] = []
+    for position, value in enumerate(values):
+        rank = rank_of[value]
+        less = prefix(rank)                       # 严格更小的已出现值
+        equal_prior = prefix(rank + 1) - less     # 相等的已出现值（不含当前）
+        # 含当前值后，名次区间是 [less+1, less+equal_prior+1]，取中点。
+        average_rank = less + (equal_prior + 2) / 2.0
+        result.append(100.0 * average_rank / (position + 1))
+        add(rank)
+    return result
+
+
 def industry_code(level: str, key: str) -> str:
     """统一行业编码：一级用 ``L1:<名称>``，二级用 ``L2:<申万指数代码>``。
 
@@ -141,6 +191,10 @@ def validate_congestion_sources(conn, now=None) -> dict:
     匹配到一级行业。交易日历处于投影区或当前日期超出覆盖范围时抛
     ``CalendarSyncError``，由调用方返回 503，不能静默降级成工作日判断。
 
+    **目标交易日是「最近一个已开市日」**：周末与节假日当天同样走完整校验，
+    目标日回退到最近的交易日。因此周六手动重算可以补上前一次失败漏掉的
+    交易日，而不是一句「非交易日，无需重算」把缺口永久留下。
+
     **分母只统计沪深股票**：申万行业分类不覆盖北交所，``sw_industry_stocks``
     里没有任何北交所代码，因此当日北交所股票（``market='BJ'``）天然无法匹配
     一级行业。若把它们计入分母，匹配率会被结构性稀释（2026-11-16 实测
@@ -160,24 +214,17 @@ def validate_congestion_sources(conn, now=None) -> dict:
             f"日期{today}处于工作日投影区（数据源未覆盖），无法判定是否为交易日"
         )
 
-    if not calendar[today]:
-        checks = {
-            "targetDate": None,
-            "stockDailyLatest": None,
-            "targetDateHasData": False,
-            "industryMappingReady": False,
-            "secondLevelMappingReady": False,
-            "matchedStocks": 0,
-            "dailyStocks": 0,
-            "mappingRate": 0.0,
-            "minimumMappingRate": MIN_MAPPING_RATE,
-        }
-        return _source_result("not_trading_day", "非交易日，无需重算", checks)
-
     open_days = sorted(
         day for day, is_open in calendar.items()
         if is_open and day not in projected
     )
+    # 目标交易日是「最近一个已开市日」，不是「今天」。
+    #
+    # 这里刻意**不**做「今天非交易日就跳过」的短路：周末/节假日当天补算，
+    # 正是把上一次失败漏掉的交易日补回来的时机。2026-11-22（周六）就是因此
+    # 把 11-19、11-20 两天永久漏在表外（sw_congestion 停在 11-18）——
+    # 前一天 18:20 的任务因源数据未就绪失败，后一天又以「非交易日」为由跳过，
+    # 中间的缺口再没有任何计划会补。
     target = resolve_reference_date(now, open_days, True)
     target_text = target.isoformat()
 
@@ -192,7 +239,7 @@ def validate_congestion_sources(conn, now=None) -> dict:
     target_daily_count = int((daily_rows[0][0] if daily_rows and daily_rows[0] else 0) or 0)
 
     industry_rows = conn.execute(
-        "SELECT count() FROM sw_industry_stocks WHERE sw_first_level != ''"
+        "SELECT count() FROM sw_industry_stocks_v WHERE sw_first_level != ''"
     )
     industry_count = int((industry_rows[0][0] if industry_rows and industry_rows[0] else 0) or 0)
     second_level = _fetch_second_level_codes(conn)
@@ -215,7 +262,7 @@ def validate_congestion_sources(conn, now=None) -> dict:
         """
         SELECT uniqExact(code)
         FROM stock_daily d
-        INNER JOIN sw_industry_stocks s ON d.code = s.code
+        INNER JOIN sw_industry_stocks_v s ON d.code = s.code
         WHERE d.date = %(date)s AND s.sw_first_level != ''
         """,
         {"date": target_text},
@@ -290,7 +337,9 @@ WITH
       d.amount AS amount,
       d.turnover AS turnover
     FROM stock_daily d
-    INNER JOIN sw_industry_stocks s ON d.code = s.code
+    -- 用 _v 视图而不是基表：ReplacingMergeTree 合并延迟期间同一代码可能有多
+    -- 版本行，直接 JOIN 会把该股票的成交额重复计入行业。
+    INNER JOIN sw_industry_stocks_v s ON d.code = s.code
     WHERE d.date BETWEEN %(start)s AND %(end)s
       AND s.sw_first_level != ''
   )
@@ -378,12 +427,18 @@ def compute_rows(conn, start: str = HISTORY_START, end: Optional[str] = None) ->
         amount_pairs = sorted(amount_series.get(key, []))
         if not turn_pairs or not amount_pairs:
             continue
-        sorted_turnover = sorted(value for _, value in turn_pairs)
-        sorted_amount = sorted(value for _, value in amount_pairs)
+        # 分位必须用「截至当天」的扩张窗口，不能用整段历史排序后回头给每一天
+        # 打分：那会让 2019 年的分位包含 2020 年以后的信息，回测直接前视。
+        turn_quantiles = expanding_percentiles([value for _, value in turn_pairs])
+        amount_quantiles = dict(zip(
+            (day for day, _ in amount_pairs),
+            expanding_percentiles([value for _, value in amount_pairs]),
+        ))
         amount_by_day = dict(amount_pairs)
-        for day, turnover_rate in turn_pairs:
+        for (day, turnover_rate), turn_quantile in zip(turn_pairs, turn_quantiles):
             amount_ratio = amount_by_day.get(day)
-            if amount_ratio is None:
+            amount_quantile = amount_quantiles.get(day)
+            if amount_ratio is None or amount_quantile is None:
                 continue
             rows.append((
                 key,
@@ -393,8 +448,8 @@ def compute_rows(conn, start: str = HISTORY_START, end: Optional[str] = None) ->
                 datetime.strptime(day, "%Y-%m-%d"),
                 round(turnover_rate, 8),
                 round(amount_ratio, 8),
-                round(percentile(sorted_turnover, turnover_rate) or 0.0, 4),
-                round(percentile(sorted_amount, amount_ratio) or 0.0, 4),
+                round(turn_quantile, 4),
+                round(amount_quantile, 4),
                 counts.get((key, day), 0),
             ))
     rows.sort(key=lambda row: (row[0], row[4]))
@@ -457,3 +512,16 @@ def refresh(conn, start: str = HISTORY_START, end: Optional[str] = None) -> dict
         "dateStart": min(dates) if dates else None,
         "dateEnd": max(dates) if dates else None,
     }
+
+
+def latest_stored_date(conn) -> Optional[str]:
+    """表内已写入的最新交易日（ISO 字符串）；表为空返回 None。
+
+    用来判断「表里的数据是否已经覆盖到目标交易日」：周末与节假日跑定时任务时
+    目标交易日不会前进，若不加这个判断，每天都会把 66 万行全历史重算重写
+    一遍——数据没变，只是白烧一遍 ClickHouse。
+    """
+    rows = conn.execute("SELECT max(date) FROM sw_congestion")
+    if not rows or not rows[0] or not rows[0][0]:
+        return None
+    return str(rows[0][0])[:10]

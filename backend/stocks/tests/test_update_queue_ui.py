@@ -55,6 +55,25 @@ class QueueUpdateConsoleTests(SimpleTestCase):
             with self.subTest(token=token):
                 self.assertIn(token, self.js)
 
+    def test_load_progress_exposes_accessible_track_and_renderer(self):
+        for element_id in (
+            'queueLoadProgress',
+            'queueLoadProgressLabel',
+            'queueLoadProgressValue',
+            'queueLoadProgressTrack',
+            'queueLoadProgressBar',
+            'queueLoadProgressActive',
+        ):
+            with self.subTest(element_id=element_id):
+                self.assertIn(f'id="{element_id}"', self.html)
+
+        self.assertIn('aria-label="数据装载进度"', self.html)
+        self.assertIn("queueLoadProgressTrackEl.setAttribute('aria-valuenow'", self.js)
+        self.assertIn("queueLoadProgressBarEl.style.width", self.js)
+        self.assertIn("queueLoadProgressEl.dataset.mode", self.js)
+        self.assertIn('.load-progress-active', self.css)
+        self.assertIn('@keyframes load-progress-flow', self.css)
+
     def test_action_buttons_keep_icons_when_state_changes(self):
         self.assertIn('data-queue-action-label', self.html)
         self.assertIn('function applyQueueControls', self.js)

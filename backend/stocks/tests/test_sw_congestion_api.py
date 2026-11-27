@@ -103,8 +103,9 @@ class SwCongestionRefreshViewTests(TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertTrue(response.data["success"])
         self.assertEqual(response.data["checks"]["status"], "ready")
+        # 手动入口必须强制重算：用户明确要求补算时不能被「已是最新」挡住。
         trigger.assert_called_once_with(
-            "申万行业拥挤度重算", JOB_FUNC, [], {},
+            "申万行业拥挤度重算", JOB_FUNC, [], {"force": True},
         )
         self.assertEqual(TaskRun.objects.filter(func=JOB_FUNC).count(), 1)
 

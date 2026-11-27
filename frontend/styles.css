@@ -3428,6 +3428,63 @@ button.stock-constituent-row:hover { background: var(--inset); }
 .load-status.error { color: var(--danger-fg); }
 .load-status.busy { color: var(--primary-600); }
 
+/* 装载进度条：阶段推进用真实百分比，ClickHouse 导入阶段用流动高光表示仍在处理。 */
+.load-progress { margin-top: 10px; }
+.load-progress[hidden] { display: none; }
+.load-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.load-progress-value {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.load-progress-track {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+.load-progress-bar,
+.load-progress-active {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  transition: width .35s ease;
+}
+.load-progress-bar {
+  width: 0;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+}
+.load-progress-active {
+  display: none;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .5), transparent);
+}
+.load-progress[data-mode="indeterminate"] .load-progress-active {
+  display: block;
+  animation: load-progress-flow 1.2s linear infinite;
+}
+.load-progress[data-status="failed"] .load-progress-bar { background: var(--danger-fg); }
+.load-progress[data-status="completed"] .load-progress-bar { background: var(--success-fg); }
+@keyframes load-progress-flow {
+  from { left: -38%; }
+  to { left: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .load-progress-active {
+    animation: none !important;
+    left: 31%;
+  }
+}
+
 /* 装载进度明细：不再只显示一个百分比，文件数、行数、耗时和排队目录都在这里展开。 */
 .load-progress-metrics {
   display: flex;

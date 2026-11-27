@@ -327,6 +327,7 @@ class FactorCoverageTests(SimpleTestCase):
         conn = Mock()
         conn.execute.side_effect = [
             [("158078",)],
+            [],
             [(1000, date(2026, 10, 28), date(2026, 10, 27))],
         ]
         with patch.object(etf_factors, "get_conn", return_value=conn),              patch.object(etf_factors, "put_conn"):
@@ -334,6 +335,46 @@ class FactorCoverageTests(SimpleTestCase):
 
         self.assertTrue(missing)
         self.assertEqual(codes, ["158078"])
+
+    def test_health_includes_codes_whose_factor_coverage_lags(self):
+        """全表 max(date) 被单只补刷拉新时，仍要发现其余落后的代码。"""
+        conn = Mock()
+        conn.execute.side_effect = [
+            [],
+            [("510300",), ("159915",)],
+            [(1000, date(2026, 11, 20), date(2026, 11, 17))],
+        ]
+        with patch.object(etf_factors, "get_conn", return_value=conn), \
+             patch.object(etf_factors, "put_conn"):
+            missing, codes = etf_factors._factor_health()
+
+        self.assertTrue(missing)
+        self.assertEqual(codes, ["159915", "510300"])
+        lagging_sql = conn.execute.call_args_list[1].args[0]
+        self.assertIn("dateDiff('day'", lagging_sql)
+        self.assertIn("GROUP BY code", lagging_sql)
+
+    def test_health_is_clean_when_all_codes_cover_the_latest_day(self):
+        conn = Mock()
+        conn.execute.side_effect = [
+            [],
+            [],
+            [(1000, date(2026, 11, 20), date(2026, 11, 20))],
+        ]
+        with patch.object(etf_factors, "get_conn", return_value=conn), \
+             patch.object(etf_factors, "put_conn"):
+            self.assertEqual(etf_factors._factor_health(), (False, []))
+
+    def test_empty_factor_table_requests_full_refresh(self):
+        conn = Mock()
+        conn.execute.side_effect = [
+            [],
+            [],
+            [(0, date(2026, 11, 20), None)],
+        ]
+        with patch.object(etf_factors, "get_conn", return_value=conn), \
+             patch.object(etf_factors, "put_conn"):
+            self.assertEqual(etf_factors._factor_health(), (True, []))
 
     def test_weekday_job_refreshes_only_missing_codes(self):
         with patch.object(etf_factors, "datetime", _Wednesday),              patch.object(etf_factors, "_factor_health",

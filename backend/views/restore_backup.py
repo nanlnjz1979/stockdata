@@ -765,7 +765,7 @@ class MergeStockMergeStatus(APIView):
         })
 
 
-def _load_merged_archive(spec, manifest, job_dir, table_name, mode):
+def _load_merged_archive(spec, manifest, job_dir, table_name, mode, progress_callback=None):
     """Load a prepared merge through the explicit delta or shadow path.
 
     The compatibility pipeline accepts ``table_name=stock_daily_all`` while the
@@ -805,12 +805,44 @@ def _load_merged_archive(spec, manifest, job_dir, table_name, mode):
         if mode == LOAD_MODE_FULL:
             return load_shadow_dataset(
                 spec, load_manifest, job_dir, connection, importer, schema,
+                progress_callback=progress_callback,
             )
         return load_delta_dataset(
             spec, load_manifest, job_dir, connection, importer, schema,
+            progress_callback=progress_callback,
         )
     finally:
         put_conn(connection)
+
+
+LOAD_PROGRESS_RANGES = {
+    'snapshot_file': ('merging', 5, 15),
+    'merge_file': ('merging', 15, 55),
+    'pack_start': ('packing', 55, 55),
+    'pack_file': ('packing', 55, 70),
+    'delta_start': ('importing', 70, 70),
+    'load_batch': ('importing', 70, 90),
+    'import_start': ('importing', 70, 70),
+    'import_done': ('importing', 92, 92),
+    'commit_file': ('committing_files', 92, 99),
+    'completed': ('completed', 100, 100),
+}
+
+
+def _load_progress_step(event, item_index=0, item_total=0, previous_percent=0):
+    """把文件级回调映射到单调递增的整体装载百分比。"""
+    stage, start, end = LOAD_PROGRESS_RANGES.get(event, ('', 0, 0))
+    total = max(0, int(item_total or 0))
+    done = max(0, int(item_index or 0))
+    if total > 0 and end > start:
+        ratio = min(done, total) / total
+        percent = start + int((end - start) * ratio + 0.5)
+    else:
+        percent = end if event in {
+            'pack_start', 'delta_start', 'import_start', 'import_done', 'completed',
+        } else start
+    percent = min(100, max(int(previous_percent or 0), max(0, percent)))
+    return stage, percent, done, total
 
 
 def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=None):
@@ -834,6 +866,43 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
     def _stage(name, **fields):
         logger.info("[日线装载] job=%s stage=%s", job_id, name)
         return _update(stage=name, persist=True, **fields)
+
+    with _merge_jobs_lock:
+        current_job = _merge_jobs.get(job_id) or {}
+        progress_state = {
+            'stage': current_job.get('stage') or '',
+            'percent': max(0, int(current_job.get('percent') or 0)),
+        }
+
+    def _archive_progress_callback(event, **data):
+        stage, percent, completed, total = _load_progress_step(
+            event,
+            data.get('item_index'),
+            data.get('item_total'),
+            progress_state['percent'],
+        )
+        if not stage:
+            return
+        progress_state.update(stage=stage, percent=percent)
+        current_file = str(data.get('current_file') or '')
+        current_code = (
+            os.path.splitext(current_file)[0]
+            if current_file.lower().endswith('.csv') else ''
+        )
+        fields = {
+            'percent': percent,
+            'current_code': current_code,
+        }
+        if total > 0:
+            fields.update(total=total, completed=completed)
+        with _merge_jobs_lock:
+            current = _merge_jobs.get(job_id) or {}
+            stage_changed = current.get('stage') != stage
+            percent_changed = int(current.get('percent') or 0) != percent
+        if stage_changed:
+            _stage(stage, **fields)
+        elif percent_changed:
+            _update(**fields)
 
     try:
         main_full_path = _resolve_merge_directory(main_path)
@@ -859,6 +928,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
             pending_snapshot = snapshot_pending_directory(
                 append_full_path,
                 pending_snapshot_dir,
+                progress_callback=_archive_progress_callback,
             )
             merge_file_keys = sorted({
                 os.path.splitext(str(item.get('name') or ''))[0]
@@ -891,6 +961,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
             append_full_path,
             None,
             job_dir,
+            progress_callback=_archive_progress_callback,
             file_keys=merge_file_keys,
             pending_snapshot=pending_snapshot,
             pending_snapshot_dir=pending_snapshot_dir,
@@ -921,7 +992,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
             # Compatibility callers that invoke this private function directly
             # retain the old packed-file importer. Public/queue callers pass an
             # explicit mode and use the audited delta/shadow loader below.
-            _stage('packing', percent=65)
+            _stage('packing', percent=55)
             merged_csv_path, packed_files, packed_rows, _ = _merge_stock_csvs_to_all(
                 merged_dir, table_name=table_name
             )
@@ -929,9 +1000,9 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
             row_count = packed_rows
             _update(merged_file=os.path.basename(merged_csv_path), merged_file_count=file_count,
                     merged_row_count=row_count, manifest_path=join_path(job_dir, 'manifest.json'))
+            _stage('importing', percent=70)
 
         # 阶段3：显式选择增量装载或影子表全量装载。
-        _stage('importing', percent=80)
         stock_schema, timestamp_col = _get_restore_schema(table_name)
         loaded_rows = 0
         if mode is None:
@@ -959,7 +1030,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         else:
             loaded = _load_merged_archive(
                 DATASET_REGISTRY[archive_dataset_id], manifest, job_dir, table_name,
-                mode=mode,
+                mode=mode, progress_callback=_archive_progress_callback,
             )
             success = True
             message = loaded.get('message', '导入成功')
@@ -968,19 +1039,22 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         if not success:
             logger.error("[日线装载] 导入失败 job=%s: %s", job_id, message)
             failed_job = _update(
-                persist=True, status='failed', error=message, percent=100,
+                persist=True, status='failed', error=message,
                 ended_at=datetime.now().isoformat(timespec='seconds'),
             )
             _update_task_load_state(failed_job, load_status='failed', error_message=message)
             return
 
+        _stage('importing', percent=92)
         _stage('committing_files', percent=92)
         commit_result = commit_merged_files(
             archive_dataset_id,
             manifest,
             job_dir,
             main_full_path,
+            progress_callback=_archive_progress_callback,
         )
+        _stage('committing_files', percent=99)
         _remove_merged_temp(merged_csv_path)
         # ClickHouse 导入与正式文件提交都成功后才清理，而且只删除任务启动时
         # 快照且之后没有被下载任务改写的文件。
@@ -1012,7 +1086,7 @@ def _run_daily_load_pipeline(job_id, main_path, append_path, table_name, mode=No
         logger.exception("[日线装载] 执行异常 job=%s", job_id)
         error_message = str(exc) or '装载执行失败'
         failed_job = _update(
-            persist=True, status='failed', error=error_message, percent=100,
+            persist=True, status='failed', error=error_message,
             ended_at=datetime.now().isoformat(timespec='seconds'),
         )
         _update_task_load_state(
@@ -1675,7 +1749,10 @@ def _serialize_load_job(job):
         'label': job.get('label') or (spec.label if spec else dataset_id),
         'status': job.get('status'),
         'stage': job.get('stage'),
-        'percent': job.get('percent', 100 if job.get('status') in ('completed', 'failed') else 0),
+        'percent': job.get(
+            'percent',
+            100 if job.get('status') == 'completed' else 0,
+        ),
         'total_files': int(job.get('total') or job.get('total_files') or 0),
         'completed_files': int(job.get('completed') or job.get('completed_files') or 0),
         'success_count': int(job.get('success_count') or 0),

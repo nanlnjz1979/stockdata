@@ -1,0 +1,47 @@
+{
+  "contractVersion": "1.1.0",
+  "success": true,
+  "market": "CN_A",
+  "coverageEnd": "2026-11-18",
+  "dates": ["2026-11-16", "2026-11-17", "2026-11-18"],
+  "levels": {
+    "2": [
+      {
+        "name": "影视院线",
+        "indexCode": "801766",
+        "date": "2026-11-18",
+        "phase": "退潮",
+        "congestion": 97.35,
+        "momentum20": -6.42,
+        "return5": -3.11,
+        "return20": -6.42,
+        "phaseSeries": [[0, "主升"], [1, "退潮"], [2, "退潮"]],
+        "congestionSeries": [[0, 98.12], [1, 97.8], [2, 97.35]]
+      },
+      {
+        "name": "数字媒体",
+        "indexCode": "801767",
+        "date": "2026-11-18",
+        "phase": "启动",
+        "congestion": 62.18,
+        "momentum20": 4.87,
+        "return5": 2.05,
+        "return20": 4.87,
+        "phaseSeries": [[0, "预热"], [1, "启动"], [2, "启动"]],
+        "congestionSeries": [[0, 58.4], [1, 60.11], [2, 62.18]]
+      },
+      {
+        "name": "渔业",
+        "indexCode": "801015",
+        "date": "2026-11-18",
+        "phase": "未知",
+        "congestion": 41.02,
+        "momentum20": null,
+        "return5": null,
+        "return20": null,
+        "phaseSeries": [[0, "未知"], [1, "未知"], [2, "未知"]],
+        "congestionSeries": [[0, 39.8], [1, 40.44], [2, 41.02]]
+      }
+    ]
+  }
+}

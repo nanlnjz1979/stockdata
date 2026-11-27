@@ -168,6 +168,13 @@ def pack_merged_files(spec: DatasetSpec, job_dir: os.PathLike, progress_callback
         name for name in os.listdir(source_dir)
         if name.lower().endswith(".csv") and name.lower() != "all.csv"
     )
+    if progress_callback:
+        progress_callback(
+            event="pack_start",
+            dataset_id=spec.dataset_id,
+            item_index=0,
+            item_total=len(filenames),
+        )
 
     def rows():
         for item_index, filename in enumerate(filenames, start=1):
@@ -206,6 +213,13 @@ def load_delta_dataset(
     filenames = sorted(dataset_manifest["files"])
     batch_size = 500
     file_key_column = spec.file_key_columns[0]
+    if progress_callback:
+        progress_callback(
+            event="delta_start",
+            dataset_id=spec.dataset_id,
+            item_index=0,
+            item_total=len(filenames),
+        )
 
     def delta_rows():
         for offset in range(0, len(filenames), batch_size):
@@ -240,6 +254,13 @@ def load_delta_dataset(
     count = _write_rows(load_path, spec, delta_rows())
     if not count:
         return {"rows": 0, "skipped": True}
+    if progress_callback:
+        progress_callback(
+            event="import_start",
+            dataset_id=spec.dataset_id,
+            item_index=0,
+            item_total=len(filenames),
+        )
     success, message, data = importer(
         csv_file_path=str(load_path),
         table_name=spec.table_name,
@@ -252,6 +273,13 @@ def load_delta_dataset(
     )
     if not success:
         raise RuntimeError(message)
+    if progress_callback:
+        progress_callback(
+            event="import_done",
+            dataset_id=spec.dataset_id,
+            item_index=len(filenames),
+            item_total=len(filenames),
+        )
     return {"rows": count, "message": message, "data": data, "path": str(load_path)}
 
 
@@ -271,6 +299,14 @@ def load_shadow_dataset(
         # Keep packaging inside the cleanup boundary: the shadow table already
         # exists at this point, so a local CSV failure must not leave it behind.
         packed = pack_merged_files(spec, job_dir, progress_callback=progress_callback)
+        file_total = len(manifest["datasets"][spec.dataset_id]["files"])
+        if progress_callback:
+            progress_callback(
+                event="import_start",
+                dataset_id=spec.dataset_id,
+                item_index=0,
+                item_total=file_total,
+            )
         success, message, data = importer(
             csv_file_path=packed["path"],
             table_name=shadow,
@@ -292,6 +328,13 @@ def load_shadow_dataset(
             raise RuntimeError(f"影子表行数校验失败: expected={expected}, actual={actual}")
         exchange_shadow_table(connection, spec.table_name, shadow, database)
         connection.execute(f"DROP TABLE IF EXISTS {database}.{shadow}")
+        if progress_callback:
+            progress_callback(
+                event="import_done",
+                dataset_id=spec.dataset_id,
+                item_index=file_total,
+                item_total=file_total,
+            )
         return {"rows": actual, "message": message, "data": data, "shadow_table": shadow}
     except Exception:
         try:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# stockdata 依赖检查公共函数（由 start_project.sh / start_services_with_logs.sh 引用）
+# stockdata 依赖检查公共函数（由 start_project.sh 引用）
 #
 # 背景：启动脚本原先每次 start 都执行 `pip install --upgrade pip` 和
 # `pip install -r requirements.txt`，pip 会访问 PyPI 索引检查新版本。当本机

@@ -246,6 +246,48 @@ class ClearAppendDirTests(SimpleTestCase):
             self.assertTrue(os.path.exists(os.path.join(main, '000001.csv')))
 
 
+class LoadProgressStepTests(SimpleTestCase):
+    def test_maps_file_events_to_stage_ranges(self):
+        self.assertEqual(
+            restore_backup._load_progress_step('snapshot_file', 1, 2, 5)[:2],
+            ('merging', 10),
+        )
+        self.assertEqual(
+            restore_backup._load_progress_step('merge_file', 1, 2, 10)[:2],
+            ('merging', 35),
+        )
+        self.assertEqual(
+            restore_backup._load_progress_step('pack_file', 1, 2, 55)[:2],
+            ('packing', 63),
+        )
+        self.assertEqual(
+            restore_backup._load_progress_step('load_batch', 1, 2, 70)[:2],
+            ('importing', 80),
+        )
+        self.assertEqual(
+            restore_backup._load_progress_step('commit_file', 1, 2, 92)[:2],
+            ('committing_files', 96),
+        )
+
+    def test_progress_never_decreases_and_unknown_total_is_safe(self):
+        self.assertEqual(
+            restore_backup._load_progress_step('merge_file', 0, 0, 47)[1],
+            47,
+        )
+        self.assertEqual(
+            restore_backup._load_progress_step('commit_file', 1, 10, 98)[1],
+            98,
+        )
+
+    def test_failed_job_without_percent_does_not_serialize_as_complete(self):
+        payload = restore_backup._serialize_load_job({
+            'job_id': 'job-failed',
+            'status': 'failed',
+            'table_name': 'stock_daily',
+        })
+        self.assertEqual(payload['percent'], 0)
+
+
 class LoadPipelineEndToEndTests(TestCase):
     """整条装载链路：合并 → 打包 → 导入 → 清空待装载。
 
@@ -480,6 +522,39 @@ class LoadPipelineEndToEndTests(TestCase):
             self.assertEqual(finished['loaded_rows'], 0)
             self.assertEqual(finished['import_message'], '没有待装载文件')
             loader.assert_not_called()
+
+    def test_delta_loader_import_progress_updates_stage_without_crashing(self):
+        header = 'code,date,open,close,high,low,volume,amount,turnover\n'
+
+        def loader_with_progress(*args, **kwargs):
+            kwargs['progress_callback'](
+                event='import_start', item_index=0, item_total=1,
+            )
+            return {'rows': 1, 'message': '增量导入成功'}
+
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(settings, 'BASE_DIR', root), \
+             patch.object(restore_backup, '_load_merged_archive',
+                          side_effect=loader_with_progress) as loader:
+            for sub in ('data/daily', 'data/daily_append'):
+                os.makedirs(os.path.join(root, sub), exist_ok=True)
+            with open(os.path.join(root, 'data/daily/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-20,1,1,1,1,100,100,0.1\n')
+            with open(os.path.join(root, 'data/daily_append/000001.csv'), 'w', encoding='utf-8') as f:
+                f.write(header + '000001,2026-10-21,2,2,2,2,200,200,0.2\n')
+
+            job = restore_backup._register_load_job(
+                'data/daily', 'data/daily_append', 'stock_daily'
+            )
+            restore_backup._run_daily_load_pipeline(
+                job['job_id'], 'data/daily', 'data/daily_append', 'stock_daily',
+                mode='merge_load_delta',
+            )
+
+            finished = restore_backup._merge_jobs[job['job_id']]
+            self.assertEqual(finished['status'], 'completed', finished.get('error'))
+            self.assertEqual(finished['percent'], 100)
+            loader.assert_called_once()
 
     def test_explicit_full_mode_uses_shadow_loader(self):
         with tempfile.TemporaryDirectory() as root, \

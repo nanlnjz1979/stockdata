@@ -1634,6 +1634,18 @@
             <div class="queue-group-head"><i class="ri-database-2-line"></i>数据装载（CSV → ClickHouse）<span class="subhint">队列跑空后自动执行</span></div>
             <!-- 队列跑空后会自动装载 CSV，这一行说明数据有没有真正进库 -->
             <div id="queueLoadStatus" class="status load-status">装载：未启动</div>
+            <div id="queueLoadProgress" class="load-progress" hidden>
+              <div class="load-progress-head">
+                <span id="queueLoadProgressLabel" class="load-progress-label">等待执行</span>
+                <strong id="queueLoadProgressValue" class="load-progress-value">0%</strong>
+              </div>
+              <div id="queueLoadProgressTrack" class="load-progress-track"
+                   role="progressbar" aria-label="数据装载进度"
+                   aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="queueLoadProgressBar" class="load-progress-bar"></div>
+                <div id="queueLoadProgressActive" class="load-progress-active" aria-hidden="true"></div>
+              </div>
+            </div>
             <div id="queueLoadMetrics" class="load-progress-metrics" hidden></div>
             <div id="queueLoadQueuePanel" class="load-queue-panel" hidden>
               <div class="load-queue-head">
@@ -1776,12 +1788,12 @@
             <div class="card update-card" id="updateFactorCard">
               <div class="update-card-head">
                 <span class="update-card-icon"><i class="ri-percent-line" aria-hidden="true"></i></span>
-                <h3>复权因子更新<i class="ri-question-line card-info" data-info-key="fq_factor" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新"></i></h3>
+                <h3>复权因子更新<i class="ri-question-line card-info" data-info-key="fq_factor" title="股票：逐只抓取前/后复权因子写 CSV，队列跑空后自动装载。只在周六或因子过期时自动生成任务。ETF 因子：抓前/后复权价换算，写快照后同步装载，每周六 19:30 自动刷新。右侧显示最近一次成功装载时间；因子本身只在除权/分红日新增行"></i></h3>
               </div>
               <div class="update-meta-table">
                 <div class="update-meta-tr is-head">
                   <span class="update-meta-td">数据集</span>
-                  <span class="update-meta-td">数据最新</span>
+                  <span class="update-meta-td">最近刷新</span>
                   <span class="update-meta-td">待装载</span>
                 </div>
                 <div class="update-meta-tr">

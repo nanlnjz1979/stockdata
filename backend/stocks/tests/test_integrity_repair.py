@@ -131,6 +131,25 @@ class BuildRepairTasksTests(TestCase):
         self.assertEqual(result['skipped_dataset'], 1)
         self.assertEqual(result['generated'], 1)   # 只有个股被生成
 
+    def test_sw_index_finding_is_not_enqueued(self):
+        finding = IntegrityFinding.objects.create(
+            run=self.run, code='__dataset__', name='数据集一致性', status='partial',
+            severity='warning', total_records=0, last_date='',
+            issues=json.dumps([{
+                'code': 'sw_index_missing_date',
+                'dates': ['2026-11-12', '2026-10-15', '2026-11-12'],
+            }]),
+        )
+        fake, created = self._patch_orm()
+        with patch('stocks.tasks.tasksOrm.QtasksOrm.get_instance', return_value=fake), \
+             patch('stocks.trading_calendar.latest_trading_day', return_value=datetime(2026, 11, 20)):
+            result = integrity_repair.build_repair_tasks(self.run, dry_run=False)
+
+        self.assertEqual(result['generated'], 0)
+        self.assertEqual(created, [])
+        self.assertTrue(result['sw_index_repair_required'])
+        self.assertEqual(result['sw_index_missing_dates'], ['2026-10-15', '2026-11-12'])
+
     def test_dataset_codes_outside_stock_universe_are_skipped(self):
         self._finding('__dataset__', '', status='partial', severity='warning')
         finding = self.run.findings.get(code='__dataset__')

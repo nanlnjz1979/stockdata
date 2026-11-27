@@ -12,6 +12,9 @@
   11-06 其实完全最新，日历口径却报「滞后 3 天 / stale」把卡片染红。
 * 复权因子七天（周六刷新）、财务 120 天（财报季外可以长期不动）按**日历天**算，
   这些表本来就跟着自然日/财报季走，换成交易日反而改变语义。
+* 复权因子还不用 ``max(date)``：股票因子只存除权事件点，ETF 因子会被单只补刷
+  拉新。这两张表改看 ``load_jobs`` 里最近一次成功装载的时间（见
+  ``stocks.load_recency``），卡片对应列因此显示「最近刷新」。
 
 超阈值只标红，不阻断任何操作。
 """
@@ -57,6 +60,10 @@ TABLE_SLA = (
 TRADING_DAY_TABLES = frozenset({
     'stock_daily', 'index_daily', 'etf_daily', 'sw_index',
 })
+
+# date 不是刷新时间、必须看最近一次成功装载的表（见 stocks/load_recency.py）。
+# 卡片对这两张表显示「上次刷新」，不再显示 max(date)。
+REFRESH_BASED_TABLES = frozenset({'fq_factor', 'etf_fq_factor'})
 
 # 快照型表没有 date 列（stock_index 只有 code/name/index_code/index_name/_version），
 # 「数据最新到哪天」实际上是「最近一次整表覆盖写入」的时间，走不了 max(date)。
@@ -182,11 +189,38 @@ def _collect_snapshot_freshness(conn, today):
     return items
 
 
+def _last_completed_loads(tables):
+    """批量取各表最近一次成功装载的时间；读不到时返回空字典。
+
+    装载记录在 SQLite（``load_jobs``），与 ClickHouse 的 ``max(date)`` 相互独立：
+    ClickHouse 挂了也不影响「上次刷新」的展示。
+    """
+    from stocks.models import LoadJob
+
+    result = {}
+    try:
+        rows = (LoadJob.objects
+                .filter(table_name__in=list(tables), status=LoadJob.STATUS_COMPLETED)
+                .order_by('table_name', '-updated_at')
+                .values('table_name', 'ended_at', 'updated_at'))
+        for row in rows:
+            # 同表按 updated_at 倒序，第一条就是最近一次；ended_at 缺失时退回
+            # updated_at（auto_now，完成时即最后写入时间）。
+            result.setdefault(row['table_name'],
+                              row['ended_at'] or row['updated_at'])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[新鲜度] 读取装载记录失败: %s", exc)
+    return result
+
+
 def collect_freshness(force=False):
     """返回 {表名: {label, latest, lag_days, lag_unit, sla_days, state}}，取不到的标 error。
 
     ``lag_unit`` 区分 ``trading_day``（日线类）与 ``calendar_day``（低频表），
     前端据此显示「滞后 N 个交易日」还是「滞后 N 天」。``force=True`` 跳过缓存。
+
+    复权因子额外带 ``last_refresh_at``（YYYY-MM-DD HH:MM）与
+    ``latest_event_date``：前者决定卡片文案和滞后，后者只用于 tooltip。
     """
     now = time.monotonic()
     if not force and _cache['items'] is not None and now - _cache['at'] < CACHE_TTL_SECONDS:
@@ -209,6 +243,9 @@ def collect_freshness(force=False):
         logger.warning("[新鲜度] 获取连接失败: %s", exc)
         conn = None
 
+    # 复权因子看「上次成功装载」，与 ClickHouse 是否可查无关；先取好备用。
+    refresh_times = _last_completed_loads(REFRESH_BASED_TABLES)
+
     for table, label, sla in TABLE_SLA:
         entry = {'label': label, 'latest': None, 'lag_days': None,
                  'lag_unit': 'trading_day' if table in TRADING_DAY_TABLES else 'calendar_day',
@@ -219,7 +256,19 @@ def collect_freshness(force=False):
         try:
             rows = conn.execute(f"SELECT max(date) FROM {table}")
             latest = _as_date(rows[0][0]) if rows and rows[0] else None
-            if latest:
+            refreshed = refresh_times.get(table) if table in REFRESH_BASED_TABLES else None
+            if refreshed:
+                # max(date) 只留作 tooltip 的「最近除权日」；滞后按装载时间算。
+                lag = max(0, (today - refreshed.date()).days)
+                entry.update({
+                    'latest': latest.isoformat() if latest else None,
+                    'latest_event_date': latest.isoformat() if latest else None,
+                    'last_refresh_at': refreshed.strftime('%Y-%m-%d %H:%M'),
+                    'lag_days': lag,
+                    'reference': today.isoformat(),
+                    'state': 'ok' if lag <= sla else ('late' if lag <= sla * 2 else 'stale'),
+                })
+            elif latest:
                 if table in TRADING_DAY_TABLES:
                     lag = _trading_day_lag(latest, reference)
                 else:

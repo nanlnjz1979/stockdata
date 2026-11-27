@@ -1,0 +1,38 @@
+{
+  "contractVersion": "1.0.0",
+  "success": true,
+  "market": "CN_A",
+  "date": "2026-11-20",
+  "level": "1",
+  "industry": "家用电器",
+  "parent": "",
+  "constituentCount": 93,
+  "quotedCount": 92,
+  "summary": {
+    "up": 8,
+    "down": 84,
+    "flat": 0,
+    "noQuote": 1,
+    "medianPct1d": -5.85,
+    "avgPct1d": -5.27,
+    "amount": 318.7,
+    "distribution": [
+      { "label": "≤ -9%", "min": null, "max": -9.0, "count": 10 },
+      { "label": "-9% ~ -5%", "min": -9.0, "max": -5.0, "count": 43 },
+      { "label": "-5% ~ 0", "min": -5.0, "max": 0.0, "count": 31 },
+      { "label": "0 ~ 5%", "min": 0.0, "max": 5.0, "count": 7 },
+      { "label": "≥ 5%", "min": 5.0, "max": null, "count": 1 }
+    ]
+  },
+  "stocks": [
+    {
+      "code": "002638",
+      "name": "勤上股份",
+      "close": 4.48,
+      "amount": 3.41,
+      "pct1d": 8.21,
+      "pct5d": 12.4,
+      "pct20d": 30.1
+    }
+  ]
+}

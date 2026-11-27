@@ -60,3 +60,29 @@ test('旧版缺 lag_unit 时按日历天兜底，不误报交易日', () => {
   const el = render({ latest: '2026-11-06', lag_days: 3, state: 'stale' });
   assert.equal(el.textContent, '2026-11-06（滞后 3 天）');
 });
+
+test('复权因子：显示上次刷新时间，不拿除权事件日期当数据日期', () => {
+  const el = render({
+    latest: '2026-11-18',
+    latest_event_date: '2026-11-18',
+    last_refresh_at: '2026-11-19 18:12',
+    lag_days: 1,
+    lag_unit: 'calendar_day',
+    state: 'ok',
+  });
+  assert.equal(el.textContent, '2026-11-19 18:12（1 天前刷新）');
+  assert.equal(el.state, 'ok');
+  // 事件日期留在 tooltip 里，不丢信息
+  assert.equal(el.title, '最近除权日 2026-11-18');
+});
+
+test('复权因子：当天刷新显示「今天刷新」', () => {
+  const el = render({
+    latest: '2026-11-20',
+    last_refresh_at: '2026-11-20 19:31',
+    lag_days: 0,
+    lag_unit: 'calendar_day',
+    state: 'ok',
+  });
+  assert.equal(el.textContent, '2026-11-20 19:31（今天刷新）');
+});

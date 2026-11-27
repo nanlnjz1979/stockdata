@@ -1,5 +1,6 @@
 """ETF 采集：字段映射、成交量口径、增量起点与任务返回值。"""
 
+import json
 import sys
 from datetime import date, timedelta
 from types import ModuleType
@@ -185,7 +186,8 @@ class MappingTests(SimpleTestCase):
                 ])
 
         ak.fund_etf_spot_em = lambda: Frame()
-        with patch.dict(sys.modules, {'akshare': ak}):
+        with patch.dict(sys.modules, {'akshare': ak}), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc', return_value=[]):
             rows = etf_update.fetch_etf_list()
 
         self.assertEqual(len(rows), 1)
@@ -210,7 +212,8 @@ class MappingTests(SimpleTestCase):
 
         ak.fund_etf_spot_em = broken_em
         ak.fund_etf_category_sina = lambda symbol: Frame()
-        with patch.dict(sys.modules, {'akshare': ak}):
+        with patch.dict(sys.modules, {'akshare': ak}), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc', return_value=[]):
             rows = etf_update.fetch_etf_list()
 
         self.assertEqual(rows[0]['code'], '159998')
@@ -475,6 +478,7 @@ class FetchListFallbackTests(SimpleTestCase):
 
     def test_empty_eastmoney_falls_back_to_sina(self):
         with patch.object(etf_update, '_fetch_etf_list_em', return_value=[]), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc', return_value=[]), \
              patch.object(etf_update, '_fetch_etf_list_sina',
                           return_value=[{'code': '510300'}]) as sina:
             rows = etf_update.fetch_etf_list()
@@ -484,12 +488,180 @@ class FetchListFallbackTests(SimpleTestCase):
     def test_exception_falls_back_to_sina(self):
         with patch.object(etf_update, '_fetch_etf_list_em',
                           side_effect=RuntimeError('rate limited')), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc',
+                          side_effect=RuntimeError('rate limited')), \
              patch.object(etf_update, '_fetch_etf_list_sina',
                           return_value=[{'code': '510300'}]):
             self.assertEqual(etf_update.fetch_etf_list(), [{'code': '510300'}])
 
     def test_both_empty_raises(self):
         with patch.object(etf_update, '_fetch_etf_list_em', return_value=[]), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc', return_value=[]), \
              patch.object(etf_update, '_fetch_etf_list_sina', return_value=[]):
             with self.assertRaises(RuntimeError):
                 etf_update.fetch_etf_list()
+
+
+class TaskFailureReasonTests(SimpleTestCase):
+    """ETF 任务失败必须把原因写进 last_error。
+
+    2026-11-18 那批 ETF 158xxx 失败只写了日志，队列兜底记成
+    「返回失败但未记录原因」，界面与熔断文案都看不出是 DNS 抖动。
+    """
+
+    def _task(self):
+        return etf_update.EtfUpdateTask()
+
+    def test_fetch_failure_records_reason(self):
+        task = self._task()
+        params = json.dumps({'code': '158000', 'start_date': '2026-11-18',
+                             'end_date': '2026-11-18'})
+        with patch.object(etf_update, '_fetch_with_retry',
+                          side_effect=RuntimeError('nodename nor servname provided')):
+            ok = task.run(params_str=params)
+        self.assertFalse(ok)
+        self.assertIn('158000', task.last_error)
+        self.assertIn('nodename nor servname', task.last_error)
+
+    def test_incomplete_params_records_reason(self):
+        task = self._task()
+        ok = task.run(params_str=json.dumps({'code': '158000'}))
+        self.assertFalse(ok)
+        self.assertIn('参数不完整', task.last_error)
+
+    def test_no_new_data_is_not_a_failure(self):
+        task = self._task()
+        params = json.dumps({'code': '158000', 'start_date': '2026-11-18',
+                             'end_date': '2026-11-18'})
+        with patch.object(etf_update, '_fetch_with_retry', return_value=[]):
+            ok = task.run(params_str=params)
+        self.assertTrue(ok)
+        self.assertTrue(task.no_new_data)
+        self.assertEqual(task.last_error, '')
+
+    def test_csv_write_failure_records_reason(self):
+        task = self._task()
+        params = json.dumps({'code': '158000', 'start_date': '2026-11-18',
+                             'end_date': '2026-11-18'})
+        rows = [('158000', date(2026, 11, 18), 1.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0, 0.0)]
+        with patch.object(etf_update, '_fetch_with_retry', return_value=rows), \
+             patch.object(etf_update, 'write_etf_daily_csv',
+                          side_effect=OSError('磁盘已满')):
+            ok = task.run(params_str=params)
+        self.assertFalse(ok)
+        self.assertIn('写入待装载 CSV 失败', task.last_error)
+
+
+class ListCompletenessTests(SimpleTestCase):
+    """列表源被截断时不能只入队一半 ETF。
+
+    2026-11-18 实测：东财行情列表接口被掐断（RemoteDisconnected），代码退回
+    新浪列表。新浪只返回 927 只且整片缺失 158xxx 系列，本地 etf_info 有 1738 只。
+    代码照单全收地入队，当天 1720 只 ETF 只采到 908 只。
+    """
+
+    def _row(self, code):
+        return {'code': code, 'name': 'x', 'market': 'SH', 'price': 0.0,
+                'amount': 0.0, 'total_mv': 0.0, 'float_mv': 0.0,
+                'data_date': date(2026, 11, 18)}
+
+    def _known(self, count):
+        return [f'{158000 + i:06d}' for i in range(count)]
+
+    def test_truncated_remote_list_falls_back_to_local_pool(self):
+        known = self._known(1738)
+        sina = [self._row(code) for code in known[:927]]
+
+        with patch.object(etf_update, '_fetch_etf_list_em',
+                          side_effect=RuntimeError('em down')), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc',
+                          side_effect=RuntimeError('dc down')), \
+             patch.object(etf_update, '_fetch_etf_list_sina', return_value=sina):
+            rows = etf_update.fetch_etf_list(known_codes=known)
+
+        self.assertEqual(len(rows), len(known))
+        self.assertEqual({row['code'] for row in rows}, set(known))
+
+    def test_datacenter_source_fills_sina_gap(self):
+        known = self._known(1000)
+        sina = [self._row(code) for code in known[:927]]
+        dc = [self._row(code) for code in known]
+
+        with patch.object(etf_update, '_fetch_etf_list_em',
+                          side_effect=RuntimeError('em down')), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc', return_value=dc), \
+             patch.object(etf_update, '_fetch_etf_list_sina', return_value=sina):
+            rows = etf_update.fetch_etf_list(known_codes=known)
+
+        self.assertEqual(len(rows), len(known))
+
+    def test_all_sources_failing_raises(self):
+        with patch.object(etf_update, '_fetch_etf_list_em',
+                          side_effect=RuntimeError('em down')), \
+             patch.object(etf_update, '_fetch_etf_list_em_dc',
+                          side_effect=RuntimeError('dc down')), \
+             patch.object(etf_update, '_fetch_etf_list_sina',
+                          side_effect=RuntimeError('sina down')):
+            with self.assertRaises(RuntimeError):
+                etf_update.fetch_etf_list(known_codes=self._known(10))
+
+    def test_fallback_rows_are_not_written_to_etf_info(self):
+        """兜底行的 name 为空，写回 etf_info 会把真实名称冲成空值。"""
+        class Connection:
+            def execute(self, sql, params=None):
+                self.calls = getattr(self, 'calls', [])
+                self.calls.append(sql)
+                return []
+
+        conn = Connection()
+        rows = etf_update._list_rows_from_codes(['510300'])
+        self.assertEqual(rows[0]['name'], '')
+        self.assertEqual(etf_update.save_etf_info(conn, rows), 0)
+        self.assertEqual(getattr(conn, 'calls', []), [])
+
+    def test_named_rows_are_written_to_etf_info(self):
+        class Connection:
+            def execute(self, sql, params=None):
+                self.sql = sql
+                self.params = params
+                return []
+
+        conn = Connection()
+        rows = etf_update._list_rows_from_codes(['510300'])
+        rows[0]['name'] = '沪深300ETF'
+        self.assertEqual(etf_update.save_etf_info(conn, rows), 1)
+        self.assertIn('INSERT INTO etf_info', conn.sql)
+
+    def test_datacenter_source_parses_codes_and_pages(self):
+        class Response:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._payload
+
+        pages = {
+            1: {'result': {'pages': 2, 'data': [
+                {'SECURITY_CODE': '158000', 'SECURITY_NAME_ABBR': '港股通金融ETF鹏华'},
+                {'SECURITY_CODE': 'BAD', 'SECURITY_NAME_ABBR': '坏数据'},
+            ]}},
+            2: {'result': {'pages': 2, 'data': [
+                {'SECURITY_CODE': '510300', 'SECURITY_NAME_ABBR': '沪深300ETF'},
+            ]}},
+        }
+
+        class FakeRequests:
+            @staticmethod
+            def get(url, params=None, timeout=None, headers=None):
+                return Response(pages[params['pageNumber']])
+
+        with patch.dict(sys.modules, {'requests': FakeRequests}):
+            rows = etf_update._fetch_etf_list_em_dc()
+
+        self.assertEqual([row['code'] for row in rows], ['158000', '510300'])
+        self.assertEqual(rows[0]['name'], '港股通金融ETF鹏华')
+        self.assertEqual(rows[0]['market'], 'SZ')
+        self.assertEqual(rows[1]['market'], 'SH')

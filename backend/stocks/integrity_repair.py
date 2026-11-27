@@ -173,7 +173,7 @@ def _trading_days_between(start, end) -> Optional[List]:
 
 
 def build_repair_tasks(run, *, dry_run: bool = True,
-                       codes: Optional[List[str]] = None) -> Dict[str, int]:
+                       codes: Optional[List[str]] = None) -> Dict[str, object]:
     """为某次巡检的问题股票生成补数任务。
 
     Args:
@@ -199,6 +199,7 @@ def build_repair_tasks(run, *, dry_run: bool = True,
     targets = []
     dataset_count = 0
     recommendations = []   # 非「重下个股」能解决的数据集级问题，给出人工操作建议
+    sw_index_missing_dates = set()
     for f in findings:
         if f.code == '__dataset__':
             dataset_count += 1
@@ -216,6 +217,11 @@ def build_repair_tasks(run, *, dry_run: bool = True,
                 if issue.get('code') == 'future_data' \
                         and 'drop_future_data' not in recommendations:
                     recommendations.append('drop_future_data')
+                if issue.get('code') == 'sw_index_missing_date':
+                    for value in issue.get('dates') or []:
+                        day = _parse_day(value)
+                        if day:
+                            sw_index_missing_dates.add(day.strftime('%Y-%m-%d'))
                 for code in (issue.get('codes') or []):
                     targets.append((code, _DEFAULT_START))
         else:
@@ -342,4 +348,6 @@ def build_repair_tasks(run, *, dry_run: bool = True,
         'dry_run': dry_run,
         'end_date': end_date,
         'recommendations': recommendations,
+        'sw_index_repair_required': bool(sw_index_missing_dates),
+        'sw_index_missing_dates': sorted(sw_index_missing_dates),
     }

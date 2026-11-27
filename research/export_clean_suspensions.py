@@ -19,7 +19,7 @@
 运行
 ----
     cd /Users/nan/git/stockdata/backend
-    ./venv/bin/python ../scripts/export_clean_suspensions.py
+    ./venv/bin/python ../research/export_clean_suspensions.py
 
 可选参数见 --help。依赖：akshare / pandas / clickhouse_driver（项目 venv 已具备）。
 """

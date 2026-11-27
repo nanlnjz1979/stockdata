@@ -42,6 +42,49 @@
     return STAGE_LABELS[stage] || '处理中';
   }
 
+  function clampPercent(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.min(100, Math.max(0, Math.round(number)));
+  }
+
+  function progressState(job) {
+    if (!job || !job.status) {
+      return {
+        visible: false,
+        status: 'idle',
+        stage: '',
+        label: '',
+        mode: 'determinate',
+        percent: 0,
+        valueText: '',
+      };
+    }
+
+    const status = String(job.status);
+    const stage = String(job.stage || (status === 'completed' ? 'completed' : ''));
+    let label = stageLabel(stage);
+    if (status === 'completed') label = '装载完成';
+    if (status === 'queued') label = '等待执行';
+    if (status === 'failed' && !stage) label = '装载失败';
+    const percent = status === 'completed'
+      ? 100
+      : (status === 'queued' ? 0 : clampPercent(job.percent));
+    const mode = status === 'running' && stage === 'importing'
+      ? 'indeterminate'
+      : 'determinate';
+
+    return {
+      visible: true,
+      status,
+      stage,
+      label,
+      mode,
+      percent,
+      valueText: `${label}，${percent}%`,
+    };
+  }
+
   function metricItems(job, now = Date.now()) {
     if (!job || job.status === 'queued') return [];
     const metrics = [];
@@ -98,6 +141,8 @@
     formatDuration,
     elapsedSeconds,
     stageLabel,
+    clampPercent,
+    progressState,
     metricItems,
     queueItems,
   };

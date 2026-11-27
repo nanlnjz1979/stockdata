@@ -18,9 +18,9 @@
 用法
 ----
   cd /Users/nan/git/stockdata/backend
-  ./venv/bin/python ../scripts/backtest_d3_turnover.py
+  ./venv/bin/python ../research/backtest_d3_turnover.py
 
-只读数据，输出净值 CSV 到 scripts/backtest_output/nav_d3_turnover.csv。
+只读数据，输出净值 CSV 到 research/backtest_output/nav_d3_turnover.csv。
 """
 
 from __future__ import annotations

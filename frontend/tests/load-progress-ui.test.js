@@ -58,3 +58,46 @@ test('uses friendly stage labels and ignores missing metrics', () => {
   assert.deepEqual(ui.metricItems({ status: 'queued' }), []);
   assert.deepEqual(ui.queueItems(null, null), []);
 });
+
+test('maps a running load into an accessible determinate progress state', () => {
+  assert.deepEqual(
+    ui.progressState({
+      status: 'running',
+      stage: 'merging',
+      percent: 37,
+    }),
+    {
+      visible: true,
+      status: 'running',
+      stage: 'merging',
+      label: '合并 CSV',
+      mode: 'determinate',
+      percent: 37,
+      valueText: '合并 CSV，37%',
+    },
+  );
+});
+
+test('uses an indeterminate visual only while importing ClickHouse', () => {
+  const state = ui.progressState({
+    status: 'running',
+    stage: 'importing',
+    percent: 70,
+  });
+
+  assert.equal(state.mode, 'indeterminate');
+  assert.equal(state.percent, 70);
+  assert.equal(state.valueText, '导入 ClickHouse，70%');
+});
+
+test('clamps progress and gives terminal states stable values', () => {
+  assert.equal(ui.progressState({ status: 'running', percent: 140 }).percent, 100);
+  assert.equal(ui.progressState({ status: 'running', percent: -8 }).percent, 0);
+  assert.equal(ui.progressState({ status: 'completed' }).percent, 100);
+  assert.equal(ui.progressState({ status: 'queued' }).percent, 0);
+  assert.equal(
+    ui.progressState({ status: 'failed', stage: 'importing', percent: 73 }).percent,
+    73,
+  );
+  assert.equal(ui.progressState(null).visible, false);
+});

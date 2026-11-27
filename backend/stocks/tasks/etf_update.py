@@ -42,6 +42,15 @@ from db.db_pool import get_conn, put_conn
 
 from .base import BaseTask
 
+# 失败摘要工具把第三方长报错压成一行。顶层导入可能失败（依赖链里的
+# pandas / sina_fetch_entry 缺失），与 incremental_update 用同一套兜底。
+try:
+    from global_config.data_fetch import format_fetch_error
+except Exception:  # pragma: no cover - 仅在依赖缺失时触发
+    def format_fetch_error(exc, max_length: int = 240):
+        text = str(exc or "")
+        return text[:max_length - 3] + "..." if len(text) > max_length else text
+
 from stocks.dates import to_date
 from stocks.utils import sql_in_list
 from stocks.utils.sql import chunk_rows_by_month
@@ -194,36 +203,206 @@ def _fetch_etf_list_sina() -> List[dict]:
     return rows
 
 
-def fetch_etf_list() -> List[dict]:
+# 新浪 ETF 列表接口（Market_Center.getHQNodeDataSimple, node=etf_hq_fund）
+# 只返回 927~938 只，且整个 158xxx（深市港股通类 ETF）系列缺失。实测
+# 2026-11-18 东财行情列表接口被掐断后，代码退回新浪，任务生成只拿到 927 只，
+# 覆盖到的 ETF 从 1720 只掉到 908 只，2026-11-18 当天数据只采了一半。
+# 新浪自己给的总数（getHQNodeStockCount）也证实只有 938，不是分页参数问题。
+#
+# 因此新浪列表**不能**当作全量池：它的缺失是系统性的（按系列整片缺失），
+# 不是偶发抖动。下面用东财 datacenter 的 ETF 全量清单做兜底源，并用
+# 「数量低于本地已知池的一定比例就判为不可信」拦住这类静默截断。
+EM_LIST_URL = 'https://88.push2.eastmoney.com/api/qt/clist/get'
+EM_LIST_FIELDS = 'f12,f14,f2,f6,f20,f21,f124'
+EM_DATACENTER_LIST_URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
+EM_DATACENTER_LIST_REPORT = 'RPT_FUND_ETFLIST'
+EM_DATACENTER_LIST_PAGE_SIZE = 500
+
+# 列表可信度下限：远端列表数量低于本地已知池的这个比例时，判定为被截断，
+# 不采信、不入队。0.9 留出正常的新上市/退市波动余量；截断幅度通常在 40% 以上。
+LIST_TRUST_RATIO = 0.9
+# 远端列表完全没有本地池可比时的绝对下限（只跑首次、etf_info 为空）。
+LIST_MIN_ABSOLUTE = 100
+
+
+def _fetch_etf_list_em_dc() -> List[dict]:
+    """东财 datacenter 的 ETF 全量清单（覆盖 158xxx 等新浪缺失的系列）。
+
+    与 ``_fetch_etf_list_em``（行情快照）不同，这个接口是「清单」而非「行情」，
+    不带成交额/市值，但能拿到完整的 1700+ 只 ETF 代码与名称，用来兜住新浪列表
+    的系统性缺失。2026-11-18 实测：datacenter 1720 只，新浪 927 只，
+    本地 etf_info 1738 只（datacenter 是其真子集）。
+    """
+    import requests
+
+    rows: List[dict] = []
+    page = 1
+    seen = set()
+    while True:
+        params = {
+            'reportName': EM_DATACENTER_LIST_REPORT,
+            'columns': 'SECURITY_CODE,SECURITY_NAME_ABBR',
+            'pageNumber': page,
+            'pageSize': EM_DATACENTER_LIST_PAGE_SIZE,
+            'sortColumns': '',
+            'sortTypes': '',
+            'source': 'WEB',
+            'client': 'WEB',
+        }
+        response = requests.get(
+            EM_DATACENTER_LIST_URL,
+            params=params,
+            timeout=25,
+            headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://data.eastmoney.com/'},
+        )
+        response.raise_for_status()
+        payload = response.json() or {}
+        result = payload.get('result') or {}
+        data = result.get('data') or []
+        for item in data:
+            code = str(item.get('SECURITY_CODE') or '').strip()
+            if not re.fullmatch(r'\d{6}', code) or code in seen:
+                continue
+            seen.add(code)
+            rows.append({
+                'code': code,
+                'name': str(item.get('SECURITY_NAME_ABBR') or '').strip(),
+                'market': _infer_market(code),
+                'price': 0.0,
+                'amount': 0.0,
+                'total_mv': 0.0,
+                'float_mv': 0.0,
+                'data_date': date.today(),
+            })
+        pages = int(result.get('pages') or 0)
+        if page >= pages:
+            break
+        page += 1
+    return rows
+
+
+def _merge_list_rows(*row_groups: Sequence[dict]) -> List[dict]:
+    """合并多个列表源：按 code 去重，先出现的源优先（价格等字段更完整）。"""
+    merged: Dict[str, dict] = {}
+    for rows in row_groups:
+        for row in rows or []:
+            code = str(row.get('code') or '').strip()
+            if not re.fullmatch(r'\d{6}', code) or code in merged:
+                continue
+            merged[code] = row
+    return list(merged.values())
+
+
+def fetch_etf_list(known_codes: Optional[Sequence[str]] = None) -> List[dict]:
     """抓 ETF 列表，返回待写 etf_info 的字典列表。
 
-    东财列表接口（push2delay）在部分网络环境下会被代理/限流打断，此时退回新浪；
-    两边都失败（或都返回空列表）才向上抛异常，由 run_update 决定是否用 etf_info
-    已有代码兜底。空列表不能当成功：否则任务显示完成，但一只 ETF 都没更新。
-    """
-    try:
-        rows = _fetch_etf_list_em()
-        if rows:
-            return rows
-        logger.warning("[ETF] 东财列表返回空，改用新浪")
-    except Exception as exc:
-        logger.warning("[ETF] 东财列表接口失败，改用新浪: %s", exc)
+    三个源按「完整度」叠加，任一源失败都不影响其它源：
+    1. 东财行情列表（``_fetch_etf_list_em``）：带价格/成交额/规模；
+    2. 东财 datacenter 全量清单（``_fetch_etf_list_em_dc``）：覆盖 158xxx 等
+       新浪缺失的系列，只带代码与名称；
+    3. 新浪列表（``_fetch_etf_list_sina``）：最后的兜底。
 
-    rows = _fetch_etf_list_sina()
-    if not rows:
-        raise RuntimeError("ETF 列表为空：东财与新浪均未返回数据")
+    **不能**只信单一远端列表：2026-11-18 东财行情列表被掐断、新浪列表只给
+    927 只（缺整个 158xxx 系列），代码照单全收地入队，当天 1720 只 ETF
+    只采到 908 只。现在把各源并集当作候选池，再用本地已知池（etf_info）做
+    数量校验：远端结果明显短于本地池就判为不可信，此时退回本地池，
+    不让「被截断的列表」变成「少采一半数据」。
+
+    所有远端源都失败（或都返回空列表）才向上抛异常，由调用方决定是否用
+    etf_info 已有代码兜底。空列表不能当成功：否则任务显示完成，但一只 ETF
+    都没更新。
+    """
+    errors: List[str] = []
+    groups: List[List[dict]] = []
+
+    try:
+        em_rows = _fetch_etf_list_em()
+        if em_rows:
+            groups.append(em_rows)
+        else:
+            errors.append('东财行情列表返回空')
+    except Exception as exc:
+        errors.append(f'东财行情列表失败: {exc}')
+
+    try:
+        dc_rows = _fetch_etf_list_em_dc()
+        if dc_rows:
+            groups.append(dc_rows)
+        else:
+            errors.append('东财 datacenter 清单返回空')
+    except Exception as exc:
+        errors.append(f'东财 datacenter 清单失败: {exc}')
+
+    try:
+        sina_rows = _fetch_etf_list_sina()
+        if sina_rows:
+            groups.append(sina_rows)
+        else:
+            errors.append('新浪列表返回空')
+    except Exception as exc:
+        errors.append(f'新浪列表失败: {exc}')
+
+    if not groups:
+        raise RuntimeError('ETF 列表为空：' + '；'.join(errors))
+
+    merged = _merge_list_rows(*groups)
+    expected = len({str(c) for c in (known_codes or []) if re.fullmatch(r'\d{6}', str(c or ''))})
+    if expected and len(merged) < expected * LIST_TRUST_RATIO:
+        # 远端列表明显短于本地已知池：判定被截断，直接用本地池兜底，
+        # 不让缺口一路带到「今天只采了一半」。
+        logger.warning(
+            "[ETF] 远端列表数量 %d 明显少于本地已知池 %d（<%.0f%%），判定被截断，"
+            "改用本地 etf_info 池: %s",
+            len(merged), expected, LIST_TRUST_RATIO * 100, '；'.join(errors),
+        )
+        if expected >= LIST_MIN_ABSOLUTE:
+            return _list_rows_from_codes(known_codes)
+    elif expected:
+        logger.info("[ETF] 列表合并完成，共 %d 只（本地已知池 %d 只）", len(merged), expected)
+    return merged
+
+
+def _list_rows_from_codes(codes: Sequence[str]) -> List[dict]:
+    """把本地已知代码包装成列表行。
+
+    这些行**只用于决定入队哪些代码**，不要写回 etf_info：name 为空、价格为 0，
+    写回去会把 etf_info 里已有的真实名称和价格冲掉。调用方据此跳过写入。
+    """
+    rows = []
+    for code in codes or []:
+        text = str(code or '').strip()
+        if not re.fullmatch(r'\d{6}', text):
+            continue
+        rows.append({
+            'code': text,
+            'name': '',
+            'market': _infer_market(text),
+            'price': 0.0,
+            'amount': 0.0,
+            'total_mv': 0.0,
+            'float_mv': 0.0,
+            'data_date': date.today(),
+        })
     return rows
 
 
 def save_etf_info(conn, rows: Sequence[dict]) -> int:
-    """把 ETF 列表写入 etf_info（ReplacingMergeTree 按 code 去重）。"""
+    """把 ETF 列表写入 etf_info（ReplacingMergeTree 按 code 去重）。
+
+    名称为空的行是「本地池兜底行」：它们只是用来决定入队哪些代码，带着空名写
+    进去会把 etf_info 已有的真实名称/价格冲成空值（ReplacingMergeTree 按 code
+    去重，后写的整行覆盖前一行）。这类行跳过写入。
+    """
     if not rows:
         return 0
     values = [
         (row['code'], row['name'], row['market'], row['price'], row['amount'],
          row['total_mv'], row['float_mv'], row['data_date'])
         for row in rows
+        if str(row.get('name') or '').strip()
     ]
+    if not values:
+        return 0
     conn.execute(
         f"INSERT INTO {INFO_TABLE} (code,name,market,price,amount,total_mv,float_mv,data_date) VALUES",
         values,
@@ -554,7 +733,9 @@ def run_update(start: Optional[date] = None, end: Optional[date] = None,
         conn = get_conn()
         if codes is None:
             try:
-                info_rows = fetch_etf_list()
+                # 把本地 etf_info 池作为基线传进去：远端列表被截断时会被识别出来
+                # （2026-11-18 新浪只给 927 只，缺整个 158xxx 系列）。
+                info_rows = fetch_etf_list(known_codes=_known_codes(conn))
                 saved_info = save_etf_info(conn, info_rows)
                 codes = [row['code'] for row in info_rows]
                 logger.info("[ETF] 列表更新完成，共 %d 只（写入 %d 条）", len(codes), saved_info)
@@ -689,8 +870,12 @@ def _sync_missing_factors() -> str:
         from stocks.tasks.etf_factors import _factor_health, refresh_factors
 
         missing, codes = _factor_health()
-        if not missing or not codes:
+        if not missing:
             return '复权因子覆盖完整'
+        if not codes:
+            # 因子表为空等整体性问题：留给 19:30 的定时刷新做全量，
+            # 不在 ETF 日线任务里顺手抓 1700 余只。
+            return '复权因子需全量刷新，交由 19:30 定时任务处理'
         result = refresh_factors(codes=codes)
         failed = result.get('failed') or 0
         return f'补抓复权因子 {len(codes)} 只，失败 {failed} 只'
@@ -768,7 +953,9 @@ class EtfUpdateTask(BaseTask):
                     )
             if not codes:
                 try:
-                    info_rows = fetch_etf_list()
+                    # 本地 etf_info 池作为基线：远端列表被截断时立刻退回本地池，
+                    # 避免只入队一半 ETF（2026-11-18 实测新浪列表缺 810 只）。
+                    info_rows = fetch_etf_list(known_codes=_known_codes(conn))
                     # 预览绝不写库：此前 dry_run 也会 INSERT etf_info，与
                     # 「只统计不入队」的承诺不符。
                     if not dry_run:
@@ -862,12 +1049,19 @@ class EtfUpdateTask(BaseTask):
         end = to_date(params.get("end_date"))
         if not code or not start or not end:
             logger.error("[ETF任务] 参数不完整: %s", params)
+            self.record_error(f"参数不完整: {params}")
             return False
 
         try:
             rows = _fetch_with_retry(code, start, end)
         except Exception as exc:
             logger.error("[ETF] %s 更新失败: %s", code, exc)
+            # 失败原因必须落到任务表：只写日志的话，队列兜底只能记一句
+            # 「返回失败但未记录原因」，界面与熔断文案都看不出是 DNS 抖动还是
+            # 接口改版（2026-11-18 ETF 158xxx 30 条 DNS 失败即如此）。
+            self.record_error(
+                f"code={code} range={start}~{end} error={format_fetch_error(exc)}"
+            )
             return False
         if not rows:
             logger.info("[ETF] %s 没有新日线", code)
@@ -879,8 +1073,11 @@ class EtfUpdateTask(BaseTask):
 
         try:
             saved = write_etf_daily_csv(rows)
-        except Exception:
+        except Exception as exc:
             logger.exception("[ETF] %s 写入 CSV 失败", code)
+            self.record_error(
+                f"code={code} 写入待装载 CSV 失败: {format_fetch_error(exc)}"
+            )
             return False
         logger.info("[ETF] %s 写入待装载 CSV %d 行", code, saved)
         return True

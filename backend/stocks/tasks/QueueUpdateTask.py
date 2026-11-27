@@ -118,6 +118,8 @@ _queue_ctrl = {
     'completed_task_ids': {},
     # 各任务类型的连续失败计数（成功即清零）；达到 CONSECUTIVE_FAILURE_LIMIT 触发熔断
     'consecutive_failures': {},
+    # 本机网络故障（DNS/连接）的连续失败计数，与数据源故障分开统计、分开熔断
+    'consecutive_network_failures': {},
     'thread_lock': threading.Lock()  # 用于线程安全操作
 }
 
@@ -200,23 +202,43 @@ def explainable_no_data(task) -> bool:
 
 
 def _record_task_outcome(task_type: str, ok: bool,
-                         counts_toward_circuit: bool = True) -> bool:
+                         counts_toward_circuit: bool = True,
+                         error_text: str = '') -> bool:
     """记录一次任务成败，返回是否已达到熔断条件。
 
     连续失败按任务类型分别计数：东财挂了不该连累新浪源的申万任务；
     任何一次成功都清零该类型的计数——偶发失败交错在成功里是正常抖动，
     只有「一口气全失败」才是持续性故障的信号。调用方须已持有 thread_lock。
+
+    ``error_text`` 用于区分故障性质：本机网络故障（DNS 抖动、连接重置）
+    用更宽松的阈值 ``NETWORK_FAILURE_LIMIT``，因为它与数据源是否健康无关，
+    过早停队列属于过度反应；数据源自身故障仍用 ``CONSECUTIVE_FAILURE_LIMIT``。
     """
-    limit = CONSECUTIVE_FAILURE_LIMIT
-    if limit <= 0:
-        return False
     counters = _queue_ctrl.setdefault('consecutive_failures', {})
+    network_counters = _queue_ctrl.setdefault('consecutive_network_failures', {})
     if ok:
         counters.pop(task_type, None)
+        network_counters.pop(task_type, None)
         return False
     # 永久无成份、停牌等可解释的「无数据」不是数据源故障，不计入熔断，
     # 也不清掉此前真实故障的连续计数。
     if not counts_toward_circuit:
+        return False
+
+    if _is_network_failure(error_text):
+        network_limit = NETWORK_FAILURE_LIMIT
+        if network_limit <= 0:
+            # 不单独熔断网络故障：仍走数据源那条计数，但网络故障不占
+            # 数据源的连续计数额度，避免 DNS 抖动把数据源熔断也带出来。
+            count = counters.get(task_type, 0) + 1
+            counters[task_type] = count
+            return count >= CONSECUTIVE_FAILURE_LIMIT
+        count = network_counters.get(task_type, 0) + 1
+        network_counters[task_type] = count
+        return count >= network_limit
+
+    limit = CONSECUTIVE_FAILURE_LIMIT
+    if limit <= 0:
         return False
     count = counters.get(task_type, 0) + 1
     counters[task_type] = count
@@ -312,6 +334,50 @@ MAX_TASK_ATTEMPTS = 2
 # 整体不可达，4600+ 条 ETF 任务在 20 分钟内全部跑成失败、又各自重试一遍。
 # 设 0 或负数关闭熔断。
 CONSECUTIVE_FAILURE_LIMIT = _get_int_setting("QUEUE_CONSECUTIVE_FAILURE_LIMIT", 30)
+
+# 本机网络故障（DNS 解析失败、连接被重置、连接超时）走单独的熔断阈值。
+#
+# 背景：2026-11-18 18:32~18:49 本机 DNS 短暂解析失败（Errno 8
+# nodename nor servname），新浪与东财双双不可达，ETF_Update 连续 30 条
+# 失败正好撞上默认阈值 30，队列被误判成「数据源持续故障」当场熔断。
+# 但 DNS 抖动只影响本机网络，与数据源本身无关；而且每条任务本身还会
+# 再重试一次，重试成功的概率很高，用同一个阈值停队列属于过度反应。
+#
+# 因此网络类故障放宽阈值：让它有更多机会自愈或至少把失败原因暴露出来，
+# 而不是第一条就把整条队列掐掉。设 0 或负数表示网络故障不单独熔断
+# （仍走数据源那条阈值）。
+NETWORK_FAILURE_LIMIT = _get_int_setting("QUEUE_NETWORK_FAILURE_LIMIT", 120)
+
+# 网络类故障的特征串。命中即判定为「本机网络问题」而非数据源故障。
+# 与 global_config.data_fetch._NETWORK_RETRY_MARKERS 同源，但这里额外
+# 覆盖 DNS 解析失败（Errno 8）与连接超时——那两类在抓取层不算重试标记，
+# 却恰恰是最典型的本机网络抖动。
+_NETWORK_FAILURE_MARKERS = (
+    "nodename nor servname",
+    "Name or service not known",
+    "Temporary failure in name resolution",
+    "Max retries exceeded",
+    "Connection reset",
+    "Connection aborted",
+    "RemoteDisconnected",
+    "SSLEOFError",
+    "EOF occurred in violation of protocol",
+    "Read timed out",
+    "Connection refused",
+    "nodename",
+    "getaddrinfo",
+    "NewConnectionError",
+    "ProxyError",
+    "HTTPError",
+)
+
+
+def _is_network_failure(error_text: str) -> bool:
+    """判断失败原因是否属于本机网络故障（区别于数据源自身故障）。"""
+    if not error_text:
+        return False
+    text = str(error_text)
+    return any(marker in text for marker in _NETWORK_FAILURE_MARKERS)
 
 
 def _should_retry(item) -> bool:
@@ -618,6 +684,7 @@ def _worker_thread():
                 no_new_data = bool(ok and getattr(task, 'no_new_data', False))
 
                 # 更新任务状态
+                failure_reason = ''
                 try:
                     orm.update_task_status(task.task_id, "成功" if ok else "失败")
                     # 失败时把原因落到任务表：只写日志的话，界面上只剩一句
@@ -634,6 +701,7 @@ def _worker_thread():
                                 f'{task.task_type or taskType} 返回失败但未记录原因；'
                                 f'params={params_str}'
                             )
+                        failure_reason = error_text
                         orm.update_task_error(task.task_id, error_text)
                     if no_new_data:
                         orm.update_task_load_state([task.task_id], load_status='no_data')
@@ -685,6 +753,7 @@ def _worker_thread():
                     circuit_broken = _record_task_outcome(
                         taskType, ok,
                         counts_toward_circuit=counts_toward_circuit,
+                        error_text=failure_reason,
                     )
                     if current_task_code in _queue_ctrl['state']['current_codes']:
                         _queue_ctrl['state']['current_codes'].remove(current_task_code)
@@ -717,21 +786,29 @@ def _worker_thread():
                     with _queue_ctrl['thread_lock']:
                         last_failure_error = _last_failure_error_locked(
                             task_type=taskType, task_id=tid)
+                    # 故障性质决定「怎么恢复」：递归爆栈要重启进程；本机网络
+                    # 故障（DNS 抖动、连接重置）重试即可自愈；其余按数据源故障查。
                     if _is_environment_broken_error(last_failure_error):
                         failure_kind = '疑似进程环境异常（递归爆栈）'
                         recovery_hint = '重启后端进程后才能恢复，仅重启队列无效'
+                        break_limit = CONSECUTIVE_FAILURE_LIMIT
+                    elif _is_network_failure(last_failure_error):
+                        failure_kind = '疑似本机网络故障（DNS/连接）'
+                        recovery_hint = '确认网络恢复后点击「启动」继续，无需重新生成任务'
+                        break_limit = NETWORK_FAILURE_LIMIT
                     else:
                         failure_kind = '疑似数据源持续故障'
                         recovery_hint = '检查数据源后可重新启动'
+                        break_limit = CONSECUTIVE_FAILURE_LIMIT
                     logger.error(
                         "[队列熔断] type=%s 连续失败 %d 条且零成功，%s，"
                         "自动停止队列；剩余任务保留在待处理",
-                        taskType, CONSECUTIVE_FAILURE_LIMIT, failure_kind)
+                        taskType, break_limit, failure_kind)
                     try:
                         from stocks.notifications import send_alert
                         send_alert(
                             '队列熔断',
-                            f'任务类型 {taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
+                            f'任务类型 {taskType} 连续失败 {break_limit} 条且零成功，'
                             f'队列已自动停止，剩余任务保留待处理，{failure_kind}，{recovery_hint}',
                             level='error',
                         )
@@ -742,14 +819,14 @@ def _worker_thread():
                     #（否则会被「队列已停止，剩余 N 个待处理」覆盖，看不出是熔断）。
                     with _queue_ctrl['thread_lock']:
                         _queue_ctrl['state']['circuit_break_message'] = (
-                            f'已熔断停止：{taskType} 连续失败 {CONSECUTIVE_FAILURE_LIMIT} 条且零成功，'
+                            f'已熔断停止：{taskType} 连续失败 {break_limit} 条且零成功，'
                             f'{failure_kind}；剩余任务保留待处理，{recovery_hint}'
                         )
                         _queue_ctrl['state']['message'] = _queue_ctrl['state']['circuit_break_message']
                         # 界面上要能说清「哪类任务、什么阈值、错在哪一条」，
                         # 不能只有一句「已停止」。
                         _queue_ctrl['state']['circuit_break_task_type'] = taskType
-                        _queue_ctrl['state']['circuit_break_limit'] = CONSECUTIVE_FAILURE_LIMIT
+                        _queue_ctrl['state']['circuit_break_limit'] = break_limit
                         _queue_ctrl['state']['circuit_break_at'] = timezone.now().isoformat()
                         _queue_ctrl['state']['last_failure_error'] = last_failure_error
                         logger.error(
@@ -912,6 +989,7 @@ def _start_queue_update_thread():
         _queue_ctrl['completed_task_ids'] = {}
         # 上次运行的熔断计数与文案不带到这次运行：重新启动意味着人工已确认环境恢复
         _queue_ctrl['consecutive_failures'] = {}
+        _queue_ctrl['consecutive_network_failures'] = {}
         _queue_ctrl['state'].update({
             'running': True,
             'paused': False,

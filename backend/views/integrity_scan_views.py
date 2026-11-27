@@ -209,6 +209,17 @@ class IntegrityRunRepairView(APIView):
 
         try:
             result = integrity_repair.build_repair_tasks(run, dry_run=dry_run, codes=codes)
+            sw_index_repair = {
+                'started': False,
+                'dates': result.get('sw_index_missing_dates') or [],
+                'message': '预览：确认后才会启动申万缺口修复',
+            }
+            if not dry_run and result.get('sw_index_repair_required'):
+                from stocks.tasks import sw_akshare_update
+
+                sw_index_repair = sw_akshare_update.start_gap_repair(
+                    result.get('sw_index_missing_dates') or []
+                )
         except Exception as exc:
             logger.exception("[修复] 生成补数任务失败")
             return Response({'success': False, 'message': f'生成补数任务失败: {exc}'},
@@ -217,9 +228,13 @@ class IntegrityRunRepairView(APIView):
         verb = '将生成' if result['dry_run'] else '已生成'
         suspended = result.get('skipped_suspended') or 0
         suffix = f"，跳过停牌 {suspended} 只" if suspended else ''
+        sw_suffix = ''
+        if result.get('sw_index_repair_required'):
+            sw_suffix = f"；申万缺口：{sw_index_repair.get('message', '待处理')}"
         return Response({
             'success': True,
-            'message': f"{verb} {result['generated']} 个补数任务{suffix}",
+            'message': f"{verb} {result['generated']} 个补数任务{suffix}{sw_suffix}",
+            'sw_index_repair': sw_index_repair,
             **result,
         })
 

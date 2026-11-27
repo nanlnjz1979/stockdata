@@ -1326,26 +1326,37 @@
         }
         const hints = (preview.recommendations || []).map(r => REC_HINTS[r] || r);
         const hintText = hints.length ? `\n\n另有需人工处理：${hints.join('；')}` : '';
+        const swDates = preview.sw_index_missing_dates || [];
+        const swHint = preview.sw_index_repair_required
+          ? `\n\n申万指数缺口：${swDates.join('、')}。确认后会启动申万指数缺口修复；若数据源未提供，结果会保留“数据源未提供”。`
+          : '';
         const suspendedText = preview.skipped_suspended
           ? `跳过停牌 ${preview.skipped_suspended} 只（复牌后下一轮巡检再补）；`
           : '';
-        if (preview.generated === 0) {
+        if (preview.generated === 0 && !preview.sw_index_repair_required) {
           toast(hints.length
             ? `没有可补数的个股。需人工处理：${hints.join('；')}`
             : (suspendedText ? `没有可补数的个股（${suspendedText}）` : '没有需要生成补数任务的问题股票'));
           return;
         }
+        const taskText = preview.generated > 0
+          ? `将为 ${preview.generated} 只问题股票生成补数任务（去重跳过 ${preview.skipped_duplicate} 个）。`
+          : '本次没有股票补数任务，仅处理申万指数缺口。';
         const ok = window.confirm(
-          `将为 ${preview.generated} 只问题股票生成补数任务（去重跳过 ${preview.skipped_duplicate} 个）。\n` +
+          `${taskText}\n` +
           (suspendedText ? `${suspendedText}\n` : '') +
-          `任务会进入下载队列，需在「数据更新」页启动队列后才会执行。${hintText}\n\n确认生成？`);
+          `任务会进入下载队列，需在「数据更新」页启动队列后才会执行。${hintText}${swHint}\n\n确认生成？`);
         if (!ok) return;
         const res = await fetch(
           `${API_BASE}/api/stocks/integrity/runs/${currentRunId}/repair`,
           { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ dry_run: false }) });
         const data = await res.json();
-        toast(data.message || (data.success ? '已生成补数任务' : '生成失败'));
+        const swResult = data.sw_index_repair;
+        const swMessage = swResult && swResult.started === false && swResult.message
+          ? `；申万修复：${swResult.message}`
+          : '';
+        toast(`${data.message || (data.success ? '已生成补数任务' : '生成失败')}${swMessage}`);
       } catch (e) {
         toast(`生成补数任务失败: ${e.message}`);
       } finally {
@@ -1489,6 +1500,11 @@
   const queueProcessingCountEl = document.getElementById('queueUpdateProcessingCount');
   const queuePendingCountEl = document.getElementById('queueUpdatePendingCount');
   const queueLoadStatusEl = document.getElementById('queueLoadStatus');
+	  const queueLoadProgressEl = document.getElementById('queueLoadProgress');
+	  const queueLoadProgressLabelEl = document.getElementById('queueLoadProgressLabel');
+	  const queueLoadProgressValueEl = document.getElementById('queueLoadProgressValue');
+	  const queueLoadProgressTrackEl = document.getElementById('queueLoadProgressTrack');
+	  const queueLoadProgressBarEl = document.getElementById('queueLoadProgressBar');
 	  const queueLoadMetricsEl = document.getElementById('queueLoadMetrics');
 	  const queueLoadQueuePanelEl = document.getElementById('queueLoadQueuePanel');
 	  const queueLoadQueueEl = document.getElementById('queueLoadQueue');
@@ -1498,6 +1514,12 @@
 	  const loadProgressUI = window.LoadProgressUI;
   // 最近一次装载任务快照，重试时用它还原 main/append/table 三个参数
   let lastLoadJob = null;
+  // 上一次看到的装载状态：用来识别「刚装载完成」这个瞬间。
+  // 装载完成后数据才真正进 ClickHouse，「数据最新 / 滞后」卡片必须立刻重取，
+  // 否则用户看着队列已经跑完、卡片却还停在旧的滞后值，会以为没生效。
+  let lastLoadStatus = null;
+  // 最近一次强制刷新新鲜度的时刻，避免多个数据源同时完成装载时重复打接口。
+  let lastForcedFreshnessAt = 0;
   // 各数据集待装载 CSV 总数（来自 /api/stocks/update/status 的 load_pending）
   let pendingLoadFiles = 0;
 	  const queueSummaryEl = document.getElementById('queueUpdateSummary');
@@ -1794,8 +1816,18 @@
 
 	    const taskLabel = queueTaskTypeLabel(alert.task_type);
 	    if (queueAlertTitleEl) {
+	      // 标题不能写死「数据源异常」：熔断也可能是本机网络故障（DNS 抖动）
+	      // 或进程环境异常。2026-11-18 那批 ETF 158xxx 就是 DNS 解析失败被
+	      // 误标成数据源问题，标题跟着后端定性走才不会误导排查方向。
+	      const reason = String(message || '');
+	      let reasonLabel = '数据源异常';
+	      if (/网络/.test(reason)) {
+	        reasonLabel = '本机网络异常';
+	      } else if (/进程|递归/.test(reason)) {
+	        reasonLabel = '进程环境异常';
+	      }
 	      queueAlertTitleEl.textContent = taskLabel
-	        ? `队列已熔断停止：${taskLabel}数据源异常`
+	        ? `队列已熔断停止：${taskLabel}${reasonLabel}`
 	        : '队列已熔断停止';
 	    }
 	    if (queueAlertMessageEl) {
@@ -1972,6 +2004,20 @@
 	    });
 	  }
 
+	  function renderLoadProgress(job) {
+	    if (!queueLoadProgressEl || !loadProgressUI?.progressState) return;
+	    const progress = loadProgressUI.progressState(job);
+	    queueLoadProgressEl.hidden = !progress.visible;
+	    if (!progress.visible) return;
+	    queueLoadProgressEl.dataset.status = progress.status;
+	    queueLoadProgressEl.dataset.mode = progress.mode;
+	    queueLoadProgressLabelEl.textContent = progress.label;
+	    queueLoadProgressValueEl.textContent = `${progress.percent}%`;
+	    queueLoadProgressBarEl.style.width = `${progress.percent}%`;
+	    queueLoadProgressTrackEl.setAttribute('aria-valuenow', String(progress.percent));
+	    queueLoadProgressTrackEl.setAttribute('aria-valuetext', progress.valueText);
+	  }
+
 	  function renderLoadDetails(job, pending) {
 	    if (!loadProgressUI || !queueLoadMetricsEl || !queueLoadQueuePanelEl || !queueLoadQueueEl) {
 	      return;
@@ -2027,6 +2073,21 @@
 	    if (!queueLoadStatusEl) return;
 	    queueLoadStatusEl.classList.remove('ok', 'error', 'busy');
 	    lastLoadJob = job || null;
+	    // 装载刚完成：数据这一刻才真正进 ClickHouse。
+	    // 「数据最新 / 滞后 N 个交易日」只在 loadStatus()（切页签/刷新页面）时取，
+	    // 不在轮询链路里；不在这里补一次的话，队列跑完、装载也完成了，卡片却
+	    // 还停在旧值，用户会以为没生效。force 同时绕过前端 60s 节流与后端 60s 缓存。
+	    const jobStatus = job ? job.status : null;
+	    const justLoaded = jobStatus === 'completed' && lastLoadStatus !== 'completed';
+	    lastLoadStatus = jobStatus;
+	    if (justLoaded) {
+	      const now = Date.now();
+	      if (now - lastForcedFreshnessAt > 5000) {
+	        lastForcedFreshnessAt = now;
+	        loadFreshness(true);
+	      }
+	    }
+	    renderLoadProgress(job);
 	    renderLoadDetails(job, pending);
 	    const pendingTotal = Number(pending && pending.total) || 0;
 	    pendingLoadFiles = pendingTotal;
@@ -2181,7 +2242,8 @@
 	          return;
 	        }
 	        // 卡片里标签已经在 .update-meta-label 上，这里只放值，不再重复「数据最新：」
-	        if (!item.latest) {
+	        // 复权因子的 date 是除权事件点，不能当刷新时间：后端会带 last_refresh_at。
+	        if (!item.latest && !item.last_refresh_at) {
 	          el.textContent = '暂无数据';
 	          el.classList.add('empty');
 	          return;
@@ -2198,13 +2260,27 @@
             lagText = `滞后 ${lag} ${byTradingDay ? '个交易日' : '天'}`;
           }
         }
-        // 快照表（指数成份）没有日期口径，带上覆盖的指数数，
-        // 否则只显示一个日期看不出是哪份快照、是不是空的。
-        const indexCount = Number(item.index_count);
-        const value = Number.isFinite(indexCount) && indexCount > 0
-          ? `${item.latest} · ${indexCount.toLocaleString('zh-CN')} 个指数`
-          : item.latest;
-        el.textContent = `${value}${lagText ? `（${lagText}）` : ''}`;
+        let value;
+        if (item.last_refresh_at) {
+          // 复权因子：显示上次成功装载，滞后的起点也是装载时间。
+          const refreshText = Number.isFinite(lag) && lag > 0
+            ? `${lag} 天前刷新`
+            : '今天刷新';
+          value = `${item.last_refresh_at}（${refreshText}）`;
+          // 把「最近除权日」留在 tooltip 里，想核对事件日期时不用切页。
+          el.title = item.latest_event_date
+            ? `最近除权日 ${item.latest_event_date}`
+            : '';
+        } else {
+          // 快照表（指数成份）没有日期口径，带上覆盖的指数数，
+          // 否则只显示一个日期看不出是哪份快照、是不是空的。
+          const indexCount = Number(item.index_count);
+          value = Number.isFinite(indexCount) && indexCount > 0
+            ? `${item.latest} · ${indexCount.toLocaleString('zh-CN')} 个指数`
+            : item.latest;
+          value = `${value}${lagText ? `（${lagText}）` : ''}`;
+        }
+        el.textContent = value;
         el.classList.add(item.state || 'ok');
 	      });
 	      // ETF 历史覆盖率：新鲜度只看 max(date)，发现不了「只有最近几天、
@@ -3580,6 +3656,10 @@
       renderSuspensionStatus(data.suspension);
       renderLoadPipeline(data.load_pipeline, data.load_pending, !!data.queue_controller?.running);
       loadIncrementalClosure({ quiet: true, throttle: true });
+      // 新鲜度兜底刷新：loadFreshness 内部有 60s 节流、后端另有 60s 缓存，
+      // 所以这里每次轮询调用也最多每分钟打一次接口。没有它的话，别的进程
+      // 装了数据后（没有本页的装载完成事件）卡片会一直停在旧值。
+      loadFreshness();
     } catch(e) {}
   }
 
@@ -3834,6 +3914,14 @@ function buildSwCongestionFailureHint(issues) {
       renderSwCongestionChecks(data);
       const sourceStatus = data.checks.status;
       if (sourceStatus === 'incomplete' || sourceStatus === 'unavailable' || sourceStatus === 'not_trading_day') {
+        // 这三种状态卡片正文已经逐条列出原因，但**必须再弹一次提示**：
+        // 提交被后端拒绝时按钮会立刻恢复原样，若正文没有明显变化，
+        // 用户看到的就是「点了没反应」（2026-11-22 就是这么被误报的）。
+        const reason = (data && data.message)
+          || (data.checks && data.checks.message)
+          || (err && (err.message || err))
+          || '源数据检查未通过';
+        toast(`申万行业拥挤度未提交：${reason}`);
         return;
       }
     }
@@ -3845,6 +3933,7 @@ function buildSwCongestionFailureHint(issues) {
     statusEl.dataset.state = 'error';
     const resultEl = document.getElementById('swCongestionCheckResult');
     if (resultEl) resultEl.hidden = true;
+    toast(`申万行业拥挤度未提交：${message}`);
   }
 
   function createManualJob(config) {

@@ -583,6 +583,12 @@ def _trigger_factors_load(total_rows: int) -> dict:
         return {'status': 'failed', 'error': str(exc) or '自动装载失败'}
 
 
+# 因子落后行情超过这个日历天数就补刷。
+# 默认周更：周六刷新时最后一个交易日是周五，到下周五正好 7 天，不能触发；
+# 只有漏掉一个周六，周一 etf_daily 更新后差距才会越过 7 天。
+STALE_GAP_DAYS = 7
+
+
 def _missing_factor_codes(conn) -> List[str]:
     """返回有行情但因子表中一行也没有的 ETF 代码。
 
@@ -604,15 +610,42 @@ def _missing_factor_codes(conn) -> List[str]:
     return [str(row[0]) for row in rows or [] if row and row[0]]
 
 
+def _lagging_factor_codes(conn) -> List[str]:
+    """返回因子覆盖明显落后于行情的 ETF 代码。
+
+    按代码比较各自的 ``max(etf_daily.date)`` 与 ``max(etf_fq_factor.date)``：
+    全表 ``max(factor.date)`` 会被单只新 ETF 的补刷拉新，掩盖其余上千只已经
+    停在几周前的情况（2026-11-20 实测 1738 只里 809 只因子停在 11-11）。
+    ETF 因子是逐日行，这个差值才是真正的覆盖缺口。
+    """
+    rows = conn.execute(
+        "SELECT r.code FROM ("
+        "  SELECT code, max(date) AS raw_last FROM default.etf_daily AS r FINAL"
+        "  GROUP BY code"
+        ") AS r INNER JOIN ("
+        "  SELECT code, max(date) AS factor_last FROM default.etf_fq_factor AS f FINAL"
+        "  GROUP BY code"
+        ") AS f ON r.code = f.code "
+        "WHERE dateDiff('day', f.factor_last, r.raw_last) > %(gap)s",
+        {'gap': STALE_GAP_DAYS},
+    )
+    return [str(row[0]) for row in rows or [] if row and row[0]]
+
+
 def _factor_health() -> tuple[bool, List[str]]:
     """返回 (是否需要刷新, 需要定向刷新的代码)。
 
-    代码列表非空表示只缺这些代码；列表为空表示因子表为空或整体过期，应做全量
-    刷新。检查失败会向上抛出，让调度结果明确失败，而不是把未知状态当成健康。
+    - 因子表为空：``(True, [])``，全量刷新；
+    - 有整只 ETF 完全没有因子，或因子覆盖落后行情超过 ``STALE_GAP_DAYS``：
+      只补这些代码，避免每个工作日都全量重抓 1700 余只；
+    - 其余 ``(False, [])``。
+
+    检查失败会向上抛出，让调度结果明确失败，而不是把未知状态当成健康。
     """
     conn = get_conn()
     try:
         missing_codes = _missing_factor_codes(conn)
+        lagging_codes = _lagging_factor_codes(conn)
         rows = conn.execute(
             "SELECT (SELECT count() FROM default.etf_fq_factor), "
             "(SELECT max(date) FROM default.etf_daily), "
@@ -622,12 +655,11 @@ def _factor_health() -> tuple[bool, List[str]]:
         put_conn(conn)
     if not rows or not rows[0]:
         return True, []
-    count, etf_last, factor_last = rows[0]
+    count = rows[0][0]
     if not count:
         return True, []
-    if missing_codes:
-        return True, missing_codes
-    return False, []
+    codes = sorted(set(missing_codes) | set(lagging_codes))
+    return bool(codes), codes
 
 
 def _factors_missing() -> bool:

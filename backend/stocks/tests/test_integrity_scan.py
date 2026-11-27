@@ -22,6 +22,7 @@ from stocks.tasks.IntegrityScanTask import (
     _check_one,
     _find_missing_dates,
     _latest_open_day,
+    _missing_dates_in_table,
     final_status,
     _normalize_days,
     _projected_days,
@@ -49,6 +50,71 @@ class FindMissingDatesTests(TestCase):
     def test_small_gap_skipped(self):
         days = [date(2026, 9, 29), date(2026, 9, 30)]
         self.assertEqual(_find_missing_dates(days, {}), [])
+
+
+class MissingDatesInTableTests(TestCase):
+    """整表级漏日检测：与逐只扫描的间隔阈值法不同，见函数注释。"""
+
+    class Conn:
+        def __init__(self, days):
+            self.days = days
+
+        def execute(self, query, params=None):
+            return [(day,) for day in self.days]
+
+    def test_single_missing_weekday_is_detected(self):
+        """漏掉一个周中的交易日只造成 2 个自然日的间隔。
+
+        逐只扫描用的 ``MAX_DATE_GAP_DAYS = 3`` 会把它当成周末跳过，
+        所以整表检查必须用集合比对而不是间隔阈值（2026-10-15 就是这个形态）。
+        """
+        calendar = {
+            date(2026, 10, 13): True,
+            date(2026, 10, 14): True,
+            date(2026, 10, 15): True,
+            date(2026, 10, 16): True,
+            date(2026, 10, 17): False,
+        }
+        conn = self.Conn([date(2026, 10, 13), date(2026, 10, 14), date(2026, 10, 16)])
+
+        missing = _missing_dates_in_table(conn, 'sw_index', calendar)
+
+        self.assertEqual(missing, ["2026-10-15"])
+
+    def test_no_calendar_returns_empty(self):
+        conn = self.Conn([date(2026, 10, 13), date(2026, 10, 16)])
+        self.assertEqual(_missing_dates_in_table(conn, 'sw_index', None), [])
+
+    def test_closed_days_not_counted(self):
+        calendar = {date(2026, 10, 15): False, date(2026, 10, 16): True}
+        conn = self.Conn([date(2026, 10, 13), date(2026, 10, 16)])
+        self.assertEqual(_missing_dates_in_table(conn, 'sw_index', calendar), [])
+
+    def test_dates_outside_table_range_ignored(self):
+        """表开始前与结束后的空白不是漏日：前者是覆盖范围，后者是停更。"""
+        calendar = {
+            date(2026, 10, 1): True,    # 表开始之前
+            date(2026, 10, 14): True,
+            date(2026, 10, 16): True,
+            date(2026, 10, 20): True,   # 表结束之后
+        }
+        conn = self.Conn([date(2026, 10, 14), date(2026, 10, 16)])
+
+        missing = _missing_dates_in_table(conn, 'sw_index', calendar)
+
+        self.assertEqual(missing, [])
+
+    def test_cross_table_finding_carries_dates_for_repair(self):
+        with patch('stocks.tasks.IntegrityScanTask._max_date', return_value=None), \
+             patch('stocks.tasks.IntegrityScanTask._missing_code_summary', return_value=(0, [])), \
+             patch('stocks.tasks.IntegrityScanTask._suspension_conflict_summary',
+                   return_value=(0, [], [])), \
+             patch('stocks.tasks.IntegrityScanTask._missing_dates_in_table',
+                   return_value=['2026-10-15']):
+            finding = _check_cross_table(object(), {}, date(2026, 11, 20))
+
+        issue = next(item for item in finding['issues'] if item['code'] == 'sw_index_missing_date')
+        self.assertEqual(issue['dates'], ['2026-10-15'])
 
 
 class LatestOpenDayTests(TestCase):
@@ -847,6 +913,54 @@ class RepairApiTests(TestCase):
                                 data=json.dumps({'codes': '600000'}),
                                 content_type='application/json')
         self.assertEqual(resp.status_code, 400)
+
+    def test_explicit_false_starts_sw_index_gap_repair(self):
+        IntegrityFinding.objects.create(
+            run=self.run, code='__dataset__', name='数据集一致性', status='partial',
+            severity='warning', total_records=0, last_date='',
+            issues=json.dumps([{
+                'code': 'sw_index_missing_date',
+                'dates': ['2026-10-15'],
+            }]),
+        )
+        repair_result = {
+            'generated': 0, 'skipped_duplicate': 0, 'skipped_no_range': 0,
+            'skipped_dataset': 1, 'total': 0, 'dry_run': False,
+            'end_date': '20261120', 'sw_index_repair_required': True,
+            'sw_index_missing_dates': ['2026-10-15'],
+        }
+        with patch('stocks.integrity_repair.build_repair_tasks', return_value=repair_result), \
+             patch('stocks.tasks.sw_akshare_update.start_gap_repair',
+                   return_value={'started': True, 'dates': ['2026-10-15'],
+                                 'message': '已启动申万缺口修复'}) as start_gap:
+            resp = self.client.post(
+                f'/api/stocks/integrity/runs/{self.run.id}/repair',
+                data=json.dumps({'dry_run': False}),
+                content_type='application/json',
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['sw_index_repair']['started'])
+        start_gap.assert_called_once_with(['2026-10-15'])
+
+    def test_dry_run_does_not_start_sw_index_gap_repair(self):
+        repair_result = {
+            'generated': 0, 'skipped_duplicate': 0, 'skipped_no_range': 0,
+            'skipped_dataset': 1, 'total': 0, 'dry_run': True,
+            'end_date': '20261120', 'sw_index_repair_required': True,
+            'sw_index_missing_dates': ['2026-10-15'],
+        }
+        with patch('stocks.integrity_repair.build_repair_tasks', return_value=repair_result), \
+             patch('stocks.tasks.sw_akshare_update.start_gap_repair') as start_gap:
+            resp = self.client.post(
+                f'/api/stocks/integrity/runs/{self.run.id}/repair',
+                data=json.dumps({'dry_run': True}),
+                content_type='application/json',
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()['sw_index_repair']['started'])
+        start_gap.assert_not_called()
 
 
 class ScanErrorCountingTests(TestCase):

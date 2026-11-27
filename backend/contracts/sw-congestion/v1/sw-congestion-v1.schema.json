@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://helix.local/contracts/sw-congestion/v1/sw-congestion-v1.schema.json",
   "title": "SwCongestionV1",
-  "description": "申万行业拥挤度只读契约。指标1 等权换手率分位、指标2 成交额占比分位，均为 0-100 的历史百分位。Helix 只消费本契约，不解析 ClickHouse 表结构。",
+  "description": "申万行业拥挤度只读契约。指标1 等权换手率分位、指标2 成交额占比分位，均为 0-100 的历史百分位（按截至当日的历史扩张窗口计算，不含未来数据）。Helix 只消费本契约，不解析 ClickHouse 表结构。",
   "oneOf": [
     { "$ref": "#/$defs/success" },
     { "$ref": "#/$defs/error" }

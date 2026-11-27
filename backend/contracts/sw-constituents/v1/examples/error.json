@@ -1,0 +1,6 @@
+{
+  "contractVersion": "1.0.0",
+  "success": false,
+  "code": "SW_CONSTITUENTS_NOT_FOUND",
+  "message": "没有找到申万一级行业「不存在」"
+}

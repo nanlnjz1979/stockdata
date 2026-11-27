@@ -128,6 +128,17 @@ class IntegrityScanUiContractTests(SimpleTestCase):
             with self.subTest(token=token):
                 self.assertIn(token, self.ui_js)
 
+    def test_repair_panel_mentions_sw_index_gap_status(self):
+        for token in (
+            'sw_index_missing_dates',
+            'sw_index_repair_required',
+            'sw_index_repair',
+            '申万指数缺口',
+            '数据源未提供',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, self.js)
+
     def test_scan_panel_has_responsive_theme_safe_styles(self):
         for selector in (
             '.integrity-scan-card',

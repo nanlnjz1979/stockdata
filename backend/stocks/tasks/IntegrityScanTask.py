@@ -247,6 +247,13 @@ _INDEX_TABLE = 'stock_index'
 # 只能做数据集级的时效检查，否则这两张表停更了巡检也看不出来。
 _ETF_TABLE = 'etf_daily'
 _INDEX_DAILY_TABLE = 'index_daily'
+# 申万指数行情（sw_index）：申万拥挤度与周期状态的**方向轴**输入。
+# 它同样不在逐只扫描范围内（按指数代码，不是个股），所以只能做数据集级检查。
+# 2026-11-22：这张表漏了一个交易日（2026-10-15）却没人发现 —— 拥挤度页面
+# 10-15 与 11-12 两列都显示「未知」（后者是前者往后 20 个交易日的动量基准），
+# 而巡检完全没有覆盖这张表。缺口检测不能只做「停更」（max date），还要做
+# 「中间漏日」：停更能看出现在没人管，中间漏日只影响某一天的窗口。
+_SW_INDEX_TABLE = 'sw_index'
 
 # 复权因子按周刷新（周六 19:00），落后超过这个天数就说明刷新没跑成
 FACTOR_STALE_DAYS = 10
@@ -518,6 +525,24 @@ def _check_cross_table(conn, calendar: Optional[Dict],
         except Exception as exc:  # noqa: BLE001
             logger.warning("[巡检] 停牌事实与日线成交冲突检查失败: %s", exc)
 
+    # 4. 申万指数行情的**中间漏日**：时效检查（2c）只看 max(date)，
+    #    停更能被发现，但「某一中间交易日整表缺失」发现不了 —— 而它会顺着
+    #    20 日动量窗口往后传播（2026-10-15 漏了，10-15 与 11-12 两列都变未知）。
+    #    这里按交易日历逐段比对，找出表里没有的交易日。
+    try:
+        missing_sw_days = _missing_dates_in_table(conn, _SW_INDEX_TABLE, calendar)
+        if missing_sw_days:
+            issues.append({
+                'code': 'sw_index_missing_date',
+                'dates': list(missing_sw_days),
+                'message': f'sw_index 缺少 {len(missing_sw_days)} 个交易日的数据：'
+                           f'{"、".join(missing_sw_days[:5])}'
+                           + (f' 等 {len(missing_sw_days)} 天' if len(missing_sw_days) > 5 else '')
+                           + '；申万拥挤度与周期状态在这几天会显示「未知」',
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[巡检] 申万指数漏日检查失败: %s", exc)
+
     if not issues:
         return None
 
@@ -552,6 +577,38 @@ def _find_missing_dates(sorted_days: List[date], calendar: Optional[Dict]) -> Li
             if calendar.get(cursor):  # 日历判为开市、但数据里没有
                 missing.append(cursor.strftime('%Y-%m-%d'))
             cursor += timedelta(days=1)
+    return missing
+
+
+def _missing_dates_in_table(conn, table: str, calendar: Optional[Dict]) -> List[str]:
+    """找出「交易日历判为开市、但该表里没有数据」的交易日。
+
+    与逐只扫描用的 ``_find_missing_dates`` 的区别：后者在**单只股票**已取回的
+    日期序列里找洞（还要排除停牌、退市），本函数是**整表级**的：一张日频表
+    漏掉某个交易日时，该表所有行在那天都不存在，逐只扫描根本碰不到。
+
+    这里**不能**复用 ``_find_missing_dates`` 的间隔阈值：那个阈值
+    (``MAX_DATE_GAP_DAYS = 3``) 是按自然日定的，用来放行周末造成的间隔；
+    而「漏掉一个周中的交易日」只造成 2 个自然日的间隔，比周末还短，
+    会被阈值直接跳过（2026-10-15 漏日就是这个形态）。
+    所以这里做的是**集合比对**：把日历里的开市日与表内实际有的日期直接相减。
+
+    只检查表内已有数据的**区间内**：表开始之前的空白是覆盖范围问题（不是漏日），
+    表末尾之后的空白是停更问题（由时效检查负责），两者都不在本函数职责内。
+
+    ``table`` 来自固定常量，非用户输入。
+    """
+    if not calendar:
+        return []
+    rows = conn.execute(f"SELECT DISTINCT toDate(date) FROM {table}")
+    days = _normalize_days(rows)
+    if len(days) < 2:
+        return []
+    present = set(days)
+    missing = []
+    for day in sorted(d for d, is_open in calendar.items() if is_open and days[0] <= d <= days[-1]):
+        if day not in present:
+            missing.append(day.strftime('%Y-%m-%d'))
     return missing
 
 
